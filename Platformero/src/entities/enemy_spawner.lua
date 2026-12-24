@@ -1,9 +1,10 @@
 -- =============================================================================
 -- ENEMY SPAWNER
 -- Turns a planet's spawn markers and boss marker into live enemy tables,
--- each with distinct physical mass, air drag, gravity scale, and bounciness.
+-- using exponent 0.5 threat scaling and distinct physical mass/drag/restitution.
 -- =============================================================================
 
+local Constants = require("src.config.constants")
 local Random = require("src.core.random")
 
 local EnemySpawner = {}
@@ -31,10 +32,10 @@ local function makeStandardEnemy(marker, threatLevel, threatScale, rng)
 
     if marker.kind == "raider" then
         enemy.w, enemy.h = 24, 52
-        enemy.hp = math.floor(42 * threatScale)
-        enemy.dmg = math.floor(11 * threatScale)
+        enemy.hp = math.floor(42 * threatScale + 0.5)
+        enemy.dmg = math.floor(11 * threatScale + 0.5)
         enemy.speed = 118
-        enemy.xp = 24 * threatLevel
+        enemy.xp = math.floor(24 * threatScale + 0.5)
         enemy.mass = 70
         enemy.drag = 0.0005
         enemy.linearDrag = 0.35
@@ -42,10 +43,10 @@ local function makeStandardEnemy(marker, threatLevel, threatScale, rng)
         enemy.restitution = 0.12
     elseif marker.kind == "stalker" then
         enemy.w, enemy.h = 34, 28
-        enemy.hp = math.floor(34 * threatScale)
-        enemy.dmg = math.floor(13 * threatScale)
+        enemy.hp = math.floor(34 * threatScale + 0.5)
+        enemy.dmg = math.floor(13 * threatScale + 0.5)
         enemy.speed = 158
-        enemy.xp = 20 * threatLevel
+        enemy.xp = math.floor(20 * threatScale + 0.5)
         enemy.mass = 45
         enemy.drag = 0.0006
         enemy.linearDrag = 0.30
@@ -54,12 +55,12 @@ local function makeStandardEnemy(marker, threatLevel, threatScale, rng)
     else
         -- Lightweight flying drone / wasp (flies far when hit, bounces off walls).
         enemy.w, enemy.h = 30, 24
-        enemy.hp = math.floor(28 * threatScale)
-        enemy.dmg = math.floor(10 * threatScale)
+        enemy.hp = math.floor(28 * threatScale + 0.5)
+        enemy.dmg = math.floor(10 * threatScale + 0.5)
         enemy.speed = 105
         enemy.flying = true
         enemy.baseY = marker.y - 44
-        enemy.xp = 22 * threatLevel
+        enemy.xp = math.floor(22 * threatScale + 0.5)
         enemy.mass = 22
         enemy.drag = 0.0012
         enemy.linearDrag = 1.40
@@ -84,9 +85,9 @@ local function makeBossEnemy(bossSpawn, threatLevel, threatScale)
             name = "THE SOVEREIGN ARCHITECT",
             isBoss = true,
             isOmega = true,
-            hp = 1650,
-            maxHP = 1650,
-            dmg = 34,
+            hp = math.floor(740 * threatScale + 0.5),
+            maxHP = math.floor(740 * threatScale + 0.5),
+            dmg = math.floor(16 * threatScale + 0.5),
             speed = 135,
             mass = 650,
             drag = 0.0003,
@@ -104,11 +105,11 @@ local function makeBossEnemy(bossSpawn, threatLevel, threatScale)
             slowTimer = 0,
             hitFlash = 0,
             animTime = 0,
-            xp = 500,
+            xp = math.floor(240 * threatScale + 0.5),
         }
     end
 
-    local guardianHp = math.floor(165 * threatScale)
+    local guardianHp = math.floor(165 * threatScale + 0.5)
     return {
         x = bossSpawn.x,
         y = bossSpawn.y,
@@ -122,7 +123,7 @@ local function makeBossEnemy(bossSpawn, threatLevel, threatScale)
         isOmega = false,
         hp = guardianHp,
         maxHP = guardianHp,
-        dmg = math.floor(20 * threatScale),
+        dmg = math.floor(20 * threatScale + 0.5),
         speed = 112,
         mass = 180,
         drag = 0.0004,
@@ -139,21 +140,22 @@ local function makeBossEnemy(bossSpawn, threatLevel, threatScale)
         slowTimer = 0,
         hitFlash = 0,
         animTime = 0,
-        xp = 95 * threatLevel,
+        xp = math.floor(95 * threatScale + 0.5),
     }
 end
 
 function EnemySpawner.populatePlanet(world, node)
     local enemies = {}
     local rng = Random.new((node.planetSeed or 101) + 999)
-    local threatScale = 1 + (node.threat - 1) * 0.42
+    local threat = math.max(1, node.threat or 1)
+    local threatScale = math.pow(threat, Constants.PROGRESSION_EXPONENT)
 
     for _, marker in ipairs(world.spawnMarkers or {}) do
-        enemies[#enemies + 1] = makeStandardEnemy(marker, node.threat, threatScale, rng)
+        enemies[#enemies + 1] = makeStandardEnemy(marker, threat, threatScale, rng)
     end
 
     if world.bossSpawn then
-        enemies[#enemies + 1] = makeBossEnemy(world.bossSpawn, node.threat, threatScale)
+        enemies[#enemies + 1] = makeBossEnemy(world.bossSpawn, threat, threatScale)
     end
 
     return enemies

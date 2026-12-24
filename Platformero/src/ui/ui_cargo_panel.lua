@@ -1,7 +1,8 @@
 -- =============================================================================
 -- UI CARGO, GEAR & STATS PANEL
--- Displays RPG stats, Weapon Slots 1..3, Armor, Tech, Grappling Hook slot,
--- Ship Fuel Bay, and Backpack items with Equip / Salvage / Load / Sell / Drop.
+-- Displays RPG stats (exponent 0.5 curve), derived Mass / Speed / % Mitigation,
+-- Weapon Slots 1..3, Armor, Tech, Grappling Hook slot, Ship Fuel Bay, and
+-- Backpack items with Equip / Salvage / Load / Sell / Drop.
 -- =============================================================================
 
 local Constants = require("src.config.constants")
@@ -18,10 +19,10 @@ local UIButtons = require("src.ui.ui_buttons")
 local UICargoPanel = {}
 
 local STAT_ROWS = {
-    { key = "vit", label = "Vitality (+HP/DEF)" },
-    { key = "cap", label = "Capacitor (+EN)" },
-    { key = "pwr", label = "Firepower (+8% DMG)" },
-    { key = "agi", label = "Agility (+Speed)" },
+    { key = "vit", label = "Vitality (+HP / %MIT)" },
+    { key = "cap", label = "Capacitor (+EN / Regen)" },
+    { key = "pwr", label = "Firepower (+DMG x^0.5)" },
+    { key = "agi", label = "Agility (+Speed x^0.5)" },
 }
 
 local EQUIP_SLOTS = {
@@ -35,13 +36,13 @@ local function drawStatsAndWeapons(session, colX, startY)
     local player = session.player
 
     love.graphics.setColor(0.95, 0.85, 0.35, 1)
-    love.graphics.print(string.format("LVL %d  |  XP %d/%d  |  STAT PTS: %d", state.level, state.xp, state.xpNext, state.statPoints), colX, startY + 12)
+    love.graphics.print(string.format("LVL %d  |  XP %d/%d  |  STAT PTS: %d", state.level, state.xp, state.xpNext, state.statPoints), colX, startY + 10)
 
     for index, row in ipairs(STAT_ROWS) do
-        local ry = startY + 36 + (index - 1) * 26
+        local ry = startY + 32 + (index - 1) * 24
         love.graphics.setColor(0.86, 0.92, 0.98, 1)
-        love.graphics.print(string.format("%s: %d", row.label, state.stats[row.key]), colX, ry + 3)
-        UIButtons.draw("st_" .. row.key, colX + 215, ry, 34, 22, "+", function()
+        love.graphics.print(string.format("%s: %d", row.label, state.stats[row.key]), colX, ry + 2)
+        UIButtons.draw("st_" .. row.key, colX + 215, ry, 34, 20, "+", function()
             if state.statPoints > 0 then
                 state.statPoints = state.statPoints - 1
                 state.stats[row.key] = state.stats[row.key] + 1
@@ -51,8 +52,20 @@ local function drawStatsAndWeapons(session, colX, startY)
         end, nil, state.statPoints > 0)
     end
 
+    -- Live Newtonian Mass / Speed / Pure % Mitigation readout
+    local summaryY = startY + 130
+    love.graphics.setColor(0.45, 0.95, 0.78, 1)
+    love.graphics.print(
+        string.format("MASS %dkg | WALK %dpx/s (%d%%) | MIT -%d%% DMG",
+            math.floor((player.mass or Constants.PLAYER_MASS) + 0.5),
+            math.floor((player.speed or Constants.PLAYER_BASE_WALK_SPEED) + 0.5),
+            math.floor((player.speedRatio or 1.0) * 100 + 0.5),
+            math.floor((player.mitigationPct or 0) + 0.5)),
+        colX, summaryY
+    )
+
     -- Active Weapon Slots (1..3)
-    local weaponY = startY + 148
+    local weaponY = startY + 150
     love.graphics.setColor(0.42, 0.88, 1.0, 1)
     love.graphics.print(string.format("EQUIPPED WEAPON SLOTS (%d/%d unlocked, 1.5s swap)", state.maxWeaponSlots, 3), colX, weaponY)
 

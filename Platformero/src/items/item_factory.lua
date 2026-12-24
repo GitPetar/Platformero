@@ -1,4 +1,6 @@
--- Builds procedural weapons, armor, tech, and grappling hooks, plus readable descriptions.
+-- Builds procedural weapons, weight-classed armor, tech, and grappling hooks
+-- using exponent 0.5 (square-root) threat and rarity progression.
+local Constants = require("src.config.constants")
 local Random = require("src.core.random")
 local ItemsData = require("src.config.items_data")
 local ItemIds = require("src.items.item_ids")
@@ -7,6 +9,15 @@ local ItemFactory = {}
 
 local function clampThreat(threat)
     return math.max(1, math.min(5, threat or 1))
+end
+
+function ItemFactory.threatMultiplier(threat)
+    return math.pow(clampThreat(threat), Constants.PROGRESSION_EXPONENT)
+end
+
+function ItemFactory.rarityMultiplier(rarity)
+    local clamped = math.max(1, math.min(#ItemsData.RARITIES, rarity or 1))
+    return math.pow(clamped, Constants.PROGRESSION_EXPONENT)
 end
 
 local function rollRarity(rng, threat, forcedRarity)
@@ -37,8 +48,8 @@ function ItemFactory.makeWeapon(seed, threat, forcedRarity, isLoaner, forcedKind
     threat = clampThreat(threat)
     local rng = Random.new(seed)
     local rarity = isLoaner and 1 or rollRarity(rng, threat, forcedRarity)
-    local rarityMult = ItemsData.RARITIES[rarity].mult
-    local threatMult = 1 + (threat - 1) * 0.42
+    local rarityMult = ItemFactory.rarityMultiplier(rarity)
+    local threatMult = ItemFactory.threatMultiplier(threat)
     local kind = forcedKind or (rng:next() < 0.55 and "ranged" or "melee")
     local element = rng:pick(ItemsData.ELEMENTS)
     local prefix = isLoaner and "Loaner" or rng:pick(ItemsData.PREFIXES)
@@ -61,8 +72,8 @@ function ItemFactory.makeWeapon(seed, threat, forcedRarity, isLoaner, forcedKind
         weapon.sub = template.sub
         weapon.name = prefix .. " " .. element.name .. " " .. template.name
         weapon.bulk = template.bulk
-        weapon.damage = math.max(4, math.floor(template.dmg * rarityMult * threatMult * (isLoaner and 0.85 or 1.0)))
-        weapon.rate = math.max(0.09, template.rate * (1 - (rarity - 1) * 0.04))
+        weapon.damage = math.max(4, math.floor(template.dmg * rarityMult * threatMult * (isLoaner and 0.85 or 1.0) + 0.5))
+        weapon.rate = math.max(0.09, template.rate * (1 - (rarityMult - 1) * 0.12))
         weapon.energy = template.energy
         weapon.speed = template.speed
         weapon.pellets = template.pellets
@@ -80,9 +91,9 @@ function ItemFactory.makeWeapon(seed, threat, forcedRarity, isLoaner, forcedKind
         weapon.sub = template.sub
         weapon.name = prefix .. " " .. element.name .. " " .. template.name
         weapon.bulk = template.bulk
-        weapon.damage = math.max(8, math.floor(template.dmg * rarityMult * threatMult * (isLoaner and 0.85 or 1.0)))
-        weapon.rate = math.max(0.18, template.rate * (1 - (rarity - 1) * 0.04))
-        weapon.reach = template.reach + (rarity - 1) * 4
+        weapon.damage = math.max(8, math.floor(template.dmg * rarityMult * threatMult * (isLoaner and 0.85 or 1.0) + 0.5))
+        weapon.rate = math.max(0.18, template.rate * (1 - (rarityMult - 1) * 0.12))
+        weapon.reach = math.floor(template.reach + (rarityMult - 1) * 12 + 0.5)
         weapon.arc = template.arc
         weapon.knock = template.knock
         weapon.energy = 0
@@ -93,28 +104,33 @@ function ItemFactory.makeWeapon(seed, threat, forcedRarity, isLoaner, forcedKind
         weapon.altDesc = altAbility.desc
     end
 
-    weapon.value = isLoaner and 0 or math.floor((45 + threat * 35) * rarityMult * (0.85 + weapon.bulk * 0.15))
+    weapon.value = isLoaner and 0 or math.floor(65 * threatMult * rarityMult * (0.85 + weapon.bulk * 0.15))
     return weapon
 end
 
-function ItemFactory.makeArmor(seed, threat, forcedRarity)
+function ItemFactory.makeArmor(seed, threat, forcedRarity, forcedWeightId)
     threat = clampThreat(threat)
     local rng = Random.new(seed)
     local rarity = rollRarity(rng, threat, forcedRarity)
-    local rarityMult = ItemsData.RARITIES[rarity].mult
-    local threatMult = 1 + (threat - 1) * 0.35
+    local rarityMult = ItemFactory.rarityMultiplier(rarity)
+    local threatMult = ItemFactory.threatMultiplier(threat)
+    local profile = findTemplateByField(ItemsData.ARMOR_PROFILES, "id", forcedWeightId) or rng:pick(ItemsData.ARMOR_PROFILES)
+    local armorName = rng:pick(profile.names)
 
     return {
         id = ItemIds.next(),
         slotType = "armor",
-        name = ItemsData.RARITIES[rarity].name .. " " .. rng:pick(ItemsData.ARMOR_NAMES),
+        weightId = profile.id,
+        weightClass = profile.weightClass,
+        name = ItemsData.RARITIES[rarity].name .. " " .. armorName,
         rarity = rarity,
         threat = threat,
-        bulk = 2,
-        maxHP = math.floor(20 * rarityMult * threatMult),
-        maxEnergy = math.floor(15 * rarityMult * threatMult),
-        defense = math.floor(3 * rarityMult * threatMult),
-        value = math.floor((55 + threat * 40) * rarityMult),
+        bulk = profile.bulk,
+        mass = profile.mass,
+        maxHP = math.floor(profile.baseHP * rarityMult * threatMult + 0.5),
+        maxEnergy = math.floor(profile.baseEnergy * rarityMult * threatMult + 0.5),
+        defense = math.floor(profile.baseDefense * rarityMult * threatMult + 0.5),
+        value = math.floor(75 * threatMult * rarityMult),
     }
 end
 
@@ -123,6 +139,8 @@ function ItemFactory.makeTech(seed, threat, forcedRarity)
     local rng = Random.new(seed)
     local rarity = rollRarity(rng, threat, forcedRarity)
     local template = rng:pick(ItemsData.TECH_LIST)
+    local threatMult = ItemFactory.threatMultiplier(threat)
+    local rarityMult = ItemFactory.rarityMultiplier(rarity)
 
     return {
         id = ItemIds.next(),
@@ -133,7 +151,7 @@ function ItemFactory.makeTech(seed, threat, forcedRarity)
         rarity = rarity,
         threat = threat,
         bulk = 1,
-        value = math.floor((60 + threat * 30) * ItemsData.RARITIES[rarity].mult),
+        value = math.floor(80 * threatMult * rarityMult),
     }
 end
 
@@ -141,15 +159,16 @@ function ItemFactory.makeGrappleHook(seed, threat, forcedRarity, isLoaner, force
     threat = clampThreat(threat)
     local rng = Random.new(seed)
     local rarity = isLoaner and 1 or rollRarity(rng, threat, forcedRarity)
-    local rarityMult = ItemsData.RARITIES[rarity].mult
+    local rarityMult = ItemFactory.rarityMultiplier(rarity)
+    local threatMult = ItemFactory.threatMultiplier(threat)
     local template = findTemplateByField(ItemsData.GRAPPLE_TYPES, "id", forcedId) or rng:pick(ItemsData.GRAPPLE_TYPES)
     local prefix = isLoaner and "Loaner" or ItemsData.RARITIES[rarity].name
     local loanerScale = isLoaner and 0.90 or 1.0
 
-    local range = math.floor((template.range + (rarity - 1) * 32 + (threat - 1) * 14) * loanerScale)
-    local pullSpeed = math.floor((template.pullSpeed + (rarity - 1) * 45 + (threat - 1) * 18) * loanerScale)
-    local launchSpeed = math.floor(template.launchSpeed + (rarity - 1) * 55)
-    local cooldown = math.max(0.22, math.floor((template.cooldown * (1 - (rarity - 1) * 0.08)) * 100) / 100)
+    local range = math.floor((template.range + (rarityMult - 1) * 95 + (threatMult - 1) * 40) * loanerScale + 0.5)
+    local pullSpeed = math.floor((template.pullSpeed + (rarityMult - 1) * 135 + (threatMult - 1) * 55) * loanerScale + 0.5)
+    local launchSpeed = math.floor(template.launchSpeed + (rarityMult - 1) * 160 + 0.5)
+    local cooldown = math.max(0.22, math.floor((template.cooldown * (1 - (rarityMult - 1) * 0.22)) * 100) / 100)
 
     return {
         id = ItemIds.next(),
@@ -165,7 +184,7 @@ function ItemFactory.makeGrappleHook(seed, threat, forcedRarity, isLoaner, force
         cooldown = cooldown,
         color = template.color,
         isLoaner = isLoaner and true or false,
-        value = isLoaner and 0 or math.floor((50 + threat * 32) * rarityMult),
+        value = isLoaner and 0 or math.floor(70 * threatMult * rarityMult),
     }
 end
 
@@ -190,7 +209,13 @@ function ItemFactory.describeItem(item)
         local energyLabel = item.kind == "ranged" and ("E:" .. item.energy) or "Melee"
         return string.format("DMG %d | %s | RMB:%s | Bulk %d", item.damage, energyLabel, item.altName, item.bulk)
     elseif item.slotType == "armor" then
-        return string.format("+%d HP | +%d EN | +%d DEF | Bulk %d", item.maxHP, item.maxEnergy, item.defense, item.bulk)
+        local mass = item.mass or math.floor((item.defense or 0) * 2 + (item.bulk or 1) * 8)
+        local enc = (Constants.PLAYER_MASS + mass) / Constants.PLAYER_MASS
+        local effDef = (item.defense or 0) * enc
+        local mitPct = math.floor((effDef / (Constants.ARMOR_MITIGATION_REF + effDef)) * 100 + 0.5)
+        local spdPct = math.floor(math.max(Constants.ARMOR_MIN_SPEED_RATIO, 1 / enc) * 100 + 0.5)
+        local classLabel = item.weightClass or "Standard"
+        return string.format("%s +%dkg | -%d%% DMG | %d%% SPD | +%d HP", classLabel, mass, mitPct, spdPct, item.maxHP or 0)
     elseif item.slotType == "tech" then
         return string.format("%s | Bulk %d", item.desc, item.bulk)
     elseif item.slotType == "grapple" then

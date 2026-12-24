@@ -4,20 +4,21 @@
 --
 -- Everything is organized into small, focused modules under src/:
 --   src/config/    -> Tunable constants, tile IDs, biomes, fuels, item catalogs
---   src/core/      -> RNG, pure-Lua save/load, music, game state & debt interest
+--   src/core/      -> RNG, pure-Lua save/load, keybinds, music, game state
 --   src/items/     -> Item IDs, procedural gear factory, backpack & equip logic
 --   src/galaxy/    -> Superposition star map & 3-tier ship fuel bay
 --   src/assets/    -> Tile atlas, sprites, procedural SFX, asset loader
 --   src/world/     -> Wrapping grid, planet/hub generators, physics, renderers
---   src/player/    -> Stats, grappling hook, movement, death, combat, renderer
+--   src/player/    -> Stats, pendulum grapple, movement, death, combat, renderer
 --   src/entities/  -> Effects, enemy spawner/AI, projectiles, loot, simulator
---   src/ui/        -> Buttons, shared Star Map/Cargo/Hospital/Depot/QoL/HUD
+--   src/ui/        -> Buttons, shared panels, keybinds modal, physics HUD
 --   src/game/      -> Session state, [E] interactions, tests & smoke runner
 -- =============================================================================
 
 local Constants = require("src.config.constants")
 local SaveGame = require("src.core.save_game")
 local GameState = require("src.core.game_state")
+local Keybinds = require("src.core.keybinds")
 local Music = require("src.core.music")
 local AssetLoader = require("src.assets.asset_loader")
 local WorldRenderer = require("src.world.world_renderer")
@@ -31,6 +32,7 @@ local UIButtons = require("src.ui.ui_buttons")
 local UIStarMap = require("src.ui.ui_star_map")
 local UICargoPanel = require("src.ui.ui_cargo_panel")
 local UIPlanetHud = require("src.ui.ui_planet_hud")
+local UIKeybindsPanel = require("src.ui.ui_keybinds_panel")
 local UIScreens = require("src.ui.ui_screens")
 local Session = require("src.game.session")
 local Interactions = require("src.game.interactions")
@@ -86,14 +88,14 @@ local function handleHubTurboliftKey(key)
         and math.abs(player.y - lift.y) <= Constants.HUB_LIFT_STAND_TOLERANCE
     if not onLift then return false end
 
-    if key == "w" or key == "up" then
+    if Keybinds.isActionKey(session.state, "up", key) then
         if lift.stopIdx > 1 then
             lift.stopIdx = lift.stopIdx - 1
             AssetLoader.playSound(session.assets, "swap")
             session:toast("Turbolift -> " .. lift.names[lift.stopIdx])
         end
         return true
-    elseif key == "s" or key == "down" then
+    elseif Keybinds.isActionKey(session.state, "down", key) then
         if lift.stopIdx < #lift.stops then
             lift.stopIdx = lift.stopIdx + 1
             AssetLoader.playSound(session.assets, "swap")
@@ -107,9 +109,17 @@ end
 function love.keypressed(key)
     if not session then return end
 
-    if key == "m" then
+    -- Controls / Keybinds modal captures keys first when open.
+    if session.pauseOpen and session.controlsOpen then
+        if UIKeybindsPanel.handleKeyPress(session, key) then
+            return
+        end
+    end
+
+    if Keybinds.isActionKey(session.state, "mute", key) then
         local musicEnabled = Music.toggleMute(session.assets, session.state, session.titleOpen)
-        session:toast(musicEnabled and "Music Enabled [M]" or "Music Muted [M]")
+        local muteLabel = Keybinds.label(session.state, "mute")
+        session:toast(musicEnabled and ("Music Enabled [" .. muteLabel .. "]") or ("Music Muted [" .. muteLabel .. "]"))
         return
     end
 
@@ -129,12 +139,16 @@ function love.keypressed(key)
         if session.deathModal then session.deathModal = false
         elseif session.invOpen then session.invOpen = false
         elseif session.hubOverlay ~= nil then session.hubOverlay = nil
-        else session.pauseOpen = not session.pauseOpen end
+        else
+            session.pauseOpen = not session.pauseOpen
+            session.controlsOpen = false
+            session.rebindingAction = nil
+        end
         return
     end
     if session.pauseOpen then return end
 
-    if key == "tab" or key == "i" then
+    if Keybinds.isActionKey(session.state, "inventory", key) then
         if session.state.location == "planet" or session.state.location == "hub" then
             if not session.invOpen then session.hubOverlay = nil end
             session.invOpen = not session.invOpen
@@ -149,11 +163,11 @@ function love.keypressed(key)
 
         local player = session.player
         local state = session.state
-        if key == "e" then
+        if Keybinds.isActionKey(state, "interact", key) then
             Interactions.handleInteractKey(session)
-        elseif key == "f" then
+        elseif Keybinds.isActionKey(state, "grapple", key) then
             player._grappleQueued = true
-        elseif key == "h" then
+        elseif Keybinds.isActionKey(state, "heal", key) then
             if state.stims > 0 and player.hp < player.maxHP then
                 state.stims = state.stims - 1
                 player.hp = math.min(player.maxHP, player.hp + math.floor(player.maxHP * 0.45))
@@ -166,10 +180,10 @@ function love.keypressed(key)
             PlayerStats.requestWeaponSwap(state, player, 2, session.assets)
         elseif key == "3" then
             PlayerStats.requestWeaponSwap(state, player, 3, session.assets)
-        elseif key == "q" and state.maxWeaponSlots > 1 then
+        elseif Keybinds.isActionKey(state, "swap", key) and state.maxWeaponSlots > 1 then
             local nextSlot = (player.pendingSlot or player.activeSlot) % state.maxWeaponSlots + 1
             PlayerStats.requestWeaponSwap(state, player, nextSlot, session.assets)
-        elseif key == "space" or key == "w" or key == "up" then
+        elseif Keybinds.isActionKey(state, "jump", key) or Keybinds.isActionKey(state, "up", key) then
             player._jumpQueued = true
         end
     end
@@ -231,6 +245,8 @@ function love.update(dt)
     if session.toastTimer > 0 then
         session.toastTimer = session.toastTimer - dt
     end
+    session:updateShake(dt)
+
     if not smokeState.active then
         Music.update(session.assets, session.state, session.titleOpen)
     end
@@ -257,16 +273,17 @@ function love.update(dt)
         local mx, my = love.mouse.getPosition()
         local aimAngle = math.atan2(my - (sh * 0.5 - 8), mx - sw * 0.5)
         local isHub = session.ctx.world.isHub
+        local state = session.state
 
         local input = {
-            left = love.keyboard.isDown("a", "left"),
-            right = love.keyboard.isDown("d", "right"),
-            up = love.keyboard.isDown("w", "up"),
-            down = love.keyboard.isDown("s", "down"),
+            left = Keybinds.isActionDown(state, "left"),
+            right = Keybinds.isActionDown(state, "right"),
+            up = Keybinds.isActionDown(state, "up"),
+            down = Keybinds.isActionDown(state, "down"),
             jumpPressed = session.player._jumpQueued,
-            jumpHeld = love.keyboard.isDown("space", "w", "up"),
+            jumpHeld = Keybinds.isActionDown(state, "jump") or Keybinds.isActionDown(state, "up"),
             grapplePressed = session.player._grappleQueued,
-            dash = love.keyboard.isDown("lshift", "rshift"),
+            dash = Keybinds.isActionDown(state, "dash"),
             fire = (not isHub) and love.mouse.isDown(1),
             alt = (not isHub) and love.mouse.isDown(2),
             aimAngle = aimAngle,
@@ -298,8 +315,9 @@ function love.draw()
 
     if session.ctx ~= nil and (session.state.location == "planet" or session.state.location == "hub") then
         local player = session.player
-        local camX = player.x - sw * 0.5
-        local camY = player.y - 34 - sh * 0.5
+        local shakeX, shakeY = session:getShakeOffset()
+        local camX = player.x - sw * 0.5 + shakeX
+        local camY = player.y - 34 - sh * 0.5 + shakeY
         local mx, my = love.mouse.getPosition()
         local aimAngle = math.atan2(my - (sh * 0.5 - 8), mx - sw * 0.5)
         local time = session.state.gameTime
@@ -308,8 +326,11 @@ function love.draw()
         WorldRenderer.drawSurfaceDecor(session.ctx.world, session.assets, camX, camY, sw, sh, time)
         WorldRenderer.drawTileMap(session.ctx.world, session.assets, camX, camY, sw, sh, time)
         WorldObjectsRenderer.drawAll(session.ctx, session.assets, camX, camY, sw, sh, time)
+        if not session.invOpen and not session.pauseOpen and session.hubOverlay == nil then
+            GrapplingHook.drawAimIndicator(session.ctx.world, player, session.state, camX, camY, sw, aimAngle, time)
+        end
         GrapplingHook.draw(player, session.state, camX, camY, sw)
-        PlayerRenderer.draw(player, session.state, session.assets, sw * 0.5, sh * 0.5 + 34, aimAngle)
+        PlayerRenderer.draw(player, session.state, session.assets, sw * 0.5 - shakeX, sh * 0.5 + 34 - shakeY, aimAngle)
         LightingRenderer.draw(session.ctx.world, session.assets, camX, camY, sw, sh, player, aimAngle, session.ctx.projectiles)
         UIPlanetHud.draw(session, sw, sh)
 

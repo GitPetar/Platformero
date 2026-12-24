@@ -1,8 +1,19 @@
--- Renders the underground darkness lightmap, suit flashlight cone, crystals, portals, and glows.
+-- Renders the underground darkness lightmap, suit flashlight cone, crystals, portals, glows, and subtle screen vignette.
 local Constants = require("src.config.constants")
 local WorldGrid = require("src.world.world_grid")
 
 local LightingRenderer = {}
+
+local function drawSoftVignette(screenWidth, screenHeight, strength)
+    local edge = 48
+    love.graphics.setColor(0.02, 0.04, 0.08, strength)
+    love.graphics.rectangle("fill", 0, 0, screenWidth, edge)
+    love.graphics.rectangle("fill", 0, screenHeight - edge, screenWidth, edge)
+    love.graphics.setColor(0.02, 0.04, 0.08, strength * 0.65)
+    love.graphics.rectangle("fill", 0, edge, edge * 0.8, screenHeight - edge * 2)
+    love.graphics.rectangle("fill", screenWidth - edge * 0.8, edge, edge * 0.8, screenHeight - edge * 2)
+    love.graphics.setColor(1, 1, 1, 1)
+end
 
 function LightingRenderer.draw(world, assets, cameraX, cameraY, screenWidth, screenHeight, player, aimAngle, projectiles)
     if not world.lightCanvas or not assets.lightGrad then
@@ -17,7 +28,9 @@ function LightingRenderer.draw(world, assets, cameraX, cameraY, screenWidth, scr
         local surfacePixelY = (world.surfaceY[playerTileX] or 35) * world.TILE
         darkness = math.max(0, math.min(0.84, (player.y - surfacePixelY) / (10 * world.TILE)))
     end
+
     if darkness <= 0.04 then
+        drawSoftVignette(screenWidth, screenHeight, 0.14)
         return
     end
 
@@ -78,6 +91,8 @@ function LightingRenderer.draw(world, assets, cameraX, cameraY, screenWidth, scr
     love.graphics.setColor(1, 1, 1, 1)
     love.graphics.draw(canvas, 0, 0, 0, screenWidth / canvasW, screenHeight / canvasH)
     love.graphics.setBlendMode("alpha")
+
+    drawSoftVignette(screenWidth, screenHeight, 0.22)
 end
 
 return LightingRenderer

@@ -1,15 +1,15 @@
 -- =============================================================================
 -- ENEMY AI & DAMAGE
--- Handles mass-scaled knockback impulses, status effects (burn/slow/volt),
--- loot drops on death, and Newtonian acceleration/drag movement for all enemies.
+-- Handles heavy mass-scaled knockback impulses, bonus WALL SLAM impact damage
+-- when enemies bounce off walls at speed, elemental status effects, loot drops,
+-- and unified Physics.step() movement for all enemy archetypes.
 -- =============================================================================
 
 local Constants = require("src.config.constants")
 local AssetLoader = require("src.assets.asset_loader")
 local ItemFactory = require("src.items.item_factory")
 local WorldGrid = require("src.world.world_grid")
-local PhysicsBody = require("src.world.physics_body")
-local PhysicsCollision = require("src.world.physics_collision")
+local Physics = require("src.world.physics")
 local Effects = require("src.entities.effects")
 local PlayerStats = require("src.player.player_stats")
 local PlayerCombat = require("src.player.player_combat")
@@ -26,7 +26,6 @@ local function applyElementalEffect(ctx, enemy, damage, element)
         return { 0.35, 0.88, 1.0 }
     elseif element == "volt" then
         local voltColor = { 0.98, 0.95, 0.28 }
-        -- Chain spark jumps to 1 nearby enemy.
         for _, other in ipairs(ctx.enemies) do
             if other ~= enemy and other.hp > 0 then
                 local dx = WorldGrid.shortestHorizontalDistance(other.x, enemy.x)
@@ -48,7 +47,7 @@ end
 local function dropEnemyLoot(ctx, gameState, enemy)
     local threat = ctx.world.node.threat
     local basePixels = enemy.isOmega and 1200 or (enemy.isBoss and 180 or 18)
-    local pixelAmount = math.floor(basePixels * (1 + (threat - 1) * 0.45))
+    local pixelAmount = math.floor(basePixels * math.pow(math.max(1, threat), Constants.PROGRESSION_EXPONENT) + 0.5)
     Effects.spawnLootDrop(ctx, enemy.x, enemy.y, { kind = "pixels", amount = pixelAmount })
 
     local roll = math.random()
@@ -82,9 +81,9 @@ function EnemyAI.damageEnemy(ctx, gameState, player, enemy, damage, knockX, knoc
     enemy.hp = enemy.hp - damage
     enemy.hitFlash = 0.12
 
-    -- Real momentum impulse: deltaV = J / enemy.mass (light drones fly, bosses barely budge).
+    -- Heavy momentum impulse: deltaV = J / enemy.mass (light drones fly & bounce, bosses barely budge).
     if (knockX and knockX ~= 0) or (knockY and knockY ~= 0) then
-        PhysicsBody.applyImpulse(enemy, (knockX or 0) * 70, (knockY or 0) * 70)
+        Physics.applyImpulse(enemy, (knockX or 0) * 82, (knockY or 0) * 82)
         if not enemy.isOmega then
             enemy.knockbackTimer = math.max(enemy.knockbackTimer or 0, Constants.ENEMY_KNOCKBACK_STUN)
         end
@@ -92,23 +91,39 @@ function EnemyAI.damageEnemy(ctx, gameState, player, enemy, damage, knockX, knoc
 
     local textColor = applyElementalEffect(ctx, enemy, damage, element)
     Effects.spawnText(ctx, enemy.x + (math.random() - 0.5) * 14, enemy.y - enemy.h - 4, tostring(damage), textColor)
-    Effects.spawnParticles(ctx, enemy.x, enemy.y - enemy.h * 0.5, textColor, 5, 130)
+    Effects.spawnParticles(ctx, enemy.x, enemy.y - enemy.h * 0.5, textColor, 6, 150)
     AssetLoader.playSound(assets, "hit")
 
     if enemy.hp <= 0 then
         dropEnemyLoot(ctx, gameState, enemy)
         PlayerStats.grantExperience(gameState, player, enemy.xp or 20, ctx, assets)
-        Effects.spawnParticles(ctx, enemy.x, enemy.y - enemy.h * 0.5, { 1.0, 0.55, 0.22 }, enemy.isBoss and 28 or 12, enemy.isBoss and 260 or 180)
+        Effects.spawnParticles(ctx, enemy.x, enemy.y - enemy.h * 0.5, { 1.0, 0.55, 0.22 }, enemy.isBoss and 30 or 14, enemy.isBoss and 280 or 190)
         Effects.spawnSpriteFx(ctx, "fxExplode", enemy.x, enemy.y - enemy.h * 0.5, enemy.isBoss and 0.52 or 0.36, enemy.isBoss and 2.6 or 1.55)
+        if ctx.onShake then ctx.onShake(enemy.isBoss and 8.5 or 3.5, enemy.isBoss and 0.24 or 0.10) end
         AssetLoader.playSound(assets, "explosion")
     end
 end
 
-local function updateFlyingEnemy(ctx, enemy, player, dx, dy, dist, slowMult, dt)
+-- Bonus wall-slam damage when a knocked-back enemy crashes into a solid wall at speed.
+local function handleWallSlam(ctx, gameState, player, enemy, contact, assets)
+    if not contact.hitWall or (enemy.knockbackTimer or 0) <= 0 or enemy.hp <= 0 then
+        return
+    end
+    local impactSpeed = math.abs(contact.impactVx)
+    if impactSpeed >= Constants.WALL_SLAM_MIN_SPEED then
+        local slamDamage = math.max(4, math.floor(impactSpeed * 0.055))
+        Effects.spawnParticles(ctx, enemy.x, enemy.y - enemy.h * 0.5, { 1.0, 0.82, 0.32 }, 10, 180)
+        Effects.spawnText(ctx, enemy.x, enemy.y - enemy.h - 18, "WALL SLAM! -" .. slamDamage, { 1.0, 0.78, 0.25 })
+        if ctx.onShake then ctx.onShake(4.2, 0.11) end
+        EnemyAI.damageEnemy(ctx, gameState, player, enemy, slamDamage, 0, 0, nil, assets)
+    end
+end
+
+local function updateFlyingEnemy(ctx, gameState, enemy, player, dx, dy, dist, slowMult, dt, assets)
     if (enemy.knockbackTimer or 0) <= 0 then
         local targetDirX = dist > 180 and (dx > 0 and 1 or -1) or (dist < 110 and (dx > 0 and -1 or 1) or 0)
         local targetVx = targetDirX * enemy.speed * slowMult
-        PhysicsBody.accelerateTowardsX(enemy, targetVx, 520, dt)
+        Physics.accelerateTowardsX(enemy, targetVx, 520, dt)
 
         local desiredY = player.y - 105 + math.sin(enemy.animTime) * 22
         local targetVy = math.max(-140, math.min(140, (desiredY - enemy.y) * 2.5))
@@ -121,9 +136,8 @@ local function updateFlyingEnemy(ctx, enemy, player, dx, dy, dist, slowMult, dt)
         end
     end
 
-    -- Air drag damps knockback; wall collision bounces drones via enemy.restitution.
-    PhysicsBody.integrateForces(enemy, dt, 0)
-    PhysicsCollision.moveAndCollide(ctx.world, enemy, dt, false)
+    local contact = Physics.step(ctx.world, enemy, dt, { gravityOverride = 0 })
+    handleWallSlam(ctx, gameState, player, enemy, contact, assets)
 
     enemy.shootCd = enemy.shootCd - dt
     if enemy.shootCd <= 0 and dist < 520 then
@@ -147,9 +161,8 @@ local function updateOmegaBoss(ctx, enemy, dx, dy, dist, slowMult, dt, assets)
     enemy.phase = enemy.hp < enemy.maxHP * 0.35 and 3 or (enemy.hp < enemy.maxHP * 0.70 and 2 or 1)
     enemy.facing = dx >= 0 and 1 or -1
     local targetVx = (math.abs(dx) > 130 and enemy.facing or 0) * enemy.speed * (0.9 + enemy.phase * 0.12) * slowMult
-    PhysicsBody.accelerateTowardsX(enemy, targetVx, 650, dt)
-    PhysicsBody.integrateForces(enemy, dt)
-    PhysicsCollision.moveAndCollide(ctx.world, enemy, dt, false)
+    Physics.accelerateTowardsX(enemy, targetVx, 650, dt)
+    Physics.step(ctx.world, enemy, dt)
 
     enemy.shootCd = enemy.shootCd - dt
     enemy.slamCd = (enemy.slamCd or 4) - dt
@@ -191,11 +204,12 @@ local function updateOmegaBoss(ctx, enemy, dx, dy, dist, slowMult, dt, assets)
                 r = 6,
             }
         end
+        if ctx.onShake then ctx.onShake(6.5, 0.18) end
         AssetLoader.playSound(assets, "explosion")
     end
 end
 
-local function updateGroundEnemy(ctx, enemy, dx, dy, dist, slowMult, dt)
+local function updateGroundEnemy(ctx, gameState, player, enemy, dx, dy, dist, slowMult, dt, assets)
     local isChasing = dist < 440
     local targetVx = 0
 
@@ -222,14 +236,14 @@ local function updateGroundEnemy(ctx, enemy, dx, dy, dist, slowMult, dt)
             targetVx = enemy.patrolDir * enemy.speed * 0.45 * slowMult
         end
 
-        local accel = enemy.onGround and 950 or 380
-        PhysicsBody.accelerateTowardsX(enemy, targetVx, accel, dt)
+        local accel = enemy.onGround and 900 or 360
+        Physics.accelerateTowardsX(enemy, targetVx, accel, dt)
     elseif enemy.onGround then
-        PhysicsBody.applyGroundFriction(enemy, 520, dt)
+        Physics.applyGroundFriction(enemy, 460, dt)
     end
 
-    PhysicsBody.integrateForces(enemy, dt)
-    PhysicsCollision.moveAndCollide(ctx.world, enemy, dt, false)
+    local contact = Physics.step(ctx.world, enemy, dt)
+    handleWallSlam(ctx, gameState, player, enemy, contact, assets)
 
     if (enemy.kind == "raider" or enemy.kind == "guardian") and isChasing and dist < 480 then
         enemy.shootCd = enemy.shootCd - dt
@@ -285,17 +299,17 @@ function EnemyAI.updateAll(ctx, gameState, player, dt, assets)
             if dist < 860 then
                 enemy.animTime = enemy.animTime + dt * 6
                 if enemy.flying then
-                    updateFlyingEnemy(ctx, enemy, player, dx, dy, dist, slowMult, dt)
+                    updateFlyingEnemy(ctx, gameState, enemy, player, dx, dy, dist, slowMult, dt, assets)
                 elseif enemy.kind == "boss" then
                     updateOmegaBoss(ctx, enemy, dx, dy, dist, slowMult, dt, assets)
                 else
-                    updateGroundEnemy(ctx, enemy, dx, dy, dist, slowMult, dt)
+                    updateGroundEnemy(ctx, gameState, player, enemy, dx, dy, dist, slowMult, dt, assets)
                 end
 
-                -- Contact damage + directional knockback against the player.
-                if math.abs(dx) < (enemy.w + player.w) * 0.45 and math.abs(dy) < (enemy.h + player.h) * 0.45 then
+                -- Contact damage + heavy directional knockback against the player.
+                if enemy.hp > 0 and math.abs(dx) < (enemy.w + player.w) * 0.45 and math.abs(dy) < (enemy.h + player.h) * 0.45 then
                     local knockDirX = dx >= 0 and 1 or -1
-                    local contactImpulse = enemy.isOmega and 28000 or (enemy.isBoss and 22000 or 17500)
+                    local contactImpulse = enemy.isOmega and 32000 or (enemy.isBoss and 25000 or 20500)
                     PlayerCombat.damagePlayer(ctx, gameState, player, enemy.dmg, assets, knockDirX, contactImpulse)
                 end
             end

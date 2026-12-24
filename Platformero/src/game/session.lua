@@ -1,7 +1,7 @@
 -- =============================================================================
 -- GAME SESSION
--- Holds runtime session state (active save, player, world context, UI flags)
--- and high-level transitions: enterHub, beamDown, beamUp, warpToNode, tow.
+-- Holds runtime session state (active save, player, world context, UI flags,
+-- controls modal state, camera screen shake) and high-level transitions.
 -- =============================================================================
 
 local Constants = require("src.config.constants")
@@ -32,8 +32,15 @@ function Session.new(assets)
         hubOverlay = nil,
         invOpen = false,
         pauseOpen = false,
+        controlsOpen = false,
+        rebindingAction = nil,
         titleOpen = true,
         deathModal = false,
+
+        -- Camera screen shake
+        shakeTimer = 0,
+        shakeDuration = 0.01,
+        shakeIntensity = 0,
 
         -- Star Map camera state
         mapCX = 0,
@@ -55,6 +62,34 @@ end
 function Session:toast(message)
     self.toastMsg = message
     self.toastTimer = 3.2
+end
+
+function Session:shake(intensity, duration)
+    intensity = intensity or 4
+    duration = duration or 0.14
+    if intensity >= self.shakeIntensity or self.shakeTimer <= 0 then
+        self.shakeIntensity = intensity
+        self.shakeDuration = math.max(0.01, duration)
+        self.shakeTimer = duration
+    end
+end
+
+function Session:updateShake(dt)
+    if self.shakeTimer > 0 then
+        self.shakeTimer = math.max(0, self.shakeTimer - dt)
+        if self.shakeTimer <= 0 then
+            self.shakeIntensity = 0
+        end
+    end
+end
+
+function Session:getShakeOffset()
+    if self.shakeTimer <= 0 or self.shakeIntensity <= 0 then
+        return 0, 0
+    end
+    local falloff = self.shakeTimer / self.shakeDuration
+    local mag = self.shakeIntensity * falloff
+    return (math.random() * 2 - 1) * mag, (math.random() * 2 - 1) * mag
 end
 
 function Session:save()
@@ -102,6 +137,7 @@ function Session:enterHub(spawnTag)
         unlocked = {},
         onToast = function(msg) self:toast(msg) end,
         onAutoSave = function() self:save() end,
+        onShake = function(power, dur) self:shake(power, dur) end,
     }
     self.state.location = "hub"
     self.hubOverlay = nil
@@ -145,6 +181,7 @@ function Session:beamDown(portalId)
         unlocked = self.state.unlockedPortals[node.key],
         onToast = function(msg) self:toast(msg) end,
         onAutoSave = function() self:save() end,
+        onShake = function(power, dur) self:shake(power, dur) end,
         onDeath = function(report)
             self.deathModal = true
             self:enterHub("med")
@@ -225,6 +262,8 @@ function Session:activateState(newState, shouldSave)
     self.mapCY = currentNode.y
     self.titleOpen = false
     self.pauseOpen = false
+    self.controlsOpen = false
+    self.rebindingAction = nil
     self.deathModal = false
     self.invOpen = false
     self.hubOverlay = nil

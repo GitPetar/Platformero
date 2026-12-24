@@ -1,13 +1,13 @@
 -- =============================================================================
 -- PROJECTILES
--- Moves all active bullets, bouncy grenades, and enemy bolts, handling solid
--- wall bounces/impacts, enemy hits, directional player knockback, and parry.
+-- Moves all active bullets, bouncy grenades (via unified Physics.stepPoint),
+-- and enemy bolts, handling wall bounces/impacts, enemy hits, knockback & parry.
 -- =============================================================================
 
 local Constants = require("src.config.constants")
 local AssetLoader = require("src.assets.asset_loader")
 local WorldGrid = require("src.world.world_grid")
-local PhysicsBody = require("src.world.physics_body")
+local Physics = require("src.world.physics")
 local Effects = require("src.entities.effects")
 local PlayerCombat = require("src.player.player_combat")
 local EnemyAI = require("src.entities.enemy_ai")
@@ -19,36 +19,6 @@ local function hitSolidWall(ctx, gameState, player, proj, assets)
         PlayerCombat.explode(ctx, gameState, player, proj.x, proj.y, proj.blast, proj.dmg, proj.elem, proj.color, assets, EnemyAI.damageEnemy)
     else
         Effects.spawnParticles(ctx, proj.x, proj.y, proj.color or { 1, 1, 1 }, 4, 90)
-    end
-end
-
-local function stepBouncyProjectile(world, proj, dt)
-    PhysicsBody.integrateForces(proj, dt)
-    local bounce = proj.restitution or 0.55
-
-    local nextX = WorldGrid.wrapPixelX(proj.x + proj.vx * dt)
-    local txX = math.floor(nextX / Constants.TILE_SIZE)
-    local tyX = math.floor(proj.y / Constants.TILE_SIZE)
-    if WorldGrid.isSolid(world, txX, tyX) then
-        proj.vx = -proj.vx * bounce
-    else
-        proj.x = nextX
-    end
-
-    local nextY = proj.y + proj.vy * dt
-    local txY = math.floor(proj.x / Constants.TILE_SIZE)
-    local tyY = math.floor(nextY / Constants.TILE_SIZE)
-    local hitFloor = WorldGrid.isSolid(world, txY, tyY)
-        or (proj.vy > 0 and WorldGrid.isPlatform(world, txY, tyY))
-    if hitFloor then
-        if math.abs(proj.vy) < 40 then
-            proj.vy = 0
-        else
-            proj.vy = -proj.vy * bounce
-        end
-        proj.vx = proj.vx * 0.82
-    else
-        proj.y = nextY
     end
 end
 
@@ -103,7 +73,7 @@ function Projectiles.updateAll(ctx, gameState, player, dt, assets)
         local isDead = false
 
         if proj.bouncy then
-            stepBouncyProjectile(ctx.world, proj, dt)
+            Physics.stepPoint(ctx.world, proj, dt, { collidePlatforms = true, floorFriction = 0.82 })
             if proj.life <= 0 then
                 if proj.blast and proj.blast > 0 then
                     PlayerCombat.explode(ctx, gameState, player, proj.x, proj.y, proj.blast, proj.dmg, proj.elem, proj.color, assets, EnemyAI.damageEnemy)

@@ -1,8 +1,10 @@
 -- =============================================================================
 -- SMOKE RENDER & AUTOMATED UNIT TEST SUITE
 -- Supports:
---   --test           : Headless verification of real 2D physics, pendulum
---                      grapple, knockback, galaxy, fuel, combat, death, hub.
+--   --test           : Headless verification of unified Physics engine,
+--                      grapple winch cancel momentum preservation, NaN/lag
+--                      robustness, exponent 0.5 progression, armor mass trade-off,
+--                      pure % mitigation, keybinds, galaxy, fuel, economy, hub.
 --   --smoke-render   : Walks through Hub overlays, Cargo, and Omega planet.
 --   --shot           : Captures Star Map zoom screenshots.
 --   --preview-shots  : Captures Hub + Emerald Meadow Planet screenshots.
@@ -12,6 +14,7 @@ local Constants = require("src.config.constants")
 local Tiles = require("src.config.tiles")
 local SaveGame = require("src.core.save_game")
 local GameState = require("src.core.game_state")
+local Keybinds = require("src.core.keybinds")
 local ItemFactory = require("src.items.item_factory")
 local Inventory = require("src.items.inventory")
 local GalaxyMap = require("src.galaxy.galaxy_map")
@@ -20,8 +23,7 @@ local WorldGrid = require("src.world.world_grid")
 local PlanetGenerator = require("src.world.planet_generator")
 local HubGenerator = require("src.world.hub_generator")
 local HubMechanics = require("src.world.hub_mechanics")
-local PhysicsBody = require("src.world.physics_body")
-local PhysicsCollision = require("src.world.physics_collision")
+local Physics = require("src.world.physics")
 local PlayerStats = require("src.player.player_stats")
 local GrapplingHook = require("src.player.grappling_hook")
 local PlayerMovement = require("src.player.player_movement")
@@ -36,22 +38,75 @@ function SmokeAndTests.runUnitTests()
     local state = GameState.new(1234)
     local player = PlayerStats.newPlayer(state)
 
-    -- 1. Reduced movement speed & jump height check
-    assert(player.speed == Constants.PLAYER_BASE_WALK_SPEED, "Base walk speed should be tuned reduced value")
-    assert(player.jumpVel == Constants.PLAYER_BASE_JUMP_SPEED, "Base jump speed should be tuned reduced value")
-    assert(player.speed < 200 and player.jumpVel < 420, "Speed and jump must be reduced from original 250 / 470")
+    -- 1. Exponent 0.5 progression curve check
+    assert(math.abs(ItemFactory.threatMultiplier(4) - 2.0) < 0.001, "Threat 4 must scale by 4^0.5 = 2.0x")
+    assert(math.abs(ItemFactory.rarityMultiplier(4) - 2.0) < 0.001, "Rarity 4 must scale by 4^0.5 = 2.0x")
+    local firstPointGain = PlayerStats.statCurve(1) - PlayerStats.statCurve(0)
+    local fourthPointGain = PlayerStats.statCurve(4) - PlayerStats.statCurve(3)
+    assert(firstPointGain > fourthPointGain, "Exponent 0.5 stat curve must yield diminishing marginal gains")
 
-    -- 2. Newtonian physics: mass-scaled impulse & aerodynamic drag
+    -- 2. Armor Mass <-> Speed & Pure % Mitigation trade-off (zero flat soak)
+    local savedArmor = state.equipped.armor
+    state.equipped.armor = nil
+    PlayerStats.recalculate(state, player)
+    assert(math.abs(player.speed - Constants.PLAYER_BASE_WALK_SPEED) < 0.01, "Unarmored walk speed must equal base walk speed")
+    assert(player.mass == Constants.PLAYER_MASS, "Unarmored mass must equal PLAYER_MASS")
+    assert(player.mitigationPct == 0, "Unarmored 0-VIT mitigation must be 0%")
+
+    local lightArmor = ItemFactory.makeArmor(101, 2, 2, "light")
+    local mediumArmor = ItemFactory.makeArmor(102, 2, 2, "medium")
+    local heavyArmor = ItemFactory.makeArmor(103, 2, 2, "heavy")
+
+    state.equipped.armor = lightArmor
+    PlayerStats.recalculate(state, player)
+    local lightSpeed, lightMass, lightMit = player.speed, player.mass, player.mitigationPct
+
+    state.equipped.armor = mediumArmor
+    PlayerStats.recalculate(state, player)
+    local medSpeed, medMass, medMit = player.speed, player.mass, player.mitigationPct
+
+    state.equipped.armor = heavyArmor
+    PlayerStats.recalculate(state, player)
+    local heavySpeed, heavyMass, heavyMit = player.speed, player.mass, player.mitigationPct
+
+    assert(lightMass < medMass and medMass < heavyMass, "Armor mass must rise from Light -> Medium -> Heavy")
+    assert(lightSpeed > medSpeed and medSpeed > heavySpeed, "Heavier armor mass must slow movement speed")
+    assert(lightMit < medMit and medMit < heavyMit, "Heavier armor mass must offer higher % protection")
+    assert(heavySpeed >= Constants.PLAYER_BASE_WALK_SPEED * Constants.ARMOR_MIN_SPEED_RATIO - 0.01, "Heavy armor speed must respect playable floor")
+
+    -- Pure % mitigation (no flat soak): equal defense halves any hit proportionally
+    assert(PlayerCombat.calculateDamageTaken(100, Constants.ARMOR_MITIGATION_REF) == 50, "Ref defense must mitigate 100 DMG to 50")
+    assert(PlayerCombat.calculateDamageTaken(10, Constants.ARMOR_MITIGATION_REF) == 5, "Ref defense must mitigate 10 DMG to 5 (no flat soak)")
+    assert(PlayerCombat.calculateDamageTaken(100, Constants.ARMOR_MITIGATION_REF * 2) == 33, "2x Ref defense must mitigate 100 DMG to 33")
+
+    state.equipped.armor = savedArmor
+    PlayerStats.recalculate(state, player)
+    assert(player.jumpVel == Constants.PLAYER_BASE_JUMP_SPEED, "Base jump speed should be tuned reduced value")
+
+    -- 3. Unified Newtonian physics: mass-scaled impulse, drag, NaN/Inf resilience
     local lightDrone = { vx = 0, vy = 0, mass = 22, drag = 0.0012, linearDrag = 1.4 }
     local heavyBoss = { vx = 0, vy = 0, mass = 650, drag = 0.0003, linearDrag = 0.5 }
-    PhysicsBody.applyImpulse(lightDrone, 7000, 0)
-    PhysicsBody.applyImpulse(heavyBoss, 7000, 0)
+    Physics.applyImpulse(lightDrone, 7000, 0)
+    Physics.applyImpulse(heavyBoss, 7000, 0)
     assert(lightDrone.vx > heavyBoss.vx * 20, "Light drone must accelerate far more than heavy boss under equal impulse")
     local speedBeforeDrag = lightDrone.vx
-    PhysicsBody.integrateForces(lightDrone, 0.1, 0)
+    Physics.integrateForces(lightDrone, 0.1, 0)
     assert(lightDrone.vx < speedBeforeDrag, "Aerodynamic drag must damp velocity over time")
+    assert(player.mass > Constants.PLAYER_MASS, "Equipped starter armor must increase player mass above base")
 
-    -- 3. Pendulum Grappling Hook equipment slot & mechanics check
+    -- NaN / Inf / negative mass guard
+    local corruptBody = { x = 0 / 0, y = math.huge, vx = 0 / 0, vy = -math.huge, mass = -5 }
+    Physics.ensureBody(corruptBody)
+    assert(corruptBody.x == 0 and corruptBody.y == 0 and corruptBody.vx == 0 and corruptBody.vy == 0 and corruptBody.mass > 0, "Physics.ensureBody must sanitize NaN/Inf/invalid mass")
+
+    -- 4. Customizable keybinds (rebind, label, reset, save roundtrip)
+    assert(Keybinds.getKey(state, "grapple") == "f", "Default grapple key must be 'f'")
+    Keybinds.setKey(state, "grapple", "r")
+    assert(Keybinds.isActionKey(state, "grapple", "r") and Keybinds.label(state, "grapple") == "R", "Rebound grapple key must resolve")
+    Keybinds.resetToDefaults(state)
+    assert(Keybinds.getKey(state, "grapple") == "f", "Reset must restore default grapple key")
+
+    -- 5. Unified Pendulum Grappling Hook: winch pull + cancel mid-pull momentum preservation!
     assert(state.equipped.grapple ~= nil, "Starter grappling hook should be equipped")
     assert(state.equipped.grapple.slotType == "grapple", "Starter grapple slotType must be 'grapple'")
 
@@ -60,52 +115,66 @@ function SmokeAndTests.runUnitTests()
     local testCtx = { world = testHub, particles = {}, texts = {}, fx = {}, loot = {}, enemies = {}, projectiles = {} }
     player.x = testHub.dockSpawn.x
     player.y = testHub.dockSpawn.y
-    -- Fire straight up toward the solid ceiling via update(grapplePressed = true)
+    player.vx = 0
+    player.vy = 0
+
+    local _, _, foundCeilingAnchor = GrapplingHook.findAimAnchor(testHub, player, state.equipped.grapple, -math.pi * 0.5)
+    assert(foundCeilingAnchor == true, "Grapple aim raycast must detect solid ceiling anchor in range")
+
     GrapplingHook.update(testCtx, state, player, 0.016, { grapplePressed = true, aimAngle = -math.pi * 0.5 }, nil)
     assert(player.grapple.state == "shooting" or player.grapple.state == "latched", "Grapple should shoot and not self-cancel")
     for _ = 1, 30 do
         GrapplingHook.update(testCtx, state, player, 0.02, { up = false, down = false, left = false, right = false, jumpPressed = false }, nil)
+        Physics.step(testHub, player, 0.02)
         if GrapplingHook.isLatched(player) then break end
     end
-    assert(GrapplingHook.isLatched(player), "Grapple hook must latch onto solid ceiling tile")
+    assert(GrapplingHook.isLatched(player) and player.tether ~= nil, "Grapple hook must latch and attach unified Physics tether")
     assert(player.grapple.ropeLength > 0, "Latched pendulum grapple must lock a positive rope length")
 
-    -- Winch reel-in (holding Up) + tangential swing pumping (holding Right)
     local ropeBefore = player.grapple.ropeLength
-    for _ = 1, 5 do
+    for _ = 1, 8 do
         GrapplingHook.update(testCtx, state, player, 0.02, { up = true, right = true, down = false, left = false, jumpPressed = false }, nil)
+        Physics.step(testHub, player, 0.02)
     end
-    assert(player.grapple.ropeLength < ropeBefore, "Holding Up while latched must reel in the rope")
+    assert(player.tether.length < ropeBefore, "Holding Up while latched must reel in the rope")
     assert(player.vx > 0, "Holding Right while swinging must pump tangential momentum")
+    assert(player.vy < -180, "Reeling up must impart real upward physical velocity (not teleportation)")
 
-    -- Slingshot jump-release boost
-    local tookControl = GrapplingHook.update(testCtx, state, player, 0.016, { jumpPressed = true, up = false }, nil)
-    assert(tookControl == true and not GrapplingHook.isLatched(player), "Jump press must release grapple and consume jump")
-    assert(player.vy < -200, "Slingshot release must impart upward launch boost")
+    -- CRITICAL REGRESSION TEST: Cancel grapple with F (no jump boost!) while reeling up -> momentum MUST continue!
+    local yAtCancel = player.y
+    GrapplingHook.release(player, false, nil)
+    assert(not GrapplingHook.isLatched(player) and player.tether == nil, "Cancel must clear tether cleanly")
+    assert(player.vy < -180, "Canceling grapple mid-pull must preserve upward momentum")
+    for _ = 1, 4 do
+        Physics.step(testHub, player, 0.016)
+    end
+    assert(player.y < yAtCancel - 10, "After canceling grapple mid-pull, player must continue rising from preserved momentum")
 
     -- Air momentum conservation above walk speed
     player.onGround = false
     player.vx = 420
+    player.vy = 0
     PlayerMovement.updateVelocity(testCtx, state, player, 0.016, { right = true }, nil)
-    assert(player.vx > 380, "Air steering must preserve slingshot momentum above normal walk speed")
+    Physics.step(testHub, player, 0.016)
+    assert(player.vx > 380, "Air steering + unified Physics must preserve slingshot momentum above normal walk speed")
 
     -- Directional mass-scaled damage knockback
     player.invuln = 0
     player.vx = 0
     player.vy = 0
-    PlayerCombat.damagePlayer(testCtx, state, player, 10, nil, -1, 18000)
+    PlayerCombat.damagePlayer(testCtx, state, player, 10, nil, -1, 20000)
     assert(player.vx < -100 and player.vy < -80, "Damage knockback must launch player away from hit")
     assert(player.knockbackTimer > 0, "Damage knockback must trigger brief stun window")
     player.knockbackTimer = 0
     player.invuln = 0
 
-    -- 4. Equip/Unequip grappling hook through backpack
+    -- 6. Equip/Unequip grappling hook through backpack
     local newHook = ItemFactory.makeGrappleHook(777, 3, 3, false, "maggrapple")
     assert(Inventory.tryAddToBackpack(state, { kind = "item", item = newHook }), "Should add new grapple to backpack")
     assert(Inventory.equipFromBackpack(state, player, #state.backpack, PlayerStats.recalculate), "Should equip grapple from backpack")
     assert(state.equipped.grapple.grappleId == "maggrapple", "Equipped grapple should now be Mag-Grapple Rig")
 
-    -- 5. Superposition galaxy landmarks & nearestHub
+    -- 7. Superposition galaxy landmarks & nearestHub
     local hub0 = GalaxyMap.collapseCell(1234, 0, 0)
     assert(hub0.kind == "hub", "0,0 must be Central Hub")
     local omega = GalaxyMap.collapseCell(1234, 8, 6)
@@ -113,7 +182,7 @@ function SmokeAndTests.runUnitTests()
     local nearHub, nearDist = GalaxyMap.nearestHub(1234, 68, 51)
     assert(nearHub and nearHub.kind == "hub" and nearDist > 0, "nearestHub must resolve")
 
-    -- 6. 3 Fuel Types & Bulk Capacity
+    -- 8. 3 Fuel Types & Bulk Capacity
     state.ship.fuelBay = {}
     state.ship.maxFuelBulk = 6
     assert(ShipFuel.addToBay(state.ship, "crude"), "Crude (4 bulk) should fit in 6 bulk bay")
@@ -124,14 +193,14 @@ function SmokeAndTests.runUnitTests()
     assert(ShipFuel.consumeForJump(state.ship, 20), "Should jump 20 LY")
     assert(math.abs(ShipFuel.totalPower(state.ship) - 12) < 0.01, "Remaining fuel should be 12 LY")
 
-    -- 7. Weapon slots (1 -> 3) & 1.5s swap
+    -- 9. Weapon slots (1 -> 3) & 1.5s swap
     assert(state.maxWeaponSlots == 1, "Start with 1 weapon slot")
     state.maxWeaponSlots = 3
     state.weaponSlots[2] = ItemFactory.makeWeapon(555, 2, 3, false, "melee", "katana")
     assert(PlayerStats.requestWeaponSwap(state, player, 2, nil), "Swap to slot 2 must succeed")
     assert(math.abs(player.swapTimer - Constants.WEAPON_SWAP_DURATION) < 0.001, "Swap timer must be 1.50s")
 
-    -- 8. Wrapping planet, boss arena & Sovereign Architect
+    -- 10. Wrapping planet, boss arena & Sovereign Architect
     local planet = PlanetGenerator.generate(omega, nil)
     assert(#planet.portals >= 6, "Planet must have 6 portals")
     assert(planet.bossSpawn and planet.bossSpawn.isOmega, "Omega planet must spawn Final Boss")
@@ -144,7 +213,7 @@ function SmokeAndTests.runUnitTests()
     end
     assert(foundOmega, "Sovereign Architect boss must spawn")
 
-    -- 9. Death -> Hospital -> Flat Fee -> Debt -> Impound (including grapple!) -> Loaners
+    -- 11. Death -> Hospital -> Flat Fee -> Debt -> Impound (including grapple!) -> Loaners
     state.currentNodeKey = omega.key
     state.pixels = 20
     state.debt = 0
@@ -159,23 +228,25 @@ function SmokeAndTests.runUnitTests()
     local loanerHook = ItemFactory.makeGrappleHook(100, 1, 1, true, "cable")
     assert(loanerHook.isLoaner == true and loanerHook.slotType == "grapple", "Loaner grapple must carry isLoaner flag")
 
-    -- 10. Debt interest tick
+    -- 12. Debt interest tick
     local debtBefore = state.debt
     state.gameTime = state.nextInterestTime + 1
     GameState.applyDebtInterest(state, nil, nil)
     assert(state.debt > debtBefore, "Corporate debt must accrue 5% interest")
 
-    -- 11. XP & Level up
+    -- 13. XP & Level up
     PlayerStats.grantExperience(state, player, 250, nil, nil)
     assert(state.level >= 2 and state.statPoints >= 2, "XP gain must trigger level up")
 
-    -- 12. Save / Load roundtrip
+    -- 14. Save / Load roundtrip (including custom keybinds)
+    Keybinds.setKey(state, "grapple", "c")
     local serialized = SaveGame.serialize(state)
     local chunk = (loadstring or load)("return " .. serialized)
     local reloaded = chunk()
     assert(reloaded.level == state.level and reloaded.debt == state.debt and reloaded.seed == state.seed, "Save/Load roundtrip must match")
+    assert(reloaded.keybinds and reloaded.keybinds.grapple == "c", "Custom keybinds must survive Save/Load roundtrip")
 
-    -- 13. Walkable Hub interior doors, terminals, elevator, stairs
+    -- 15. Walkable Hub interior doors, terminals, elevator, stairs
     local hubWorld = HubGenerator.generate(hub0, nil)
     assert(hubWorld.isHub and #hubWorld.doors == 7 and #hubWorld.terminals == 5 and hubWorld.elevator, "Hub interior must build 7 doors, 5 terminals, and elevator")
     local firstDoor = hubWorld.doors[1]
@@ -193,7 +264,7 @@ function SmokeAndTests.runUnitTests()
     local stairTester = { x = 51.9 * Constants.TILE_SIZE, y = (stairTileY + 1) * Constants.TILE_SIZE, vx = -140, vy = 0, w = 24, h = 54, onGround = true }
     local startY = stairTester.y
     for _ = 1, 15 do
-        PhysicsCollision.moveAndCollide(hubWorld, stairTester, 0.02, false)
+        Physics.moveAndCollide(hubWorld, stairTester, 0.02, false)
     end
     assert(stairTester.y < startY - 12, "Walking onto STAIR_L must smoothly climb upward")
 

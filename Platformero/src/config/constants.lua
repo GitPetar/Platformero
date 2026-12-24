@@ -9,26 +9,34 @@ Constants.WORLD_WIDTH_PIXELS = Constants.WORLD_WIDTH_TILES * Constants.TILE_SIZE
 Constants.WORLD_HEIGHT_PIXELS = Constants.WORLD_HEIGHT_TILES * Constants.TILE_SIZE
 Constants.WORLD_HALF_WIDTH_PIXELS = Constants.WORLD_WIDTH_PIXELS * 0.5
 
--- Core 2D physics (mass, gravity, drag, acceleration, friction, restitution)
-Constants.GRAVITY_PER_SECOND = 1080
-Constants.MAX_FALL_SPEED = 860
-Constants.MAX_HORIZONTAL_SPEED = 920
-Constants.PLAYER_MASS = 75                    -- kg (heavier armor adds mass & knockback resist)
-Constants.PLAYER_AIR_DRAG = 0.00055           -- Quadratic air drag coefficient
-Constants.PLAYER_LINEAR_DRAG = 0.35           -- Gentle linear air resistance
-Constants.PLAYER_GROUND_ACCEL = 1500          -- Horizontal run acceleration (px/s^2)
-Constants.PLAYER_GROUND_FRICTION = 1400       -- Ground stopping friction (px/s^2)
-Constants.PLAYER_AIR_ACCEL = 680              -- Mid-air steering acceleration (preserves slingshot speed!)
-Constants.PLAYER_AIR_BRAKE = 420              -- Mid-air counter-steering force
-Constants.PLAYER_KNOCKBACK_STUN = 0.16        -- Brief stun so damage knockback feels weighty
-Constants.ENEMY_KNOCKBACK_STUN = 0.22         -- Enemies fly back in a real arc before resuming AI
+-- Progression & Armor Balance (Square-Root / Exponent 0.5 Curve + Pure % Mitigation)
+Constants.PROGRESSION_EXPONENT = 0.5          -- Sub-linear x^0.5 scaling across threat, rarity, stats & XP
+Constants.ARMOR_MITIGATION_REF = 20           -- Hyperbolic % mitigation ref: DamageShare = Ref / (Ref + EffectiveDEF)
+Constants.ARMOR_MIN_SPEED_RATIO = 0.50        -- Minimum speed ratio under heavy armor mass so movement stays playable
 
--- Player movement tuning (deliberate speed & jump)
-Constants.PLAYER_BASE_WALK_SPEED = 175        -- Reduced from 250
-Constants.PLAYER_BASE_JUMP_SPEED = 390        -- Reduced from 470 (~70px max jump height)
+-- Core 2D physics (heavy & weighty feel: strong inertia, armor mass, big knockback & wall bounces)
+Constants.GRAVITY_PER_SECOND = 1140
+Constants.MAX_FALL_SPEED = 900
+Constants.MAX_HORIZONTAL_SPEED = 960
+Constants.PLAYER_MASS = 75                    -- Base kg (armor adds mass: slows speed & inertia, boosts protection & KB resist)
+Constants.PLAYER_AIR_DRAG = 0.00050           -- Quadratic air drag coefficient
+Constants.PLAYER_LINEAR_DRAG = 0.30           -- Gentle linear air resistance
+Constants.PLAYER_GROUND_ACCEL = 1180          -- Weighty run acceleration (scaled by 75 / mass)
+Constants.PLAYER_GROUND_FRICTION = 1080       -- Weighty stopping inertia (scaled by 75 / mass)
+Constants.PLAYER_AIR_ACCEL = 540              -- Mid-air steering (conserves slingshot speed!)
+Constants.PLAYER_AIR_BRAKE = 340              -- Mid-air counter-steering force
+Constants.PLAYER_KNOCKBACK_STUN = 0.22        -- Weighty knockback arc before regaining control
+Constants.PLAYER_KNOCKBACK_BOUNCE = 0.34      -- Restitution when knocked back into walls
+Constants.ENEMY_KNOCKBACK_STUN = 0.28         -- Enemies fly back and bounce off walls
+Constants.WALL_SLAM_MIN_SPEED = 205           -- Impact speed threshold for bonus wall-slam damage
+Constants.HEAVY_LANDING_SPEED = 360           -- Fall speed that triggers landing dust + camera thud
+
+-- Player movement tuning (deliberate base speed & jump; scaled by 1 / encumbrance)
+Constants.PLAYER_BASE_WALK_SPEED = 175        -- Unencumbered walk speed (reduced by armor mass)
+Constants.PLAYER_BASE_JUMP_SPEED = 390        -- Deliberate jump velocity (~66px max jump height)
 Constants.MAGBOOTS_SPEED_MULTIPLIER = 1.18
-Constants.MAGBOOTS_JUMP_SPEED = 435           -- Reduced from 525
-Constants.PLAYER_DASH_SPEED = 520             -- Reduced from 680
+Constants.MAGBOOTS_JUMP_SPEED = 435
+Constants.PLAYER_DASH_SPEED = 520             -- Unencumbered dash speed (scaled by 1 / encumbrance)
 Constants.PLAYER_DASH_DURATION = 0.16
 Constants.PLAYER_DASH_COOLDOWN = 1.00
 Constants.COYOTE_TIME_SECONDS = 0.10
@@ -39,10 +47,10 @@ Constants.WEAPON_SWAP_DURATION = 1.50
 Constants.GRAPPLE_SUBSTEPS = 6
 Constants.GRAPPLE_RETRACT_SPEED = 1450
 Constants.GRAPPLE_MIN_ROPE_LENGTH = 28        -- Shortest reel-in length (px)
-Constants.GRAPPLE_SWING_FORCE = 42000         -- Tangential pump force (N) when pressing A/D on rope
+Constants.GRAPPLE_SWING_FORCE = 46000         -- Tangential pump force (N) when pressing A/D on rope
 Constants.GRAPPLE_REEL_OUT_RATIO = 0.65       -- Speed of rappelling down when holding S
-Constants.GRAPPLE_RELEASE_JUMP_FACTOR = 0.90  -- Upward boost added to slingshot velocity on Space
-Constants.GRAPPLE_SWING_DAMPING = 0.12        -- Subtle rope air damping so swings feel smooth
+Constants.GRAPPLE_RELEASE_JUMP_FACTOR = 0.92  -- Upward boost added to slingshot velocity on Space
+Constants.GRAPPLE_SWING_DAMPING = 0.10        -- Subtle rope air damping so heavy swings carry momentum
 
 -- Economy & fuel pricing
 Constants.GLOBAL_CASH_MULTIPLIER = 1
@@ -96,7 +104,7 @@ Constants.TITLE_BUTTON_WIDTH = 320
 Constants.TITLE_BUTTON_HEIGHT = 38
 Constants.TITLE_BUTTON_GAP = 48
 Constants.PAUSE_PANEL_WIDTH = 300
-Constants.PAUSE_PANEL_HEIGHT = 346
+Constants.PAUSE_PANEL_HEIGHT = 388
 Constants.PAUSE_BUTTON_WIDTH = 200
 Constants.PAUSE_BUTTON_HEIGHT = 34
 Constants.PAUSE_BUTTON_GAP = 42

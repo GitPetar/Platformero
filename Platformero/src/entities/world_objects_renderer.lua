@@ -1,6 +1,7 @@
 -- =============================================================================
 -- WORLD OBJECTS RENDERER
--- Draws Hub props, portals, chests, loot drops, enemies, projectiles,
+-- Draws Hub props, swirling energy portals, chests, glowing loot drops,
+-- shadowed enemies with elemental status auras, energy-trailed projectiles,
 -- particles, sprite FX, and floating combat text.
 -- =============================================================================
 
@@ -45,6 +46,8 @@ local function drawHubInterior(world, assets, cameraX, cameraY, screenWidth, tim
         local sx = worldToScreenX(world.shipVisual.x, cameraX, screenWidth)
         local sy = world.shipVisual.y - cameraY
         if sx > -260 and sx < screenWidth + 260 then
+            love.graphics.setColor(0, 0, 0, 0.32)
+            love.graphics.ellipse("fill", sx, sy + 2, 92, 8)
             love.graphics.setColor(0.28, 0.34, 0.42, 1)
             love.graphics.rectangle("fill", sx - 68, sy - 20, 8, 20)
             love.graphics.rectangle("fill", sx + 48, sy - 20, 8, 20)
@@ -117,6 +120,8 @@ local function drawHubInterior(world, assets, cameraX, cameraY, screenWidth, tim
         local sy = terminal.y - cameraY
         if sx > -120 and sx < screenWidth + 120 then
             if terminal.npc then
+                love.graphics.setColor(0, 0, 0, 0.28)
+                love.graphics.ellipse("fill", sx + (terminal.npcDx or 0), sy + 1, 14, 4)
                 local tint = NPC_TINTS[terminal.npc] or { 1, 1, 1 }
                 love.graphics.setColor(tint[1], tint[2], tint[3], 1)
                 if assets.anims and assets.anims.hfIdle then
@@ -154,18 +159,25 @@ local function drawPortals(ctx, cameraX, cameraY, screenWidth, time)
         local sy = portal.y - cameraY
         if sx > -80 and sx < screenWidth + 80 then
             local isUnlocked = ctx.unlocked[portal.id]
-            love.graphics.setColor(0.24, 0.30, 0.38, 1)
-            love.graphics.rectangle("fill", sx - 26, sy - 10, 52, 10)
-            love.graphics.rectangle("fill", sx - 26, sy - 66, 8, 56)
-            love.graphics.rectangle("fill", sx + 18, sy - 66, 8, 56)
-            love.graphics.rectangle("fill", sx - 26, sy - 72, 52, 8)
-            local pulse = 0.65 + 0.35 * math.sin(time * 4)
-            if isUnlocked then
-                love.graphics.setColor(0.20, 0.88, 1.0, 0.68 * pulse)
-            else
-                love.graphics.setColor(0.95, 0.65, 0.20, 0.52 * pulse)
-            end
-            love.graphics.rectangle("fill", sx - 18, sy - 64, 36, 54)
+            local col = isUnlocked and { 0.20, 0.88, 1.0 } or { 0.95, 0.65, 0.20 }
+            local pulse = 0.68 + 0.32 * math.sin(time * 4.5)
+
+            -- Stone/steel portal archway with beveled trim
+            love.graphics.setColor(0.20, 0.26, 0.34, 1)
+            love.graphics.rectangle("fill", sx - 28, sy - 10, 56, 10, 2, 2)
+            love.graphics.rectangle("fill", sx - 28, sy - 68, 9, 58, 2, 2)
+            love.graphics.rectangle("fill", sx + 19, sy - 68, 9, 58, 2, 2)
+            love.graphics.rectangle("fill", sx - 28, sy - 74, 56, 9, 2, 2)
+            love.graphics.setColor(col[1], col[2], col[3], 0.85 * pulse)
+            love.graphics.rectangle("fill", sx - 24, sy - 71, 48, 3)
+
+            -- Swirling multi-layer energy field
+            love.graphics.setColor(col[1], col[2], col[3], 0.36 * pulse)
+            love.graphics.rectangle("fill", sx - 19, sy - 65, 38, 55, 4, 4)
+            love.graphics.setColor(col[1], col[2], col[3], 0.62 * pulse)
+            love.graphics.ellipse("line", sx, sy - 37, 13 + 3 * math.sin(time * 5), 22)
+            love.graphics.setColor(1, 1, 1, 0.55 * pulse)
+            love.graphics.ellipse("fill", sx, sy - 37, 6 + 2 * math.cos(time * 6), 14)
         end
     end
 end
@@ -175,6 +187,8 @@ local function drawChests(ctx, assets, cameraX, cameraY, screenWidth)
         local sx = worldToScreenX(chest.x, cameraX, screenWidth)
         local sy = chest.y - cameraY
         if sx > -48 and sx < screenWidth + 48 then
+            love.graphics.setColor(0, 0, 0, 0.28)
+            love.graphics.ellipse("fill", sx, sy + 1, 16, 4)
             if assets.props and assets.props.chest then
                 local strip = assets.props.chest
                 local animVal = chest.anim or (chest.opened and 1 or 0)
@@ -209,35 +223,49 @@ local function drawLootDrops(ctx, cameraX, cameraY, screenWidth)
         local sx = worldToScreenX(drop.x, cameraX, screenWidth)
         local sy = drop.y - cameraY + math.sin(drop.bob) * 4 - 8
         if sx > -40 and sx < screenWidth + 40 then
+            if drop.onGround then
+                love.graphics.setColor(0, 0, 0, 0.24)
+                love.graphics.ellipse("fill", sx, drop.y - cameraY + 1, 8, 2.5)
+            end
             if drop.payload.kind == "pixels" then
+                love.graphics.setColor(0.32, 0.95, 0.52, 0.30)
+                love.graphics.circle("fill", sx, sy, 8)
                 love.graphics.setColor(0.32, 0.95, 0.52, 1)
                 love.graphics.circle("fill", sx, sy, 5)
             elseif drop.payload.kind == "stim" then
                 love.graphics.setColor(1.0, 0.35, 0.45, 1)
-                love.graphics.rectangle("fill", sx - 5, sy - 6, 10, 12)
+                love.graphics.rectangle("fill", sx - 5, sy - 6, 10, 12, 2, 2)
                 love.graphics.setColor(1, 1, 1, 1)
                 love.graphics.rectangle("fill", sx - 1, sy - 4, 2, 8)
                 love.graphics.rectangle("fill", sx - 4, sy - 1, 8, 2)
             elseif drop.payload.kind == "fuel" then
                 local fuelDef = Fuels.BY_ID[drop.payload.fuelId]
+                love.graphics.setColor(fuelDef.color[1], fuelDef.color[2], fuelDef.color[3], 0.28)
+                love.graphics.circle("fill", sx, sy, 12)
                 love.graphics.setColor(fuelDef.color)
-                love.graphics.rectangle("fill", sx - 7, sy - 9, 14, 18)
+                love.graphics.rectangle("fill", sx - 7, sy - 9, 14, 18, 2, 2)
                 love.graphics.setColor(1, 1, 1, 0.9)
-                love.graphics.rectangle("line", sx - 7, sy - 9, 14, 18)
+                love.graphics.rectangle("line", sx - 7, sy - 9, 14, 18, 2, 2)
             else
                 local rarityColor = ItemsData.RARITIES[drop.payload.item.rarity].color
-                love.graphics.setColor(rarityColor[1], rarityColor[2], rarityColor[3], 0.32)
-                love.graphics.circle("fill", sx, sy, 14)
+                love.graphics.setColor(rarityColor[1], rarityColor[2], rarityColor[3], 0.36)
+                love.graphics.circle("fill", sx, sy, 15)
                 love.graphics.setColor(rarityColor)
-                love.graphics.rectangle("fill", sx - 8, sy - 8, 16, 16)
+                love.graphics.rectangle("fill", sx - 8, sy - 8, 16, 16, 3, 3)
                 love.graphics.setColor(1, 1, 1, 0.85)
-                love.graphics.rectangle("line", sx - 8, sy - 8, 16, 16)
+                love.graphics.rectangle("line", sx - 8, sy - 8, 16, 16, 3, 3)
             end
         end
     end
 end
 
-local function drawSingleEnemy(enemy, assets, sx, sy)
+local function drawSingleEnemy(enemy, assets, sx, sy, time)
+    -- Soft ground contact shadow for grounded enemies
+    if not enemy.flying and enemy.onGround then
+        love.graphics.setColor(0, 0, 0, 0.30)
+        love.graphics.ellipse("fill", sx, sy + 1, enemy.w * 0.65, 4.5)
+    end
+
     local anims = assets.anims
     if enemy.hitFlash > 0 then
         love.graphics.setColor(1, 0.45, 0.45, 1)
@@ -308,6 +336,16 @@ local function drawSingleEnemy(enemy, assets, sx, sy)
         end
     end
 
+    -- Elemental status shimmer (plasma burn flames / cryo frost ring)
+    if (enemy.burnTimer or 0) > 0 then
+        local flicker = 0.55 + 0.35 * math.sin((time or 0) * 18 + sx)
+        love.graphics.setColor(1.0, 0.48, 0.14, 0.45 * flicker)
+        love.graphics.circle("fill", sx, sy - enemy.h * 0.5, enemy.w * 0.65)
+    elseif (enemy.slowTimer or 0) > 0 then
+        love.graphics.setColor(0.35, 0.88, 1.0, 0.45)
+        love.graphics.circle("line", sx, sy - enemy.h * 0.5, enemy.w * 0.7)
+    end
+
     if not enemy.isBoss and enemy.hp < enemy.maxHP then
         local barWidth = 36
         love.graphics.setColor(0, 0, 0, 0.7)
@@ -318,12 +356,31 @@ local function drawSingleEnemy(enemy, assets, sx, sy)
 end
 
 local function drawProjectilesAndEffects(ctx, assets, cameraX, cameraY, screenWidth)
+    -- Glowing projectiles with stretched velocity trails
     for _, proj in ipairs(ctx.projectiles) do
         local sx = worldToScreenX(proj.x, cameraX, screenWidth)
         local sy = proj.y - cameraY
-        if sx > -20 and sx < screenWidth + 20 then
-            love.graphics.setColor(proj.color or { 1, 1, 1 })
-            love.graphics.circle("fill", sx, sy, proj.r or 4)
+        if sx > -32 and sx < screenWidth + 32 then
+            local col = proj.color or { 1, 1, 1 }
+            local r = proj.r or 4
+            local speed = math.sqrt((proj.vx or 0) ^ 2 + (proj.vy or 0) ^ 2)
+
+            if speed > 80 then
+                local tailLen = math.min(24, speed * 0.025)
+                local tailX = sx - (proj.vx / speed) * tailLen
+                local tailY = sy - (proj.vy / speed) * tailLen
+                love.graphics.setLineWidth(r * 1.3)
+                love.graphics.setColor(col[1], col[2], col[3], 0.45)
+                love.graphics.line(sx, sy, tailX, tailY)
+                love.graphics.setLineWidth(1)
+            end
+
+            love.graphics.setColor(col[1], col[2], col[3], 0.35)
+            love.graphics.circle("fill", sx, sy, r * 1.9)
+            love.graphics.setColor(col[1], col[2], col[3], 1)
+            love.graphics.circle("fill", sx, sy, r)
+            love.graphics.setColor(1, 1, 1, 0.85)
+            love.graphics.circle("fill", sx, sy, math.max(1.5, r * 0.45))
         end
     end
 
@@ -354,6 +411,8 @@ local function drawProjectilesAndEffects(ctx, assets, cameraX, cameraY, screenWi
     for _, text in ipairs(ctx.texts) do
         local sx = worldToScreenX(text.x, cameraX, screenWidth)
         local sy = text.y - cameraY
+        love.graphics.setColor(0, 0, 0, math.min(0.65, text.life * 1.4))
+        love.graphics.printf(text.text, sx - 59, sy + 1, 120, "center")
         love.graphics.setColor(text.color[1], text.color[2], text.color[3], math.min(1, text.life * 2))
         love.graphics.printf(text.text, sx - 60, sy, 120, "center")
     end
@@ -371,7 +430,7 @@ function WorldObjectsRenderer.drawAll(ctx, assets, cameraX, cameraY, screenWidth
         local sx = worldToScreenX(enemy.x, cameraX, screenWidth)
         local sy = enemy.y - cameraY
         if sx > -120 and sx < screenWidth + 120 then
-            drawSingleEnemy(enemy, assets, sx, sy)
+            drawSingleEnemy(enemy, assets, sx, sy, time)
         end
     end
 

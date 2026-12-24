@@ -1,12 +1,13 @@
--- Data tables for rarities, elements, weapons, armor, tech, grappling hooks, and loaners.
+-- Data tables for rarities (exponent 0.5 curve), elements, weapons, weight-classed armor, tech, grappling hooks, and loaners.
 local ItemsData = {}
 
+-- Rarity multipliers follow the exponent 0.5 progression curve (rarity ^ 0.5).
 ItemsData.RARITIES = {
-    { name = "Common",    color = { 0.78, 0.82, 0.86 }, mult = 1.00 },
-    { name = "Uncommon",  color = { 0.30, 0.88, 0.48 }, mult = 1.25 },
-    { name = "Rare",      color = { 0.24, 0.72, 1.00 }, mult = 1.55 },
-    { name = "Epic",      color = { 0.76, 0.42, 1.00 }, mult = 1.95 },
-    { name = "Legendary", color = { 1.00, 0.76, 0.18 }, mult = 2.45 },
+    { name = "Common",    color = { 0.78, 0.82, 0.86 }, mult = 1.00 }, -- 1^0.5
+    { name = "Uncommon",  color = { 0.30, 0.88, 0.48 }, mult = 1.41 }, -- 2^0.5
+    { name = "Rare",      color = { 0.24, 0.72, 1.00 }, mult = 1.73 }, -- 3^0.5
+    { name = "Epic",      color = { 0.76, 0.42, 1.00 }, mult = 2.00 }, -- 4^0.5
+    { name = "Legendary", color = { 1.00, 0.76, 0.18 }, mult = 2.24 }, -- 5^0.5
 }
 
 ItemsData.ELEMENTS = {
@@ -50,8 +51,39 @@ ItemsData.MELEE_ALTS = {
     { id = "whirlwind", name = "Whirlwind",      energy = 20, cd = 2.2, desc = "360-deg spinning double hit" },
 }
 
-ItemsData.ARMOR_NAMES = {
-    "Recon Rig", "Vanguard Plate", "Aegis Carapace", "Nebula Exo-Suit", "Titan Frame",
+-- Weight-classed armor profiles: heavier mass slows speed (BaseSpeed / Encumbrance)
+-- and amplifies % damage mitigation (EffectiveDEF = BaseDEF * Encumbrance).
+ItemsData.ARMOR_PROFILES = {
+    {
+        id = "light",
+        weightClass = "Light",
+        names = { "Recon Rig", "Scout Weave" },
+        mass = 10,        -- Total 85 kg -> 1.13x encumbrance (~88% speed, nimble)
+        bulk = 1,
+        baseDefense = 4,
+        baseHP = 12,
+        baseEnergy = 18,
+    },
+    {
+        id = "medium",
+        weightClass = "Medium",
+        names = { "Vanguard Plate", "Nebula Exo-Suit" },
+        mass = 25,        -- Total 100 kg -> 1.33x encumbrance (75% speed, balanced)
+        bulk = 2,
+        baseDefense = 7,
+        baseHP = 22,
+        baseEnergy = 14,
+    },
+    {
+        id = "heavy",
+        weightClass = "Heavy",
+        names = { "Aegis Carapace", "Titan Frame" },
+        mass = 60,        -- Total 135 kg -> 1.80x encumbrance (~56% speed, fortress)
+        bulk = 3,
+        baseDefense = 11,
+        baseHP = 34,
+        baseEnergy = 10,
+    },
 }
 
 ItemsData.TECH_LIST = {

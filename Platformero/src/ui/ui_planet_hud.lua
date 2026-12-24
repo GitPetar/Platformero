@@ -1,11 +1,12 @@
 -- =============================================================================
 -- UI PLANET & HUB HUD
--- Draws player vitals (HP/EN/XP/Pixels/Debt), weapon hotbar, grappling hook
--- status badge, Boss HP bar, Telemetry Scanner, [E] context prompts, and
--- bottom control hints.
+-- Draws player vitals (HP/EN/XP/Pixels/Debt), live Physics & Armor Telemetry
+-- card (speed bar, mass, armor % mitigation, speed ratio, state), weapon &
+-- grappling hook hotbar, Boss HP bar, Telemetry Scanner, and dynamic key hints.
 -- =============================================================================
 
 local Constants = require("src.config.constants")
+local Keybinds = require("src.core.keybinds")
 local Fuels = require("src.config.fuels")
 local ItemsData = require("src.config.items_data")
 local ItemFactory = require("src.items.item_factory")
@@ -15,8 +16,11 @@ local HubMechanics = require("src.world.hub_mechanics")
 local UIPlanetHud = {}
 
 local function drawVitalsBox(state, player)
-    love.graphics.setColor(0.06, 0.08, 0.14, 0.84)
+    local healKey = Keybinds.label(state, "heal")
+    love.graphics.setColor(0.06, 0.08, 0.14, 0.86)
     love.graphics.rectangle("fill", 14, 14, 290, 92, 6, 6)
+    love.graphics.setColor(0.28, 0.42, 0.58, 0.6)
+    love.graphics.rectangle("line", 14, 14, 290, 92, 6, 6)
 
     -- HP bar
     love.graphics.setColor(0.24, 0.08, 0.08, 1)
@@ -36,7 +40,7 @@ local function drawVitalsBox(state, player)
 
     -- Level, Pixels, Stims, Debt, XP
     love.graphics.setColor(0.95, 0.88, 0.42, 1)
-    love.graphics.print(string.format("LVL %d | %d px | Stims:%d [H]", state.level, state.pixels, state.stims), 26, 68)
+    love.graphics.print(string.format("LVL %d | %d px | Stims:%d [%s]", state.level, state.pixels, state.stims, healKey), 26, 68)
     if state.debt > 0 then
         love.graphics.setColor(1.0, 0.36, 0.34, 1)
         love.graphics.print(string.format("DEBT: %d px", state.debt), 26, 86)
@@ -49,9 +53,53 @@ local function drawVitalsBox(state, player)
     end
 end
 
+local function drawPhysicsTelemetryBox(player)
+    local boxX, boxY, boxW, boxH = 14, 114, 290, 56
+    local speed = math.sqrt((player.vx or 0) ^ 2 + (player.vy or 0) ^ 2)
+    local mass = math.floor((player.mass or Constants.PLAYER_MASS) + 0.5)
+    local mitPct = math.floor((player.mitigationPct or 0) + 0.5)
+    local spdPct = math.floor((player.speedRatio or 1.0) * 100 + 0.5)
+
+    local stateLabel = "GROUNDED"
+    local stateColor = { 0.45, 0.92, 0.65 }
+    if (player.knockbackTimer or 0) > 0 then
+        stateLabel = "KNOCKBACK"
+        stateColor = { 1.0, 0.36, 0.32 }
+    elseif player.grapple and player.grapple.state == "latched" then
+        stateLabel = player.grapple.isTaut and "SWING (TAUT)" or "SWING (SLACK)"
+        stateColor = { 0.35, 0.96, 1.0 }
+    elseif not player.onGround then
+        stateLabel = "AIRBORNE"
+        stateColor = { 0.78, 0.86, 1.0 }
+    end
+
+    love.graphics.setColor(0.06, 0.08, 0.14, 0.82)
+    love.graphics.rectangle("fill", boxX, boxY, boxW, boxH, 6, 6)
+    love.graphics.setColor(0.28, 0.42, 0.58, 0.55)
+    love.graphics.rectangle("line", boxX, boxY, boxW, boxH, 6, 6)
+
+    -- Speed bar (cyan normal -> gold fast -> magenta slingshot boost)
+    local fillFrac = math.min(1, speed / 600)
+    local barCol = speed > 400 and { 0.96, 0.38, 0.92 }
+        or (speed > player.speed * 1.15 and { 1.0, 0.82, 0.25 } or { 0.28, 0.85, 1.0 })
+
+    love.graphics.setColor(0.10, 0.14, 0.22, 1)
+    love.graphics.rectangle("fill", boxX + 12, boxY + 10, 170, 14, 3, 3)
+    love.graphics.setColor(barCol[1], barCol[2], barCol[3], 0.95)
+    love.graphics.rectangle("fill", boxX + 12, boxY + 10, 170 * fillFrac, 14, 3, 3)
+    love.graphics.setColor(1, 1, 1, 1)
+    love.graphics.print(string.format("SPD %d px/s", math.floor(speed + 0.5)), boxX + 18, boxY + 10)
+
+    love.graphics.setColor(stateColor[1], stateColor[2], stateColor[3], 1)
+    love.graphics.printf(stateLabel, boxX + 184, boxY + 10, 96, "right")
+
+    love.graphics.setColor(0.76, 0.84, 0.94, 0.95)
+    love.graphics.print(string.format("MASS %dkg | SPD %d%% | MIT -%d%%", mass, spdPct, mitPct), boxX + 12, boxY + 32)
+end
+
 local function drawWeaponAndGrappleHotbar(state, player, screenWidth, screenHeight)
     local slotW, gap = 210, 10
-    local grappleW = 190
+    local grappleW = 205
     local totalW = slotW * state.maxWeaponSlots + gap * state.maxWeaponSlots + grappleW
     local startX = (screenWidth - totalW) * 0.5
     local barY = screenHeight - 82
@@ -78,11 +126,13 @@ local function drawWeaponAndGrappleHotbar(state, player, screenWidth, screenHeig
         end
     end
 
-    -- Grappling Hook Badge ([F] / MMB)
+    -- Grappling Hook Badge (dynamic bound key / MMB)
     local gx = startX + state.maxWeaponSlots * (slotW + gap)
     local hook = state.equipped.grapple
     local grapple = player.grapple
     local isActiveHook = grapple and grapple.state ~= "idle"
+    local grappleKey = Keybinds.label(state, "grapple")
+    local jumpKey = Keybinds.label(state, "jump")
 
     love.graphics.setColor(0.06, 0.08, 0.14, 0.88)
     love.graphics.rectangle("fill", gx, barY, grappleW, 54, 5, 5)
@@ -91,10 +141,10 @@ local function drawWeaponAndGrappleHotbar(state, player, screenWidth, screenHeig
 
     if hook then
         love.graphics.setColor(ItemsData.RARITIES[hook.rarity].color)
-        love.graphics.print("[F] " .. hook.name, gx + 8, barY + 6)
+        love.graphics.print("[" .. grappleKey .. "] " .. hook.name, gx + 8, barY + 6)
         local statusText = "[READY]"
         if grapple and grapple.state == "latched" then
-            statusText = "[LATCHED - Space Jump]"
+            statusText = "[SWING - " .. jumpKey .. " Launch]"
         elseif grapple and grapple.state == "shooting" then
             statusText = "[FIRING...]"
         elseif grapple and (grapple.cooldown or 0) > 0 then
@@ -104,7 +154,7 @@ local function drawWeaponAndGrappleHotbar(state, player, screenWidth, screenHeig
         love.graphics.print(statusText, gx + 8, barY + 28)
     else
         love.graphics.setColor(0.55, 0.60, 0.68, 1)
-        love.graphics.print("[F] NO GRAPPLE HOOK", gx + 8, barY + 18)
+        love.graphics.print("[" .. grappleKey .. "] NO GRAPPLE HOOK", gx + 8, barY + 18)
     end
 end
 
@@ -157,24 +207,26 @@ local function drawTelemetryScanner(state, world, player, screenWidth)
     end
 end
 
-local function findContextPrompt(ctx, world, player)
+local function findContextPrompt(state, ctx, world, player)
+    local useKey = "[" .. Keybinds.label(state, "interact") .. "] "
     if world.isHub then
         for _, door in ipairs(world.doors or {}) do
             local dcx = (door.tx + 0.5) * Constants.TILE_SIZE
             local dcy = (door.tyTop + 1.5) * Constants.TILE_SIZE
             if math.abs(player.x - dcx) < Constants.HUB_DOOR_RANGE_X and math.abs((player.y - 24) - dcy) < Constants.HUB_DOOR_RANGE_Y then
-                return string.format("[E] %s %s", door.open and "Close" or "Open", door.label)
+                return string.format("%s%s %s", useKey, door.open and "Close" or "Open", door.label)
             end
         end
 
         if world.elevator then
             local lift = world.elevator
             if math.abs(player.x - lift.x) <= lift.w * 0.5 and math.abs(player.y - lift.y) <= Constants.HUB_LIFT_STAND_TOLERANCE then
-                return "[W/S] Select Deck  |  [E] Next Deck (" .. lift.names[lift.stopIdx] .. ")"
+                return string.format("[%s/%s] Select Deck  |  %sNext Deck (%s)",
+                    Keybinds.label(state, "up"), Keybinds.label(state, "down"), useKey, lift.names[lift.stopIdx])
             end
             local nearStop, nearDist = HubMechanics.findNearestElevatorStop(lift, player.y)
             if math.abs(player.x - lift.x) <= lift.w * 0.5 + Constants.HUB_LIFT_CALL_RANGE_X and nearDist < 40 then
-                return "[E] Call Turbolift (" .. lift.names[nearStop] .. ")"
+                return useKey .. "Call Turbolift (" .. lift.names[nearStop] .. ")"
             end
         end
 
@@ -192,25 +244,25 @@ local function findContextPrompt(ctx, world, player)
             and math.abs(WorldGrid.shortestHorizontalDistance(drop.x, player.x)) < 48
             and math.abs(drop.y - (player.y - 16)) < 56 then
             if drop.payload.kind == "item" then
-                return "[E] Loot " .. drop.payload.item.name .. " (" .. ItemFactory.describeItem(drop.payload.item) .. ")"
+                return useKey .. "Loot " .. drop.payload.item.name .. " (" .. ItemFactory.describeItem(drop.payload.item) .. ")"
             end
             local fuelDef = Fuels.BY_ID[drop.payload.fuelId]
-            return "[E] Loot " .. fuelDef.name .. " (" .. fuelDef.bulk .. " Bulk)"
+            return useKey .. "Loot " .. fuelDef.name .. " (" .. fuelDef.bulk .. " Bulk)"
         end
     end
 
     for _, chest in ipairs(world.chests or {}) do
         if not chest.opened and math.abs(WorldGrid.shortestHorizontalDistance(chest.x, player.x)) < 48 and math.abs(chest.y - player.y) < 52 then
-            return "[E] Open Supply Cache"
+            return useKey .. "Open Supply Cache"
         end
     end
 
     for _, portal in ipairs(world.portals or {}) do
         if math.abs(WorldGrid.shortestHorizontalDistance(portal.x, player.x)) < 52 and math.abs(portal.y - player.y) < 76 then
             if ctx.unlocked[portal.id] then
-                return "[E] Beam Up to Ship (" .. portal.label .. ")"
+                return useKey .. "Beam Up to Ship (" .. portal.label .. ")"
             end
-            return "[E] Unlock Portal: " .. portal.label
+            return useKey .. "Unlock Portal: " .. portal.label
         end
     end
     return nil
@@ -223,6 +275,7 @@ function UIPlanetHud.draw(session, screenWidth, screenHeight)
     local world = ctx.world
 
     drawVitalsBox(state, player)
+    drawPhysicsTelemetryBox(player)
     drawWeaponAndGrappleHotbar(state, player, screenWidth, screenHeight)
     drawBossBar(ctx, player, screenWidth)
     drawTelemetryScanner(state, world, player, screenWidth)
@@ -234,7 +287,7 @@ function UIPlanetHud.draw(session, screenWidth, screenHeight)
         love.graphics.printf("SAFE STATION: " .. world.node.name, screenWidth - 322, 21, 300, "center")
     end
 
-    local prompt = findContextPrompt(ctx, world, player)
+    local prompt = findContextPrompt(state, ctx, world, player)
     if prompt then
         love.graphics.setColor(0.05, 0.08, 0.14, 0.88)
         love.graphics.rectangle("fill", screenWidth * 0.5 - 240, screenHeight - 120, 480, 28, 4, 4)
@@ -242,11 +295,27 @@ function UIPlanetHud.draw(session, screenWidth, screenHeight)
         love.graphics.printf(prompt, screenWidth * 0.5 - 236, screenHeight - 113, 472, "center")
     end
 
+    local moveHint = Keybinds.label(state, "left") .. "/" .. Keybinds.label(state, "right")
+    local jumpHint = Keybinds.label(state, "jump")
+    local grappleHint = Keybinds.label(state, "grapple")
+    local downHint = Keybinds.label(state, "down")
+    local dashHint = Keybinds.label(state, "dash")
+    local invHint = Keybinds.label(state, "inventory")
+    local useHint = Keybinds.label(state, "interact")
+
     love.graphics.setColor(0.75, 0.82, 0.9, 0.72)
     if world.isHub then
-        love.graphics.print("[A/D] Walk  [Space] Jump  [F] Grapple  [W/S] Turbolift  [E] Door/Lift/Console  [Tab] Cargo  [Esc] Pause", 14, screenHeight - 20)
+        love.graphics.print(
+            string.format("[%s] Walk  [%s] Jump  [%s] Grapple  [%s/%s] Lift  [%s] Use  [%s] Cargo  [Esc] Pause",
+                moveHint, jumpHint, grappleHint, Keybinds.label(state, "up"), downHint, useHint, invHint),
+            14, screenHeight - 20
+        )
     else
-        love.graphics.print("[A/D] Move  [Space] Jump  [F/MMB] Grapple  [S+Space] Drop  [Shift] Tech  [LMB/RMB] Attack  [Tab] Cargo  [E] Use", 14, screenHeight - 20)
+        love.graphics.print(
+            string.format("[%s] Move  [%s] Jump  [%s/MMB] Grapple  [%s+%s] Drop  [%s] Tech  [LMB/RMB] Attack  [%s] Cargo  [%s] Use",
+                moveHint, jumpHint, grappleHint, downHint, jumpHint, dashHint, invHint, useHint),
+            14, screenHeight - 20
+        )
     end
 end
 

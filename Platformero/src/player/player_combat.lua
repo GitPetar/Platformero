@@ -1,30 +1,39 @@
 -- =============================================================================
 -- PLAYER COMBAT
--- Primary weapon attacks, weapon recoil impulses, alt abilities (including
--- bouncy grenades), radial blast shockwaves, and mass-scaled damage knockback.
+-- Primary weapon attacks, Newton's Third Law weapon recoil impulses, alt
+-- abilities (including bouncy grenades), radial blast shockwaves, camera shake,
+-- pure percentage damage mitigation (no flat soak), and heavy mass-scaled knockback.
 -- =============================================================================
 
 local Constants = require("src.config.constants")
 local WorldGrid = require("src.world.world_grid")
-local PhysicsBody = require("src.world.physics_body")
+local Physics = require("src.world.physics")
 local AssetLoader = require("src.assets.asset_loader")
 local Effects = require("src.entities.effects")
+local PlayerStats = require("src.player.player_stats")
 local PlayerDeath = require("src.player.player_death")
 
 local PlayerCombat = {}
 
 -- Recoil impulse (mass * px/s) applied to the shooter per ranged weapon type.
 local WEAPON_RECOIL_IMPULSE = {
-    pistol   = 1500,
-    rifle    = 1800,
-    scatter  = 9500,
-    railgun  = 11500,
-    launcher = 13500,
+    pistol   = 2200,
+    rifle    = 2600,
+    scatter  = 12500,
+    railgun  = 15500,
+    launcher = 17500,
 }
 
+-- Pure percentage damage mitigation (hyperbolic ratio, zero flat soak).
+function PlayerCombat.calculateDamageTaken(rawDamage, effectiveDefense)
+    local share = PlayerStats.damageShare(effectiveDefense)
+    return math.max(1, math.floor(rawDamage * share + 0.5))
+end
+
 function PlayerCombat.explode(ctx, gameState, player, x, y, radius, damage, element, color, assets, damageEnemyFn)
-    Effects.spawnParticles(ctx, x, y, color or { 1, 0.5, 0.15 }, 18, radius * 2.2)
+    Effects.spawnParticles(ctx, x, y, color or { 1, 0.5, 0.15 }, 22, radius * 2.4)
     Effects.spawnSpriteFx(ctx, "fxExplode", x, y, 0.40, math.max(1.5, radius / 42))
+    if ctx.onShake then ctx.onShake(math.min(9, radius * 0.06), 0.20) end
     AssetLoader.playSound(assets, "explosion")
 
     for _, enemy in ipairs(ctx.enemies) do
@@ -35,14 +44,14 @@ function PlayerCombat.explode(ctx, gameState, player, x, y, radius, damage, elem
             if dist <= radius + enemy.w * 0.5 then
                 local invDist = dist > 1 and (1 / dist) or 1
                 local falloff = math.max(0.35, 1 - dist / (radius * 1.35))
-                local knockX = dx * invDist * 340 * falloff
-                local knockY = (dy * invDist * 140 - 210) * falloff
+                local knockX = dx * invDist * 400 * falloff
+                local knockY = (dy * invDist * 160 - 240) * falloff
                 damageEnemyFn(ctx, gameState, player, enemy, damage, knockX, knockY, element, assets)
             end
         end
     end
 
-    -- Apply a gentle shockwave push to the player if standing right next to a blast (no self-damage).
+    -- Apply a weighty shockwave push to the player if standing right next to a blast (no self-damage).
     if player then
         local pdx = WorldGrid.shortestHorizontalDistance(player.x, x)
         local pdy = (player.y - player.h * 0.5) - y
@@ -50,7 +59,7 @@ function PlayerCombat.explode(ctx, gameState, player, x, y, radius, damage, elem
         if pDist > 4 and pDist < radius * 1.15 then
             local pFalloff = 1 - (pDist / (radius * 1.15))
             local pInv = 1 / pDist
-            PhysicsBody.applyImpulse(player, pdx * pInv * 14000 * pFalloff, -10000 * pFalloff)
+            Physics.applyImpulse(player, pdx * pInv * 17000 * pFalloff, -12000 * pFalloff)
         end
     end
 end
@@ -69,6 +78,7 @@ function PlayerCombat.firePrimary(ctx, gameState, player, weapon, aimAngle, asse
         player.energy = player.energy - weapon.energy
         player.energyDelay = 0.65
         player.attackCd = weapon.rate
+        player.muzzleFlash = 0.08
 
         for _ = 1, weapon.pellets do
             local shotAngle = aimAngle + (math.random() - 0.5) * weapon.spread
@@ -90,8 +100,11 @@ function PlayerCombat.firePrimary(ctx, gameState, player, weapon, aimAngle, asse
         end
 
         -- Real Newton's Third Law recoil impulse (heavier armor absorbs more kick).
-        local recoil = WEAPON_RECOIL_IMPULSE[weapon.sub] or 1800
-        PhysicsBody.applyImpulse(player, -math.cos(aimAngle) * recoil, -math.sin(aimAngle) * recoil * 0.45)
+        local recoil = WEAPON_RECOIL_IMPULSE[weapon.sub] or 2400
+        Physics.applyImpulse(player, -math.cos(aimAngle) * recoil, -math.sin(aimAngle) * recoil * 0.45)
+        if ctx.onShake and recoil >= 9000 then
+            ctx.onShake(3.2, 0.09)
+        end
 
         AssetLoader.playSound(assets, "shoot")
     else
@@ -113,7 +126,8 @@ function PlayerCombat.firePrimary(ctx, gameState, player, weapon, aimAngle, asse
                     local enemyAngle = math.atan2(dy, dx)
                     local angleDiff = math.abs(((enemyAngle - aimAngle + math.pi) % (math.pi * 2)) - math.pi)
                     if angleDiff <= weapon.arc * 0.55 then
-                        damageEnemyFn(ctx, gameState, player, enemy, damage, math.cos(aimAngle) * weapon.knock, -120, weapon.element, assets)
+                        damageEnemyFn(ctx, gameState, player, enemy, damage, math.cos(aimAngle) * (weapon.knock * 1.25), -145, weapon.element, assets)
+                        if ctx.onShake then ctx.onShake(3.0, 0.08) end
                     end
                 end
             end
@@ -145,7 +159,7 @@ function PlayerCombat.fireAltAbility(ctx, gameState, player, weapon, aimAngle, a
             drag = 0.0008,
             linearDrag = 0.25,
             gravityScale = 0.78,
-            restitution = 0.58,
+            restitution = 0.62,
             dmg = math.floor(damage * 2.2),
             elem = "plasma",
             color = { 1, 0.55, 0.15 },
@@ -154,6 +168,7 @@ function PlayerCombat.fireAltAbility(ctx, gameState, player, weapon, aimAngle, a
             r = 7,
         }
     elseif altId == "burst" then
+        player.muzzleFlash = 0.10
         for i = 0, 3 do
             local shotAngle = aimAngle + (i - 1.5) * 0.06
             local shotSpeed = (weapon.speed or 800) * 1.15
@@ -170,10 +185,12 @@ function PlayerCombat.fireAltAbility(ctx, gameState, player, weapon, aimAngle, a
                 r = 4,
             }
         end
-        PhysicsBody.applyImpulse(player, -math.cos(aimAngle) * 5500, -math.sin(aimAngle) * 2500)
+        Physics.applyImpulse(player, -math.cos(aimAngle) * 7500, -math.sin(aimAngle) * 3200)
+        if ctx.onShake then ctx.onShake(3.0, 0.09) end
     elseif altId == "emp" then
         PlayerCombat.explode(ctx, gameState, player, player.x, player.y - 26, 155, math.floor(damage * 1.6), "cryo", { 0.35, 0.92, 1.0 }, assets, damageEnemyFn)
     elseif altId == "recoil" then
+        player.muzzleFlash = 0.12
         ctx.projectiles[#ctx.projectiles + 1] = {
             x = player.x + math.cos(aimAngle) * 24,
             y = player.y - 34,
@@ -187,7 +204,8 @@ function PlayerCombat.fireAltAbility(ctx, gameState, player, weapon, aimAngle, a
             life = 1.1,
             r = 6,
         }
-        PhysicsBody.applyImpulse(player, -math.cos(aimAngle) * 32000, -math.sin(aimAngle) * 18000 - 14000)
+        Physics.applyImpulse(player, -math.cos(aimAngle) * 38000, -math.sin(aimAngle) * 20000 - 15000)
+        if ctx.onShake then ctx.onShake(6.5, 0.16) end
         player.onGround = false
     elseif altId == "parry" then
         player.parryTimer = 0.65
@@ -201,7 +219,7 @@ function PlayerCombat.fireAltAbility(ctx, gameState, player, weapon, aimAngle, a
             if enemy.hp > 0 then
                 local dx = WorldGrid.shortestHorizontalDistance(enemy.x, startX)
                 if math.abs(dx) < 170 and math.abs(enemy.y - player.y) < 68 then
-                    damageEnemyFn(ctx, gameState, player, enemy, math.floor(damage * 1.8), math.cos(aimAngle) * 240, -100, weapon.element, assets)
+                    damageEnemyFn(ctx, gameState, player, enemy, math.floor(damage * 1.8), math.cos(aimAngle) * 280, -120, weapon.element, assets)
                 end
             end
         end
@@ -231,20 +249,23 @@ function PlayerCombat.damagePlayer(ctx, gameState, player, rawDamage, assets, kn
         return
     end
 
-    local finalDamage = math.max(1, math.floor(rawDamage - player.defense * 0.55))
+    local finalDamage = PlayerCombat.calculateDamageTaken(rawDamage, player.defense)
     player.hp = player.hp - finalDamage
     player.invuln = 0.65
 
-    -- Mass-scaled knockback impulse + brief control stun so hits feel physical.
+    -- Heavy mass-scaled knockback impulse + stun + screen shake.
     if knockDirX and knockDirX ~= 0 then
-        local impulse = knockStrength or 17000
-        PhysicsBody.applyImpulse(player, knockDirX * impulse, -impulse * 0.65)
+        local impulse = knockStrength or 21000
+        Physics.applyImpulse(player, knockDirX * impulse, -impulse * 0.68)
         player.knockbackTimer = Constants.PLAYER_KNOCKBACK_STUN
         player.onGround = false
     end
+    if ctx and ctx.onShake then
+        ctx.onShake(6.0, 0.16)
+    end
 
     Effects.spawnText(ctx, player.x, player.y - 60, "-" .. finalDamage, { 1.0, 0.30, 0.28 })
-    Effects.spawnParticles(ctx, player.x, player.y - 28, { 1.0, 0.25, 0.25 }, 8, 150)
+    Effects.spawnParticles(ctx, player.x, player.y - 28, { 1.0, 0.25, 0.25 }, 10, 170)
     AssetLoader.playSound(assets, "hit")
 
     if player.hp <= 0 then

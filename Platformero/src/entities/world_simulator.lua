@@ -2,17 +2,21 @@
 -- WORLD SIMULATOR
 -- Runs one clean gameplay tick for either a Planet or the Hub Station interior:
 -- 1. Tick player timers
--- 2. Handle grappling hook fire / flight / swing / release
--- 3. Apply player movement & collisions
--- 4. Run weapons, projectiles, enemies, loot, and visual effects
+-- 2. Update Hub mechanics (when in Hub)
+-- 3. Update grappling hook tether controls (sole runtime caller)
+-- 4. Apply player motor / jump / dash intent (when not tethered)
+-- 5. Run ONE unified Physics.step() for forces, tether, and tile collisions
+-- 6. Run weapons, projectiles, enemies, loot, and visual effects
 -- =============================================================================
 
+local Constants = require("src.config.constants")
 local HubMechanics = require("src.world.hub_mechanics")
-local PhysicsCollision = require("src.world.physics_collision")
+local Physics = require("src.world.physics")
 local PlayerStats = require("src.player.player_stats")
 local GrapplingHook = require("src.player.grappling_hook")
 local PlayerMovement = require("src.player.player_movement")
 local PlayerCombat = require("src.player.player_combat")
+local Effects = require("src.entities.effects")
 local Projectiles = require("src.entities.projectiles")
 local EnemyAI = require("src.entities.enemy_ai")
 local LootAndChests = require("src.entities.loot_and_chests")
@@ -22,7 +26,7 @@ local WorldSimulator = {}
 function WorldSimulator.update(ctx, gameState, player, dt, input, assets)
     local world = ctx.world
 
-    -- 1. Tick cooldowns, energy regeneration, and weapon swap timer.
+    -- 1. Tick cooldowns, energy regeneration, motion trail, and weapon swap timer.
     PlayerMovement.tickTimers(gameState, player, dt)
 
     -- 2. Update Hub doors and turbolift when inside a Hub Station.
@@ -30,18 +34,49 @@ function WorldSimulator.update(ctx, gameState, player, dt, input, assets)
         HubMechanics.update(world, player, dt)
     end
 
-    -- 3. Grappling hook input & physics (works on planets and inside the Hub).
-    local grappleControlledMovement = GrapplingHook.update(ctx, gameState, player, dt, input, assets)
+    -- 3. Grappling hook input & tether control (sole runtime caller).
+    local grappleControlled = GrapplingHook.update(ctx, gameState, player, dt, input, assets)
 
-    -- 4. Standard movement & jumping (skipped when grapple is pulling/releasing).
-    if not grappleControlledMovement then
+    -- 4. Standard ground/air motor, jumping, and dash (skipped when tether owns controls).
+    if not grappleControlled then
         PlayerMovement.updateVelocity(ctx, gameState, player, dt, input, assets)
     end
 
-    -- 5. Move player against solid tiles, stairs, catwalks, and hazards.
-    local touchedHazard = PhysicsCollision.moveAndCollide(world, player, dt, player.dropTimer > 0)
-    if touchedHazard then
-        PlayerCombat.damagePlayer(ctx, gameState, player, 12 + world.node.threat * 4, assets)
+    -- Enable temporary wall-bounce restitution while knocked back for weighty impacts.
+    player.restitution = ((player.knockbackTimer or 0) > 0) and Constants.PLAYER_KNOCKBACK_BOUNCE or 0.0
+
+    -- 5. ONE unified physics step: gravity + drag + tether/winch + substepped collision.
+    local contact = Physics.step(world, player, dt, {
+        skipForces = player.dashTimer > 0,
+        dropThroughPlatforms = player.dropTimer > 0,
+    })
+
+    -- Keep HUD/renderer grapple flags in sync with the tether solver immediately.
+    if player.tether and player.grapple and player.grapple.state == "latched" then
+        player.grapple.ropeLength = player.tether.length
+        player.grapple.isTaut = player.tether.isTaut
+    end
+
+    -- Heavy landing dust burst & camera thud scaled by mass and impact speed.
+    if contact.landed and contact.impactVy > Constants.HEAVY_LANDING_SPEED then
+        local impactRatio = math.min(1.6, (contact.impactVy - Constants.HEAVY_LANDING_SPEED) / 360)
+        local massBoost = (player.mass or Constants.PLAYER_MASS) / Constants.PLAYER_MASS
+        Effects.spawnParticles(ctx, player.x, player.y, { 0.82, 0.78, 0.68 }, math.floor(6 + impactRatio * 6), 110 + impactRatio * 70)
+        if ctx.onShake then
+            ctx.onShake(2.2 * impactRatio * massBoost, 0.11)
+        end
+    end
+
+    -- Wall-bounce sparks & camera thud when knocked back hard into a wall.
+    if contact.hitWall and (player.knockbackTimer or 0) > 0 and math.abs(contact.impactVx) > Constants.WALL_SLAM_MIN_SPEED then
+        Effects.spawnParticles(ctx, player.x, player.y - 26, { 1.0, 0.78, 0.35 }, 10, 170)
+        if ctx.onShake then
+            ctx.onShake(5.5, 0.14)
+        end
+    end
+
+    if contact.touchedHazard then
+        PlayerCombat.damagePlayer(ctx, gameState, player, 12 + world.node.threat * 4, assets, -player.facing, 16000)
         player.vy = -340
     end
 

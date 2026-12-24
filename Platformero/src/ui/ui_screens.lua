@@ -1,13 +1,14 @@
 -- =============================================================================
 -- UI SCREENS
--- High-level screen shells: Title Screen, Pause Menu, Death Modal, Toast
--- Banner, Ship Bridge Shell, and Hub Terminal Overlay Shell.
+-- High-level screen shells: Title Screen, Pause Menu (with Controls / Keybinds),
+-- Death Modal, Toast Banner, Ship Bridge Shell, and Hub Terminal Overlay Shell.
 -- =============================================================================
 
 local Constants = require("src.config.constants")
 local Random = require("src.core.random")
 local SaveGame = require("src.core.save_game")
 local GameState = require("src.core.game_state")
+local Keybinds = require("src.core.keybinds")
 local Music = require("src.core.music")
 local GalaxyMap = require("src.galaxy.galaxy_map")
 local ShipFuel = require("src.galaxy.ship_fuel")
@@ -17,6 +18,7 @@ local UICargoPanel = require("src.ui.ui_cargo_panel")
 local UIHospitalPanel = require("src.ui.ui_hospital_panel")
 local UIDepotPanel = require("src.ui.ui_depot_panel")
 local UIQolPanel = require("src.ui.ui_qol_panel")
+local UIKeybindsPanel = require("src.ui.ui_keybinds_panel")
 
 local UIScreens = {}
 
@@ -142,6 +144,11 @@ function UIScreens.drawPauseMenu(session, screenWidth, screenHeight)
     love.graphics.setColor(0, 0, 0, 0.72)
     love.graphics.rectangle("fill", 0, 0, screenWidth, screenHeight)
 
+    if session.controlsOpen then
+        UIKeybindsPanel.draw(session, screenWidth, screenHeight)
+        return
+    end
+
     local panelW, panelH = Constants.PAUSE_PANEL_WIDTH, Constants.PAUSE_PANEL_HEIGHT
     local mx = math.floor((screenWidth - panelW) * 0.5)
     local my = math.floor((screenHeight - panelH) * 0.5)
@@ -156,6 +163,8 @@ function UIScreens.drawPauseMenu(session, screenWidth, screenHeight)
 
     local gap = Constants.PAUSE_BUTTON_GAP
     local bw, bh = Constants.PAUSE_BUTTON_WIDTH, Constants.PAUSE_BUTTON_HEIGHT
+    local muteKey = Keybinds.label(session.state, "mute")
+
     UIButtons.draw("p_res", bx, my + 56, bw, bh, "Resume", function()
         session.pauseOpen = false
     end)
@@ -174,17 +183,22 @@ function UIScreens.drawPauseMenu(session, screenWidth, screenHeight)
             session:toast("No valid save found.")
         end
     end, { 0.18, 0.48, 0.34 }, hasSave)
-    UIButtons.draw("p_new", bx, my + 56 + gap * 3, bw, bh, "Start New Game", function()
+    UIButtons.draw("p_ctrl", bx, my + 56 + gap * 3, bw, bh, "Controls / Keybinds", function()
+        session.controlsOpen = true
+        session.rebindingAction = nil
+    end, { 0.22, 0.42, 0.64 })
+    UIButtons.draw("p_new", bx, my + 56 + gap * 4, bw, bh, "Start New Game", function()
         session:activateState(GameState.new(), true)
         session.savedPreview = session.state
         session:toast("New game started at Aegis Central Hub!")
     end, { 0.52, 0.22, 0.22 })
-    UIButtons.draw("p_menu", bx, my + 56 + gap * 4, bw, bh, "Main Menu", function()
+    UIButtons.draw("p_menu", bx, my + 56 + gap * 5, bw, bh, "Main Menu", function()
         session.pauseOpen = false
+        session.controlsOpen = false
         session.savedPreview = SaveGame.read()
         session.titleOpen = true
     end)
-    UIButtons.draw("p_mus", bx, my + 56 + gap * 5, bw, bh, "Music: " .. (Music.muted and "OFF [M]" or "ON [M]"), function()
+    UIButtons.draw("p_mus", bx, my + 56 + gap * 6, bw, bh, "Music: " .. (Music.muted and ("OFF [" .. muteKey .. "]") or ("ON [" .. muteKey .. "]")), function()
         Music.toggleMute(session.assets, session.state, session.titleOpen)
     end)
 end

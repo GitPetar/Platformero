@@ -1,15 +1,14 @@
 -- =============================================================================
 -- LOOT, CHESTS & VISUAL EFFECTS UPDATE
--- Opens chests, simulates bouncy physics loot drops, auto-collects Pixels and
--- Health Stims, and ticks bouncy particles, sprite FX, and combat text.
+-- Opens chests, simulates bouncy physics loot drops and particles via the
+-- unified Physics engine, and auto-collects Pixels and Health Stims.
 -- =============================================================================
 
 local Constants = require("src.config.constants")
 local AssetLoader = require("src.assets.asset_loader")
 local ItemFactory = require("src.items.item_factory")
 local WorldGrid = require("src.world.world_grid")
-local PhysicsBody = require("src.world.physics_body")
-local PhysicsCollision = require("src.world.physics_collision")
+local Physics = require("src.world.physics")
 local Effects = require("src.entities.effects")
 
 local LootAndChests = {}
@@ -32,7 +31,7 @@ function LootAndChests.openChest(ctx, gameState, chest, assets)
     end
 
     local pixelBonus = chest.kind == "boss" and 2.5 or 1.0
-    local pixelAmount = math.floor((60 + threat * 45) * pixelBonus)
+    local pixelAmount = math.floor(100 * math.pow(math.max(1, threat), Constants.PROGRESSION_EXPONENT) * pixelBonus + 0.5)
     Effects.spawnLootDrop(ctx, chest.x - 10, chest.y, { kind = "pixels", amount = pixelAmount })
 
     local gear = ItemFactory.rollRandomGear(math.random(1, 999999), threat, forcedRarity)
@@ -61,11 +60,10 @@ function LootAndChests.updateLootDrops(ctx, gameState, player, dt, assets)
         drop.gravityScale = drop.gravityScale or 0.75
         drop.restitution = drop.restitution or 0.48
 
-        PhysicsBody.integrateForces(drop, dt)
         if drop.onGround then
-            PhysicsBody.applyGroundFriction(drop, 420, dt)
+            Physics.applyGroundFriction(drop, 420, dt)
         end
-        PhysicsCollision.moveAndCollide(world, drop, dt, false)
+        Physics.step(world, drop, dt)
 
         -- Auto-pickup Pixels and Health Stims when walking over them.
         local dx = WorldGrid.shortestHorizontalDistance(drop.x, player.x)
@@ -102,26 +100,12 @@ function LootAndChests.updateVisualEffects(ctx, dt)
         if fx.t >= fx.dur then table.remove(ctx.fx, index) end
     end
 
-    local dragFactor = 1 / (1 + 1.8 * dt)
     for index = #ctx.particles, 1, -1 do
         local particle = ctx.particles[index]
         particle.life = particle.life - dt
-        particle.vy = particle.vy + 260 * dt
-        particle.vx = particle.vx * dragFactor
-        particle.vy = particle.vy * dragFactor
-
-        local nextX = WorldGrid.wrapPixelX(particle.x + particle.vx * dt)
-        local nextY = particle.y + particle.vy * dt
-        local tileX = math.floor(nextX / Constants.TILE_SIZE)
-        local tileY = math.floor(nextY / Constants.TILE_SIZE)
-        if ctx.world and WorldGrid.isSolid(ctx.world, tileX, tileY) then
-            particle.vy = -particle.vy * 0.45
-            particle.vx = particle.vx * 0.65
-        else
-            particle.x = nextX
-            particle.y = nextY
-        end
-
+        particle.linearDrag = particle.linearDrag or 1.8
+        particle.restitution = particle.restitution or 0.45
+        Physics.stepPoint(ctx.world, particle, dt, { gravityOverride = 260, floorFriction = 0.65 })
         if particle.life <= 0 then table.remove(ctx.particles, index) end
     end
 

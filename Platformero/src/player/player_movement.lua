@@ -1,16 +1,45 @@
 -- =============================================================================
--- PLAYER MOVEMENT (REAL ACCELERATION, FRICTION, AIR MOMENTUM & DRAG)
--- Handles ground running with real acceleration/friction, momentum-preserving
--- air steering (so grapple slingshots soar!), jumping, double-jump, dash,
--- hover jets, and catwalk drop-through.
+-- PLAYER MOVEMENT (MOTOR, INERTIA, JUMP, DASH & HOVER)
+-- Translates player input into horizontal acceleration, ground friction, jump,
+-- dash, and hover impulses. All force integration, drag, tether solving, and
+-- tile collisions happen in ONE unified pass inside Physics.step().
 -- =============================================================================
 
 local Constants = require("src.config.constants")
 local AssetLoader = require("src.assets.asset_loader")
-local PhysicsBody = require("src.world.physics_body")
+local Physics = require("src.world.physics")
+local PlayerStats = require("src.player.player_stats")
 local Effects = require("src.entities.effects")
 
 local PlayerMovement = {}
+
+local function updateMotionTrail(player, dt)
+    player.trail = player.trail or {}
+    for i = #player.trail, 1, -1 do
+        player.trail[i].life = player.trail[i].life - dt
+        if player.trail[i].life <= 0 then
+            table.remove(player.trail, i)
+        end
+    end
+
+    local speed = math.sqrt((player.vx or 0) ^ 2 + (player.vy or 0) ^ 2)
+    if speed > 260 or player.dashTimer > 0 then
+        local last = player.trail[#player.trail]
+        if not last or last.life < 0.14 then
+            player.trail[#player.trail + 1] = {
+                x = player.x,
+                y = player.y,
+                facing = player.facing,
+                life = 0.18,
+                maxLife = 0.18,
+                isKnockback = (player.knockbackTimer or 0) > 0,
+            }
+            if #player.trail > 8 then
+                table.remove(player.trail, 1)
+            end
+        end
+    end
+end
 
 function PlayerMovement.tickTimers(gameState, player, dt)
     player.invuln = math.max(0, player.invuln - dt)
@@ -18,11 +47,14 @@ function PlayerMovement.tickTimers(gameState, player, dt)
     player.attackCd = math.max(0, player.attackCd - dt)
     player.altCd = math.max(0, player.altCd - dt)
     player.dashCd = math.max(0, player.dashCd - dt)
+    player.muzzleFlash = math.max(0, (player.muzzleFlash or 0) - dt)
     player.slashTimer = math.max(0, player.slashTimer - dt)
     player.meleeAnimTimer = math.max(0, (player.meleeAnimTimer or 0) - dt)
     player.idleTime = (player.idleTime or 0) + dt
     player.dropTimer = math.max(0, player.dropTimer - dt)
     player.knockbackTimer = math.max(0, (player.knockbackTimer or 0) - dt)
+
+    updateMotionTrail(player, dt)
 
     -- 1.5s weapon swap animation
     if player.swapTimer > 0 then
@@ -36,42 +68,44 @@ function PlayerMovement.tickTimers(gameState, player, dt)
         end
     end
 
-    -- Energy regeneration
+    -- Energy regeneration (exponent 0.5 scaling)
     if player.energyDelay > 0 then
         player.energyDelay = player.energyDelay - dt
     else
-        local regenPerSecond = 28 + gameState.stats.cap * 3.5
+        local regenPerSecond = 28 + PlayerStats.statCurve(gameState.stats.cap) * 10
         player.energy = math.min(player.maxEnergy, player.energy + regenPerSecond * dt)
     end
 end
 
-local function applyHorizontalPhysics(player, moveX, dt)
+local function applyHorizontalMotor(player, moveX, dt)
     if (player.knockbackTimer or 0) > 0 then
-        -- Let damage knockback carry the player briefly with air drag
+        -- Let damage knockback carry the player cleanly with air drag and wall bounce
         return
     end
+
+    -- Newtonian inertia ratio: BaseMass / TotalMass (clamped at ARMOR_MIN_SPEED_RATIO floor)
+    local massRatio = math.max(Constants.ARMOR_MIN_SPEED_RATIO, math.min(1.15, Constants.PLAYER_MASS / Physics.getMass(player)))
 
     if player.onGround then
         if moveX ~= 0 then
             local targetVx = moveX * player.speed
-            -- If moving faster than walk speed (e.g., landing from a slingshot), bleed smoothly
             local accel = (math.abs(player.vx) > player.speed and (player.vx * moveX > 0))
-                and (Constants.PLAYER_GROUND_FRICTION * 0.55)
-                or Constants.PLAYER_GROUND_ACCEL
-            PhysicsBody.accelerateTowardsX(player, targetVx, accel, dt)
+                and (Constants.PLAYER_GROUND_FRICTION * 0.50 * massRatio)
+                or (Constants.PLAYER_GROUND_ACCEL * massRatio)
+            Physics.accelerateTowardsX(player, targetVx, accel, dt)
         else
-            PhysicsBody.applyGroundFriction(player, Constants.PLAYER_GROUND_FRICTION, dt)
+            Physics.applyGroundFriction(player, Constants.PLAYER_GROUND_FRICTION * massRatio, dt)
         end
     else
-        -- Mid-air: preserve slingshot momentum! Only accelerate up to walk speed in input direction.
+        -- Mid-air: preserve slingshot/winch/recoil momentum above walk speed!
         if moveX ~= 0 then
             local pushingSameDir = (player.vx * moveX) > 0
             if pushingSameDir and math.abs(player.vx) >= player.speed then
-                -- Already flying faster than walk speed from grapple/dash/knockback: conserve it!
+                -- Conserve higher air momentum!
             else
-                local accel = pushingSameDir and Constants.PLAYER_AIR_ACCEL or Constants.PLAYER_AIR_BRAKE
+                local baseAccel = pushingSameDir and Constants.PLAYER_AIR_ACCEL or Constants.PLAYER_AIR_BRAKE
                 local targetVx = moveX * player.speed
-                PhysicsBody.accelerateTowardsX(player, targetVx, accel, dt)
+                Physics.accelerateTowardsX(player, targetVx, baseAccel * massRatio, dt)
             end
         end
     end
@@ -92,11 +126,10 @@ function PlayerMovement.updateVelocity(ctx, gameState, player, dt, input, assets
 
     if player.dashTimer > 0 then
         player.dashTimer = player.dashTimer - dt
-        player.vx = player.dashDir * Constants.PLAYER_DASH_SPEED
+        player.vx = player.dashDir * (player.dashSpeed or Constants.PLAYER_DASH_SPEED)
         player.vy = 0
     else
-        applyHorizontalPhysics(player, moveX, dt)
-        PhysicsBody.integrateForces(player, dt)
+        applyHorizontalMotor(player, moveX, dt)
     end
 
     if player.onGround then
@@ -113,6 +146,7 @@ function PlayerMovement.updateVelocity(ctx, gameState, player, dt, input, assets
             player.vy = -player.jumpVel
             player.coyote = 0
             player.jumpsUsed = 1
+            Effects.spawnParticles(ctx, player.x, player.y, { 0.85, 0.82, 0.72 }, 5, 75)
             AssetLoader.playSound(assets, "jump")
         elseif player.techId == "doublejump" and player.jumpsUsed < 2 then
             player.vy = -player.jumpVel * 0.92

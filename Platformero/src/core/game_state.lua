@@ -1,5 +1,6 @@
 -- Creates a fresh game state, upgrades old saves safely, and ticks debt interest.
 local Constants = require("src.config.constants")
+local Keybinds = require("src.core.keybinds")
 local ItemFactory = require("src.items.item_factory")
 local ItemIds = require("src.items.item_ids")
 
@@ -48,6 +49,7 @@ function GameState.new(seed)
         impound = {},
         unlockedPortals = {},
         visited = { ["0,0"] = true },
+        keybinds = Keybinds.defaults(),
         grappleMigrated = true,
         victory = false,
         bossDefeated = false,
@@ -63,6 +65,7 @@ function GameState.normalizeLoaded(state)
     state.impound = state.impound or {}
     state.unlockedPortals = state.unlockedPortals or {}
     state.visited = state.visited or {}
+    Keybinds.ensure(state)
     if state.grappleMigrated == nil then
         state.grappleMigrated = true
         if not state.equipped.grapple then
