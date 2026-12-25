@@ -1,25 +1,51 @@
 -- =============================================================================
--- PLAYER STATS & ARMOR ENCUMBRANCE
--- Exponent 0.5 (square-root) stat progression, Newtonian armor mass trade-off
--- (heavier armor slows speed & boosts % mitigation), weapon swap, and XP curve.
+-- PLAYER STATS, POWER PROGRESSION & SYMMETRIC 2x2 ATTRIBUTES (v0.8.0)
+-- Every level-up grants +1 Stat Point multiplying one dimension by 2^(1/10):
+--   EHP: Vitality (HP)            | Strength (Move & Jump Energy -> Armor Mass)
+--   DPS: Battery (Shot Energy)    | Accuracy (Crit Rating -> Avg Mult = CR + 1)
+-- Decoupled Pure % Mitigation (zero flat soak):
+--   DamageShare = (Pen / (Pen + ArmorQuality)) * (BaseMass / TotalMass)
+-- Penetration acts strictly against ArmorQuality (mass-independent);
+-- Armor Mass independently cushions damage linearly via BaseMass / TotalMass.
 -- =============================================================================
 
 local Constants = require("src.config.constants")
 local AssetLoader = require("src.assets.asset_loader")
+local ItemFactory = require("src.items.item_factory")
 local Effects = require("src.entities.effects")
 
 local PlayerStats = {}
 
--- Sub-linear exponent 0.5 stat growth: returns 0 at 0 pts, 0.41 at 1 pt, 1.0 at 3 pts, 2.0 at 8 pts.
-function PlayerStats.statCurve(points)
-    return math.pow(1 + math.max(0, points or 0), Constants.PROGRESSION_EXPONENT) - 1
+-- Exact exponential per-level attribute multiplier: 2^(points / 10).
+-- Every 10 points cleanly doubles that dimension!
+function PlayerStats.attributeMultiplier(points)
+    return math.pow(Constants.LEVEL_POWER_STEP, math.max(0, points or 0))
 end
 
--- Pure percentage damage share (no flat damage soak): Ref / (Ref + EffectiveDefense).
-function PlayerStats.damageShare(effectiveDefense)
-    local ref = Constants.ARMOR_MITIGATION_REF
-    local def = math.max(0, effectiveDefense or 0)
-    return ref / (ref + def)
+-- Decoupled pure percentage damage share (zero flat soak):
+--   DamageShare = (Pen / (Pen + ArmorQuality)) * (BaseMass / TotalMass)
+function PlayerStats.damageShare(penetration, targetQuality, totalMass, baseMass)
+    local pen = math.max(1, penetration or Constants.BASE_PENETRATION)
+    local quality = math.max(0, targetQuality or 0)
+    local qualityShare = pen / (pen + quality)
+    local mBase = math.max(0.1, baseMass or Constants.PLAYER_MASS)
+    local mTotal = math.max(mBase, totalMass or mBase)
+    local massShare = mBase / mTotal
+    return qualityShare * massShare
+end
+
+-- Exact Accuracy Crit formulas:
+--   Crit Chance = CR / (CR + 1)
+--   Crit Damage = Damage * (CR + 2)
+--   Expected Average Multiplier = (1 - p)*1 + p*(CR + 2) = CR + 1 = 2^(acc / 10)
+function PlayerStats.critChance(critRating)
+    local cr = math.max(0, critRating or 0)
+    return cr / (cr + 1)
+end
+
+function PlayerStats.critDamageMultiplier(critRating)
+    local cr = math.max(0, critRating or 0)
+    return cr + 2
 end
 
 function PlayerStats.recalculate(gameState, player)
@@ -27,55 +53,71 @@ function PlayerStats.recalculate(gameState, player)
     local armor = gameState.equipped.armor
     local tech = gameState.equipped.tech
 
-    local vitScale = PlayerStats.statCurve(stats.vit)
-    local capScale = PlayerStats.statCurve(stats.cap)
-    local pwrScale = PlayerStats.statCurve(stats.pwr)
-    local agiScale = PlayerStats.statCurve(stats.agi)
+    local vitMult = PlayerStats.attributeMultiplier(stats.vit)
+    local strMult = PlayerStats.attributeMultiplier(stats.str)
+    local batMult = PlayerStats.attributeMultiplier(stats.bat)
+    local accMult = PlayerStats.attributeMultiplier(stats.acc)
 
-    -- Newtonian armor mass & encumbrance ratio (TotalMass / BaseMass)
-    local armorMass = 0
+    -- 1. Decoupled Armor Quality & Armor Mass:
+    --    DamageShare = (Pen / (Pen + ArmorQuality)) * (BaseMass / TotalMass)
+    local armorMassSum = armor and (armor.mass or 25) or 0
+    local armorQualitySum = 0
     if armor then
-        armorMass = armor.mass or ((armor.defense or 0) * 2.0 + (armor.bulk or 1) * 8)
+        armorQualitySum = armor.armorQuality or ItemFactory.armorQualityFromValue(armor.value or 65)
+        -- Seamless migration for pre-v0.11.0 saves where armorQuality was on the 0.20 scale
+        if armorQualitySum < 2 and (armor.value or 0) >= 20 then
+            armorQualitySum = ItemFactory.armorQualityFromValue(armor.value)
+        end
     end
-    local totalMass = Constants.PLAYER_MASS + armorMass
-    local encumbrance = totalMass / Constants.PLAYER_MASS
-    local speedRatio = math.max(Constants.ARMOR_MIN_SPEED_RATIO, 1.0 / encumbrance)
+    local baseMass = Constants.PLAYER_MASS
+    local totalMass = baseMass + armorMassSum
+    local armorQuality = Constants.BASE_ARMOR_QUALITY + armorQualitySum
+    local massCushion = baseMass / totalMass
+    local armorRating = armorQuality * (totalMass / baseMass)
 
-    -- Derived vitals (exponent 0.5 stat growth + armor bonuses)
-    local maxHP = math.floor(100 + vitScale * 45 + (armor and armor.maxHP or 0) + 0.5)
-    local maxEnergy = math.floor(100 + capScale * 40 + (armor and armor.maxEnergy or 0) + 0.5)
-    local damageMult = 1.0 + pwrScale * 0.22
+    -- Mitigation % shown against baseline enemy penetration
+    local baseShare = PlayerStats.damageShare(Constants.BASE_PENETRATION, armorQuality, totalMass, baseMass)
+    local mitigationPct = (1.0 - baseShare) * 100
 
-    -- Protection: heavier armor mass amplifies effective defense -> higher % mitigation (zero flat soak)
-    local innateDefense = vitScale * 4.0
-    local armorDefense = (armor and armor.defense or 0) * encumbrance
-    local effectiveDefense = innateDefense + armorDefense
-    local share = PlayerStats.damageShare(effectiveDefense)
-    local mitigationPct = (1.0 - share) * 100
+    -- 2. Energy-derived Walk & Jump Speed: v = sqrt(2 * Energy / TotalMass)
+    local moveEnergy = Constants.PLAYER_BASE_MOVE_ENERGY * strMult
+    local jumpEnergy = Constants.PLAYER_BASE_JUMP_ENERGY * strMult
+    local walkSpeed = math.sqrt((2 * moveEnergy) / totalMass)
+    local jumpSpeed = math.max(Constants.PLAYER_MIN_JUMP_SPEED, math.sqrt((2 * jumpEnergy) / totalMass))
 
-    -- Speed: heavier armor mass slows walk speed and dash speed proportionally (BaseSpeed / Encumbrance)
-    local baseWalkSpeed = Constants.PLAYER_BASE_WALK_SPEED * (1.0 + agiScale * 0.10)
-    local jumpSpeed = Constants.PLAYER_BASE_JUMP_SPEED
     if tech and tech.techId == "magboots" then
-        baseWalkSpeed = baseWalkSpeed * Constants.MAGBOOTS_SPEED_MULTIPLIER
-        jumpSpeed = Constants.MAGBOOTS_JUMP_SPEED
+        walkSpeed = walkSpeed * Constants.MAGBOOTS_SPEED_MULTIPLIER
+        jumpSpeed = jumpSpeed * Constants.MAGBOOTS_JUMP_MULTIPLIER
     end
 
-    local walkSpeed = baseWalkSpeed * speedRatio
-    local dashSpeed = Constants.PLAYER_DASH_SPEED * speedRatio
+    local speedRatio = math.max(Constants.ARMOR_MIN_SPEED_RATIO, walkSpeed / Constants.PLAYER_BASE_WALK_SPEED)
+    local dashSpeed = Constants.PLAYER_DASH_SPEED * math.max(Constants.ARMOR_MIN_SPEED_RATIO, math.sqrt((Constants.PLAYER_MASS * strMult) / totalMass))
+
+    -- 3. Vitals, Battery (outgoing shot energy), and Accuracy (Crit Rating)
+    local maxHP = math.floor((100 + (armor and armor.maxHP or 0)) * vitMult + 0.5)
+    local maxEnergy = math.floor((100 + (armor and armor.maxEnergy or 0)) * batMult + 0.5)
+    local critRating = math.max(0, accMult - 1.0)
 
     player.maxHP = maxHP
     player.maxEnergy = maxEnergy
-    player.defense = effectiveDefense
-    player.damageShare = share
+    player.baseMass = baseMass
+    player.mass = totalMass
+    player.massCushion = massCushion
+    player.armorQuality = armorQuality
+    player.armorRating = armorRating
+    player.defense = armorRating -- Compatibility alias
+    player.damageShare = baseShare
     player.mitigationPct = mitigationPct
-    player.dmgMult = damageMult
+    player.batteryMult = batMult
+    player.dmgMult = batMult -- Outgoing projectile/melee kinetic energy multiplier
+    player.critRating = critRating
+    player.critChance = PlayerStats.critChance(critRating)
+    player.critMult = PlayerStats.critDamageMultiplier(critRating)
     player.speed = walkSpeed
     player.dashSpeed = dashSpeed
     player.speedRatio = speedRatio
-    player.encumbrance = encumbrance
     player.jumpVel = jumpSpeed
-    player.mass = totalMass
+    player.strengthMult = strMult
     player.techId = tech and tech.techId or nil
 
     if player.hp > maxHP then player.hp = maxHP end
@@ -96,14 +138,22 @@ function PlayerStats.newPlayer(gameState)
         energy = 100,
         maxEnergy = 100,
         energyDelay = 0,
-        defense = 0,
-        damageShare = 1.0,
-        mitigationPct = 0,
-        dmgMult = 1,
+        baseMass = Constants.PLAYER_MASS,
+        massCushion = 1.0,
+        armorQuality = Constants.BASE_ARMOR_QUALITY,
+        armorRating = Constants.BASE_ARMOR_QUALITY,
+        defense = Constants.BASE_ARMOR_QUALITY,
+        damageShare = 0.5,
+        mitigationPct = 50,
+        batteryMult = 1.0,
+        dmgMult = 1.0,
+        critRating = 0.0,
+        critChance = 0.0,
+        critMult = 2.0,
         speed = Constants.PLAYER_BASE_WALK_SPEED,
         dashSpeed = Constants.PLAYER_DASH_SPEED,
         speedRatio = 1.0,
-        encumbrance = 1.0,
+        strengthMult = 1.0,
         jumpVel = Constants.PLAYER_BASE_JUMP_SPEED,
 
         -- Real physical body properties
@@ -175,18 +225,20 @@ function PlayerStats.requestWeaponSwap(gameState, player, targetSlot, assets)
     return true
 end
 
+-- Each level-up grants +1 Stat Point (one 2^(1/10) Power multiplier pick).
+-- XP threshold scales as 2^((level - 1) / 5) so Power grows linearly with time.
 function PlayerStats.grantExperience(gameState, player, amount, ctx, assets)
     gameState.xp = gameState.xp + amount
     while gameState.xp >= gameState.xpNext do
         gameState.xp = gameState.xp - gameState.xpNext
         gameState.level = gameState.level + 1
-        gameState.statPoints = gameState.statPoints + 2
-        gameState.xpNext = math.floor(100 * math.pow(gameState.level, Constants.PROGRESSION_EXPONENT) + 0.5)
+        gameState.statPoints = gameState.statPoints + 1
+        gameState.xpNext = math.floor(100 * math.pow(2, (gameState.level - 1) / 5) + 0.5)
         PlayerStats.recalculate(gameState, player)
         player.hp = player.maxHP
         player.energy = player.maxEnergy
         if ctx then
-            Effects.spawnText(ctx, player.x, player.y - 68, "LEVEL UP! +2 Stat Pts", { 1.0, 0.88, 0.25 })
+            Effects.spawnText(ctx, player.x, player.y - 68, "LEVEL UP! +1 Stat Pt", { 1.0, 0.88, 0.25 })
             Effects.spawnParticles(ctx, player.x, player.y - 30, { 1.0, 0.88, 0.25 }, 18, 220)
         end
         AssetLoader.playSound(assets, "levelup")

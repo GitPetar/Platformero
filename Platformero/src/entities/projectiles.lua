@@ -1,7 +1,7 @@
 -- =============================================================================
 -- PROJECTILES
 -- Moves all active bullets, bouncy grenades (via unified Physics.stepPoint),
--- and enemy bolts, handling wall bounces/impacts, enemy hits, knockback & parry.
+-- and enemy bolts, forwarding Penetration, Projectile Mass, and Crit state.
 -- =============================================================================
 
 local Constants = require("src.config.constants")
@@ -16,7 +16,7 @@ local Projectiles = {}
 
 local function hitSolidWall(ctx, gameState, player, proj, assets)
     if proj.blast and proj.blast > 0 then
-        PlayerCombat.explode(ctx, gameState, player, proj.x, proj.y, proj.blast, proj.dmg, proj.elem, proj.color, assets, EnemyAI.damageEnemy)
+        PlayerCombat.explode(ctx, gameState, player, proj.x, proj.y, proj.blast, proj.dmg, proj.elem, proj.color, assets, EnemyAI.damageEnemy, proj.pen)
     else
         Effects.spawnParticles(ctx, proj.x, proj.y, proj.color or { 1, 1, 1 }, 4, 90)
     end
@@ -29,11 +29,18 @@ local function checkHitEnemies(ctx, gameState, player, proj, assets)
             local dy = proj.y - (enemy.y - enemy.h * 0.5)
             if math.abs(dx) < enemy.w * 0.5 + proj.r and math.abs(dy) < enemy.h * 0.5 + proj.r then
                 if proj.blast and proj.blast > 0 then
-                    PlayerCombat.explode(ctx, gameState, player, proj.x, proj.y, proj.blast, proj.dmg, proj.elem, proj.color, assets, EnemyAI.damageEnemy)
+                    PlayerCombat.explode(ctx, gameState, player, proj.x, proj.y, proj.blast, proj.dmg, proj.elem, proj.color, assets, EnemyAI.damageEnemy, proj.pen)
                     return true
                 end
+                local relVx = (proj.vx or 0) - (enemy.vx or 0)
+                local relVy = (proj.vy or 0) - (enemy.vy or 0)
+                local impactSpeed = math.sqrt(relVx * relVx + relVy * relVy)
+                local impactDmg = proj.dmg
+                if proj.kineticSpeedDamage and (proj.projMass or 0) > 0 then
+                    impactDmg = Physics.projectileEnergyFromSpeed(impactSpeed, proj.projMass) * (proj.critMult or 1.0)
+                end
                 local knockX = proj.vx > 0 and 110 or -110
-                EnemyAI.damageEnemy(ctx, gameState, player, enemy, proj.dmg, knockX, -45, proj.elem, assets)
+                EnemyAI.damageEnemy(ctx, gameState, player, enemy, impactDmg, knockX, -45, proj.elem, assets, proj.pen, proj.projMass, proj.isCrit)
                 return not proj.pierce
             end
         end
@@ -60,8 +67,15 @@ local function checkHitPlayer(ctx, gameState, player, proj, assets)
         return false
     end
 
+    local relVx = (proj.vx or 0) - (player.vx or 0)
+    local relVy = (proj.vy or 0) - (player.vy or 0)
+    local impactSpeed = math.sqrt(relVx * relVx + relVy * relVy)
+    local impactDmg = proj.dmg
+    if proj.kineticSpeedDamage and (proj.projMass or 0) > 0 then
+        impactDmg = Physics.projectileEnergyFromSpeed(impactSpeed, proj.projMass)
+    end
     local knockDirX = proj.vx >= 0 and 1 or -1
-    PlayerCombat.damagePlayer(ctx, gameState, player, proj.dmg, assets, knockDirX, 13500)
+    PlayerCombat.damagePlayer(ctx, gameState, player, impactDmg, assets, knockDirX, 13500, proj.pen)
     return true
 end
 
@@ -76,12 +90,16 @@ function Projectiles.updateAll(ctx, gameState, player, dt, assets)
             Physics.stepPoint(ctx.world, proj, dt, { collidePlatforms = true, floorFriction = 0.82 })
             if proj.life <= 0 then
                 if proj.blast and proj.blast > 0 then
-                    PlayerCombat.explode(ctx, gameState, player, proj.x, proj.y, proj.blast, proj.dmg, proj.elem, proj.color, assets, EnemyAI.damageEnemy)
+                    PlayerCombat.explode(ctx, gameState, player, proj.x, proj.y, proj.blast, proj.dmg, proj.elem, proj.color, assets, EnemyAI.damageEnemy, proj.pen)
                 end
                 isDead = true
             end
         else
             proj.vy = proj.vy + (proj.grav or 0) * dt
+            local speed = math.sqrt(proj.vx * proj.vx + proj.vy * proj.vy)
+            local damping = 1 / (1 + (Constants.PROJECTILE_LINEAR_DRAG + Constants.PROJECTILE_AIR_DRAG * speed) * dt)
+            proj.vx = proj.vx * damping
+            proj.vy = proj.vy * damping
             proj.x = WorldGrid.wrapPixelX(proj.x + proj.vx * dt)
             proj.y = proj.y + proj.vy * dt
 

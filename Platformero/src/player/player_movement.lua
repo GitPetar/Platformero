@@ -8,7 +8,6 @@
 local Constants = require("src.config.constants")
 local AssetLoader = require("src.assets.asset_loader")
 local Physics = require("src.world.physics")
-local PlayerStats = require("src.player.player_stats")
 local Effects = require("src.entities.effects")
 
 local PlayerMovement = {}
@@ -68,23 +67,26 @@ function PlayerMovement.tickTimers(gameState, player, dt)
         end
     end
 
-    -- Energy regeneration (exponent 0.5 scaling)
+    -- Suit energy regeneration (scales with Battery multiplier 2^(bat / 10))
     if player.energyDelay > 0 then
         player.energyDelay = player.energyDelay - dt
     else
-        local regenPerSecond = 28 + PlayerStats.statCurve(gameState.stats.cap) * 10
+        local regenPerSecond = 28 * (player.batteryMult or 1.0)
         player.energy = math.min(player.maxEnergy, player.energy + regenPerSecond * dt)
     end
 end
 
 local function applyHorizontalMotor(player, moveX, dt)
     if (player.knockbackTimer or 0) > 0 then
-        -- Let damage knockback carry the player cleanly with air drag and wall bounce
         return
     end
 
-    -- Newtonian inertia ratio: BaseMass / TotalMass (clamped at ARMOR_MIN_SPEED_RATIO floor)
-    local massRatio = math.max(Constants.ARMOR_MIN_SPEED_RATIO, math.min(1.15, Constants.PLAYER_MASS / Physics.getMass(player)))
+    -- Newtonian inertia ratio boosted by Strength (Servos) vs TotalMass
+    local strMult = player.strengthMult or 1.0
+    local massRatio = math.max(
+        Constants.ARMOR_MIN_SPEED_RATIO,
+        math.min(1.40, (Constants.PLAYER_MASS * math.sqrt(strMult)) / Physics.getMass(player))
+    )
 
     if player.onGround then
         if moveX ~= 0 then

@@ -6,7 +6,8 @@
 -- 3. Update grappling hook tether controls (sole runtime caller)
 -- 4. Apply player motor / jump / dash intent (when not tethered)
 -- 5. Run ONE unified Physics.step() for forces, tether, and tile collisions
--- 6. Run weapons, projectiles, enemies, loot, and visual effects
+-- 6. Apply unified kinetic collision damage (fall, wall slam, ceiling slam)
+-- 7. Run weapons, projectiles, enemies, loot, and visual effects
 -- =============================================================================
 
 local Constants = require("src.config.constants")
@@ -28,6 +29,7 @@ function WorldSimulator.update(ctx, gameState, player, dt, input, assets)
 
     -- 1. Tick cooldowns, energy regeneration, motion trail, and weapon swap timer.
     PlayerMovement.tickTimers(gameState, player, dt)
+    player.collisionDamageCd = math.max(0, (player.collisionDamageCd or 0) - dt)
 
     -- 2. Update Hub doors and turbolift when inside a Hub Station.
     if world.isHub then
@@ -67,11 +69,21 @@ function WorldSimulator.update(ctx, gameState, player, dt, input, assets)
         end
     end
 
-    -- Wall-bounce sparks & camera thud when knocked back hard into a wall.
-    if contact.hitWall and (player.knockbackTimer or 0) > 0 and math.abs(contact.impactVx) > Constants.WALL_SLAM_MIN_SPEED then
-        Effects.spawnParticles(ctx, player.x, player.y - 26, { 1.0, 0.78, 0.35 }, 10, 170)
-        if ctx.onShake then
-            ctx.onShake(5.5, 0.14)
+    -- Unified kinetic collision damage against solid tiles (using Constants.TILE_WALL_MASS).
+    -- Ignored automatically inside Safe Hub stations or when mitigated damage < 1% maxHP.
+    if not world.isHub then
+        if contact.landed and contact.impactVy > Constants.COLLISION_SAFE_FALL_SPEED then
+            local rawFall = Physics.computeImpactDamage(player.mass, Constants.TILE_WALL_MASS, contact.impactVy, Constants.COLLISION_SAFE_FALL_SPEED, contact.floorRestitution)
+            PlayerCombat.applyCollisionDamage(ctx, gameState, player, rawFall, "FALL", assets)
+        end
+        if contact.hitWall and math.abs(contact.impactVx) > Constants.COLLISION_SAFE_WALL_SPEED then
+            Effects.spawnParticles(ctx, player.x, player.y - 26, { 1.0, 0.78, 0.35 }, 10, 170)
+            local rawWall = Physics.computeImpactDamage(player.mass, Constants.TILE_WALL_MASS, contact.impactVx, Constants.COLLISION_SAFE_WALL_SPEED, contact.wallRestitution)
+            PlayerCombat.applyCollisionDamage(ctx, gameState, player, rawWall, "WALL SLAM", assets)
+        end
+        if contact.hitCeiling and (contact.ceilingImpactVy or 0) > Constants.COLLISION_SAFE_WALL_SPEED then
+            local rawCeil = Physics.computeImpactDamage(player.mass, Constants.TILE_WALL_MASS, contact.ceilingImpactVy, Constants.COLLISION_SAFE_WALL_SPEED, contact.ceilingRestitution)
+            PlayerCombat.applyCollisionDamage(ctx, gameState, player, rawCeil, "CEILING SLAM", assets)
         end
     end
 

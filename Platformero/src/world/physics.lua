@@ -51,6 +51,17 @@ function Physics.getMass(body)
     return m
 end
 
+-- Combines two coefficients of restitution (body + tile or creature + creature)
+-- via geometric mean: e = sqrt(e1 * e2). If either is 0, effective bounce is 0.
+function Physics.combineRestitution(e1, e2)
+    local a = clamp(safeNum(e1, 0), 0, 1)
+    local b = clamp(safeNum(e2, 0), 0, 1)
+    if a <= 0 or b <= 0 then
+        return 0
+    end
+    return math.sqrt(a * b)
+end
+
 function Physics.ensureBody(body)
     body.x = safeNum(body.x, 0)
     body.y = safeNum(body.y, 0)
@@ -266,13 +277,16 @@ local function resolveHorizontalSubstep(world, entity, dt, contact)
 
     if entity.vx > 0 then
         for tileY = topTile, bottomTile do
-            if WorldGrid.isSolid(world, rightTile, tileY) then
+            local tileId = WorldGrid.getTile(world, rightTile, tileY)
+            if Tiles.IS_SOLID[tileId] then
+                local effE = Physics.combineRestitution(bounce, Tiles.getRestitution(tileId))
                 if math.abs(entity.vx) > math.abs(contact.impactVx) then
                     contact.impactVx = entity.vx
+                    contact.wallRestitution = effE
                 end
                 entity.x = WorldGrid.wrapPixelX(rightTile * tilePx - halfWidth - 0.01)
-                if bounce > 0 and math.abs(entity.vx) > MIN_BOUNCE_SPEED then
-                    entity.vx = -entity.vx * bounce
+                if effE > 0 and math.abs(entity.vx) > MIN_BOUNCE_SPEED then
+                    entity.vx = -entity.vx * effE
                 else
                     entity.vx = 0
                 end
@@ -282,13 +296,16 @@ local function resolveHorizontalSubstep(world, entity, dt, contact)
         end
     elseif entity.vx < 0 then
         for tileY = topTile, bottomTile do
-            if WorldGrid.isSolid(world, leftTile, tileY) then
+            local tileId = WorldGrid.getTile(world, leftTile, tileY)
+            if Tiles.IS_SOLID[tileId] then
+                local effE = Physics.combineRestitution(bounce, Tiles.getRestitution(tileId))
                 if math.abs(entity.vx) > math.abs(contact.impactVx) then
                     contact.impactVx = entity.vx
+                    contact.wallRestitution = effE
                 end
                 entity.x = WorldGrid.wrapPixelX((leftTile + 1) * tilePx + halfWidth + 0.01)
-                if bounce > 0 and math.abs(entity.vx) > MIN_BOUNCE_SPEED then
-                    entity.vx = -entity.vx * bounce
+                if effE > 0 and math.abs(entity.vx) > MIN_BOUNCE_SPEED then
+                    entity.vx = -entity.vx * effE
                 else
                     entity.vx = 0
                 end
@@ -316,10 +333,14 @@ local function resolveVerticalSubstep(world, entity, dt, dropThroughPlatforms, c
         for tileX = leftTile, rightTile do
             local tileId = WorldGrid.getTile(world, tileX, bottomTile)
             if Tiles.IS_SOLID[tileId] then
-                if entity.vy > contact.impactVy then contact.impactVy = entity.vy end
+                local effE = Physics.combineRestitution(bounce, Tiles.getRestitution(tileId))
+                if entity.vy > contact.impactVy then
+                    contact.impactVy = entity.vy
+                    contact.floorRestitution = effE
+                end
                 entity.y = bottomTile * tilePx
-                if bounce > 0 and entity.vy > MIN_BOUNCE_SPEED then
-                    entity.vy = -entity.vy * bounce
+                if effE > 0 and entity.vy > MIN_BOUNCE_SPEED then
+                    entity.vy = -entity.vy * effE
                     entity.vx = entity.vx * 0.82
                 else
                     entity.vy = 0
@@ -327,10 +348,14 @@ local function resolveVerticalSubstep(world, entity, dt, dropThroughPlatforms, c
                 end
                 break
             elseif tileId == TILE_ID.CATWALK and not dropThroughPlatforms and prevBottomTile < bottomTile then
-                if entity.vy > contact.impactVy then contact.impactVy = entity.vy end
+                local effE = Physics.combineRestitution(bounce, Tiles.getRestitution(tileId))
+                if entity.vy > contact.impactVy then
+                    contact.impactVy = entity.vy
+                    contact.floorRestitution = effE
+                end
                 entity.y = bottomTile * tilePx
-                if bounce > 0 and entity.vy > MIN_BOUNCE_SPEED then
-                    entity.vy = -entity.vy * bounce
+                if effE > 0 and entity.vy > MIN_BOUNCE_SPEED then
+                    entity.vy = -entity.vy * effE
                     entity.vx = entity.vx * 0.82
                 else
                     entity.vy = 0
@@ -344,10 +369,17 @@ local function resolveVerticalSubstep(world, entity, dt, dropThroughPlatforms, c
     else
         local topTile = math.floor((entity.y - entity.h) / tilePx)
         for tileX = leftTile, rightTile do
-            if WorldGrid.isSolid(world, tileX, topTile) then
+            local tileId = WorldGrid.getTile(world, tileX, topTile)
+            if Tiles.IS_SOLID[tileId] then
+                local effE = Physics.combineRestitution(bounce, Tiles.getRestitution(tileId))
+                local upSpeed = math.abs(entity.vy)
+                if upSpeed > (contact.ceilingImpactVy or 0) then
+                    contact.ceilingImpactVy = upSpeed
+                    contact.ceilingRestitution = effE
+                end
                 entity.y = (topTile + 1) * tilePx + entity.h
-                if bounce > 0 and math.abs(entity.vy) > MIN_BOUNCE_SPEED then
-                    entity.vy = -entity.vy * bounce
+                if effE > 0 and math.abs(entity.vy) > MIN_BOUNCE_SPEED then
+                    entity.vy = -entity.vy * effE
                 else
                     entity.vy = 0
                 end
@@ -410,6 +442,10 @@ function Physics.moveAndCollide(world, entity, dt, dropThroughPlatforms)
         touchedHazard = false,
         impactVx = 0,
         impactVy = 0,
+        ceilingImpactVy = 0,
+        wallRestitution = 0,
+        floorRestitution = 0,
+        ceilingRestitution = 0,
     }
 
     if safeDt <= 0 or not world then
@@ -490,10 +526,14 @@ function Physics.stepPoint(world, point, dt, options)
     local hitWall, hitFloor = false, false
 
     local nextX = WorldGrid.wrapPixelX(point.x + point.vx * safeDt)
-    if world and WorldGrid.isSolid(world, math.floor(nextX / Constants.TILE_SIZE), math.floor(point.y / Constants.TILE_SIZE)) then
+    local txX = math.floor(nextX / Constants.TILE_SIZE)
+    local tyX = math.floor(point.y / Constants.TILE_SIZE)
+    local tileXId = world and WorldGrid.getTile(world, txX, tyX) or 0
+    if world and Tiles.IS_SOLID[tileXId] then
         hitWall = true
-        if bounce > 0 then
-            point.vx = -point.vx * bounce
+        local effE = Physics.combineRestitution(bounce, Tiles.getRestitution(tileXId))
+        if effE > 0 then
+            point.vx = -point.vx * effE
         else
             point.vx = 0
         end
@@ -504,11 +544,13 @@ function Physics.stepPoint(world, point, dt, options)
     local nextY = point.y + point.vy * safeDt
     local txY = math.floor(point.x / Constants.TILE_SIZE)
     local tyY = math.floor(nextY / Constants.TILE_SIZE)
-    local solidY = world and (WorldGrid.isSolid(world, txY, tyY) or (opts.collidePlatforms and point.vy > 0 and WorldGrid.isPlatform(world, txY, tyY)))
+    local tileYId = world and WorldGrid.getTile(world, txY, tyY) or 0
+    local solidY = world and (Tiles.IS_SOLID[tileYId] or (opts.collidePlatforms and point.vy > 0 and tileYId == TILE_ID.CATWALK))
     if solidY then
         hitFloor = true
-        if bounce > 0 and math.abs(point.vy) >= MIN_BOUNCE_SPEED then
-            point.vy = -point.vy * bounce
+        local effE = Physics.combineRestitution(bounce, Tiles.getRestitution(tileYId))
+        if effE > 0 and math.abs(point.vy) >= MIN_BOUNCE_SPEED then
+            point.vy = -point.vy * effE
         else
             point.vy = 0
         end
@@ -518,6 +560,77 @@ function Physics.stepPoint(world, point, dt, options)
     end
 
     return { hitWall = hitWall, hitFloor = hitFloor }
+end
+
+-- -----------------------------------------------------------------------------
+-- 7. Unified Kinetic Collision Damage (Tile Mass & Creature-to-Creature)
+-- -----------------------------------------------------------------------------
+-- Computes raw kinetic collision damage absorbed by a body of `selfMass`
+-- colliding with an object of `otherMass` (e.g. Constants.TILE_WALL_MASS for
+-- walls/ground/ceiling, or another creature's mass) at relative `impactSpeed`:
+--   massShare = otherMass / (selfMass + otherMass)
+--   rawDamage = 0.5 * selfMass * excessSpeed^2 * COLLISION_ENERGY_TO_DAMAGE * massShare
+-- Energy conserved across rebound (e^2) + deformation/damage (1 - e^2):
+--   rawDamage = (1 - e^2) * 0.5 * selfMass * excessSpeed^2 * K * (otherMass / (selfMass + otherMass))
+function Physics.computeImpactDamage(selfMass, otherMass, impactSpeed, safeSpeed, restitution)
+    local speed = math.abs(safeNum(impactSpeed, 0))
+    local safe = math.max(0, safeNum(safeSpeed, Constants.COLLISION_SAFE_WALL_SPEED))
+    local excess = speed - safe
+    if excess <= 0 then
+        return 0
+    end
+    local m1 = math.max(MIN_MASS, safeNum(selfMass, 50))
+    local m2 = math.max(MIN_MASS, safeNum(otherMass, Constants.TILE_WALL_MASS))
+    local e = clamp(safeNum(restitution, 0), 0, 1)
+    local massShare = m2 / (m1 + m2)
+    local damageEnergyShare = 1.0 - (e * e)
+    return 0.5 * m1 * (excess * excess) * Constants.COLLISION_ENERGY_TO_DAMAGE * massShare * damageEnergyShare
+end
+
+-- Converts knockback kinetic energy E_kb = (M_p / (M_p + M_t)) * E into
+-- exact physical knockback speed using COLLISION_ENERGY_TO_DAMAGE so an
+-- immediate wall slam recovers ~ (1 - e^2) * E_kb raw damage (energy-conserving).
+function Physics.knockbackSpeedFromEnergy(kbEnergy, targetMass)
+    local e = math.max(0, safeNum(kbEnergy, 0))
+    local m = math.max(MIN_MASS, safeNum(targetMass, 50))
+    if e <= 0 or Constants.COLLISION_ENERGY_TO_DAMAGE <= 0 then
+        return 0
+    end
+    local speed = math.sqrt((2 * e) / (m * Constants.COLLISION_ENERGY_TO_DAMAGE))
+    return clamp(speed, 0, Constants.MAX_HORIZONTAL_SPEED)
+end
+
+-- Mass-scaled collision Penetration (Square-Cube Law):
+--   Wall/floor/ceiling hit uses self mass; creature-to-creature ram uses opposing creature mass.
+function Physics.collisionPenetrationFromMass(mass)
+    local m = math.max(MIN_MASS, safeNum(mass, Constants.PLAYER_MASS))
+    return m * Constants.COLLISION_PEN_PER_KG
+end
+
+-- Returns true only when post-mitigation collision damage is >= 1% of maxHP.
+-- Minor scuffs below 1% maxHP are silently ignored.
+function Physics.shouldApplyCollisionDamage(mitigatedDamage, maxHP)
+    local threshold = math.max(0, safeNum(maxHP, 100)) * Constants.COLLISION_MIN_HP_RATIO
+    return safeNum(mitigatedDamage, 0) >= threshold
+end
+
+-- -----------------------------------------------------------------------------
+-- 8. Projectile Kinetic Energy <-> Impact Velocity Conversion
+-- -----------------------------------------------------------------------------
+-- Launch velocity from projectile kinetic energy & mass:
+--   v0 = sqrt(2 * E * PROJECTILE_KE_SPEED_SCALE / projMass)
+function Physics.projectileSpeedFromEnergy(energy, projMass)
+    local e = math.max(0, safeNum(energy, 0))
+    local m = math.max(MIN_MASS, safeNum(projMass, 1.0))
+    return clamp(math.sqrt((2 * e * Constants.PROJECTILE_KE_SPEED_SCALE) / m), 0, Constants.PROJECTILE_MAX_SPEED)
+end
+
+-- Actual kinetic energy delivered on impact at relative speed `impactSpeed`:
+--   E_impact = 0.5 * projMass * impactSpeed^2 / PROJECTILE_KE_SPEED_SCALE
+function Physics.projectileEnergyFromSpeed(impactSpeed, projMass)
+    local v = math.abs(safeNum(impactSpeed, 0))
+    local m = math.max(MIN_MASS, safeNum(projMass, 1.0))
+    return (0.5 * m * v * v) / Constants.PROJECTILE_KE_SPEED_SCALE
 end
 
 return Physics

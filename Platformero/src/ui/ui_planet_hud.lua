@@ -1,7 +1,7 @@
 -- =============================================================================
 -- UI PLANET & HUB HUD
 -- Draws player vitals (HP/EN/XP/Pixels/Debt), live Physics & Armor Telemetry
--- card (speed bar, mass, armor % mitigation, speed ratio, state), weapon &
+-- card (speed bar, mass, Armor Rating, speed %, crit %, state), weapon &
 -- grappling hook hotbar, Boss HP bar, Telemetry Scanner, and dynamic key hints.
 -- =============================================================================
 
@@ -57,8 +57,9 @@ local function drawPhysicsTelemetryBox(player)
     local boxX, boxY, boxW, boxH = 14, 114, 290, 56
     local speed = math.sqrt((player.vx or 0) ^ 2 + (player.vy or 0) ^ 2)
     local mass = math.floor((player.mass or Constants.PLAYER_MASS) + 0.5)
-    local mitPct = math.floor((player.mitigationPct or 0) + 0.5)
-    local spdPct = math.floor((player.speedRatio or 1.0) * 100 + 0.5)
+    local quality = math.floor((player.armorQuality or Constants.BASE_ARMOR_QUALITY) + 0.5)
+    local mitPct = math.floor((player.mitigationPct or 50) + 0.5)
+    local critPct = math.floor((player.critChance or 0) * 100 + 0.5)
 
     local stateLabel = "GROUNDED"
     local stateColor = { 0.45, 0.92, 0.65 }
@@ -94,7 +95,7 @@ local function drawPhysicsTelemetryBox(player)
     love.graphics.printf(stateLabel, boxX + 184, boxY + 10, 96, "right")
 
     love.graphics.setColor(0.76, 0.84, 0.94, 0.95)
-    love.graphics.print(string.format("MASS %dkg | SPD %d%% | MIT -%d%%", mass, spdPct, mitPct), boxX + 12, boxY + 32)
+    love.graphics.print(string.format("MASS %dkg | Q %d | MIT %d%% | CRIT %d%%", mass, quality, mitPct, critPct), boxX + 12, boxY + 32)
 end
 
 local function drawWeaponAndGrappleHotbar(state, player, screenWidth, screenHeight)

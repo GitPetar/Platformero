@@ -1,4 +1,5 @@
--- Data tables for rarities (exponent 0.5 curve), elements, weapons, weight-classed armor, tech, grappling hooks, and loaners.
+-- Data tables for rarities (exponent 0.5 curve), elements, weapons (with mass & penetration),
+-- weight-classed armor (Armor Rating = TotalMass * ArmorQuality), tech, grappling hooks, and loaners.
 local ItemsData = {}
 
 -- Rarity multipliers follow the exponent 0.5 progression curve (rarity ^ 0.5).
@@ -22,12 +23,14 @@ ItemsData.PREFIXES = {
     "Hyper", "Aegis", "Apex", "Solar", "Quantum",
 }
 
+-- Each weapon defines projectile mass (projMass) and Armor Penetration (pen).
+-- Higher projMass increases knockback share M_p / (M_p + M_t); higher pen punches through high AR.
 ItemsData.RANGED_TYPES = {
-    { sub = "pistol",   name = "Pistol",          bulk = 1, dmg = 11, rate = 0.24, energy = 5,  speed = 760,  pellets = 1, spread = 0.04, pierce = false, blast = 0 },
-    { sub = "rifle",    name = "Pulse Rifle",     bulk = 2, dmg = 14, rate = 0.15, energy = 7,  speed = 820,  pellets = 1, spread = 0.05, pierce = false, blast = 0 },
-    { sub = "scatter",  name = "Scattergun",      bulk = 2, dmg = 8,  rate = 0.58, energy = 16, speed = 640,  pellets = 5, spread = 0.24, pierce = false, blast = 0 },
-    { sub = "railgun",  name = "Railgun",         bulk = 3, dmg = 42, rate = 0.82, energy = 24, speed = 1150, pellets = 1, spread = 0.01, pierce = true,  blast = 0 },
-    { sub = "launcher", name = "Plasma Launcher", bulk = 3, dmg = 34, rate = 0.76, energy = 22, speed = 500,  pellets = 1, spread = 0.03, pierce = false, blast = 68 },
+    { sub = "pistol",   name = "Pistol",          bulk = 1, dmg = 14, pen = 18, projMass = 1.5,  rate = 0.24, energy = 5,  speed = 760,  pellets = 1, spread = 0.04, pierce = false, blast = 0 },
+    { sub = "rifle",    name = "Pulse Rifle",     bulk = 2, dmg = 18, pen = 22, projMass = 2.0,  rate = 0.15, energy = 7,  speed = 820,  pellets = 1, spread = 0.05, pierce = false, blast = 0 },
+    { sub = "scatter",  name = "Scattergun",      bulk = 2, dmg = 11, pen = 14, projMass = 3.2,  rate = 0.58, energy = 16, speed = 640,  pellets = 5, spread = 0.24, pierce = false, blast = 0 },
+    { sub = "railgun",  name = "Railgun",         bulk = 3, dmg = 52, pen = 42, projMass = 3.5,  rate = 0.82, energy = 24, speed = 1150, pellets = 1, spread = 0.01, pierce = true,  blast = 0 },
+    { sub = "launcher", name = "Plasma Launcher", bulk = 3, dmg = 44, pen = 24, projMass = 14.0, rate = 0.76, energy = 22, speed = 500,  pellets = 1, spread = 0.03, pierce = false, blast = 68 },
 }
 
 ItemsData.RANGED_ALTS = {
@@ -38,10 +41,10 @@ ItemsData.RANGED_ALTS = {
 }
 
 ItemsData.MELEE_TYPES = {
-    { sub = "blade",  name = "Vibro-Blade",    bulk = 1, dmg = 18, rate = 0.25, reach = 56, arc = 1.6,  knock = 150 },
-    { sub = "sword",  name = "Broadsword",     bulk = 2, dmg = 30, rate = 0.44, reach = 74, arc = 2.3,  knock = 240 },
-    { sub = "spear",  name = "Energy Spear",   bulk = 2, dmg = 26, rate = 0.36, reach = 96, arc = 0.75, knock = 190 },
-    { sub = "hammer", name = "Gravity Hammer", bulk = 3, dmg = 48, rate = 0.68, reach = 78, arc = 2.0,  knock = 380 },
+    { sub = "blade",  name = "Vibro-Blade",    bulk = 1, dmg = 22, pen = 26, projMass = 4.0,  rate = 0.25, reach = 56, arc = 1.6,  knock = 150 },
+    { sub = "sword",  name = "Broadsword",     bulk = 2, dmg = 36, pen = 24, projMass = 8.0,  rate = 0.44, reach = 74, arc = 2.3,  knock = 240 },
+    { sub = "spear",  name = "Energy Spear",   bulk = 2, dmg = 32, pen = 34, projMass = 6.0,  rate = 0.36, reach = 96, arc = 0.75, knock = 190 },
+    { sub = "hammer", name = "Gravity Hammer", bulk = 3, dmg = 58, pen = 18, projMass = 26.0, rate = 0.68, reach = 78, arc = 2.0,  knock = 380 },
 }
 
 ItemsData.MELEE_ALTS = {
@@ -51,16 +54,18 @@ ItemsData.MELEE_ALTS = {
     { id = "whirlwind", name = "Whirlwind",      energy = 20, cd = 2.2, desc = "360-deg spinning double hit" },
 }
 
--- Weight-classed armor profiles: heavier mass slows speed (BaseSpeed / Encumbrance)
--- and amplifies % damage mitigation (EffectiveDEF = BaseDEF * Encumbrance).
+-- Weight-classed armor profiles:
+-- Armor Rating = TotalMass * ArmorQuality, where ArmorQuality scales with armor value.
+-- Heavier armor increases TotalMass (slowing Energy-derived walk/jump speed unless Strength rises)
+-- and directly multiplies Armor Rating and knockback resistance.
 ItemsData.ARMOR_PROFILES = {
     {
         id = "light",
         weightClass = "Light",
         names = { "Recon Rig", "Scout Weave" },
-        mass = 10,        -- Total 85 kg -> 1.13x encumbrance (~88% speed, nimble)
+        mass = 15,         -- Total 90 kg -> nimble, modest AR
         bulk = 1,
-        baseDefense = 4,
+        baseValue = 65,
         baseHP = 12,
         baseEnergy = 18,
     },
@@ -68,9 +73,9 @@ ItemsData.ARMOR_PROFILES = {
         id = "medium",
         weightClass = "Medium",
         names = { "Vanguard Plate", "Nebula Exo-Suit" },
-        mass = 25,        -- Total 100 kg -> 1.33x encumbrance (75% speed, balanced)
+        mass = 35,         -- Total 110 kg -> balanced mobility & AR
         bulk = 2,
-        baseDefense = 7,
+        baseValue = 80,
         baseHP = 22,
         baseEnergy = 14,
     },
@@ -78,9 +83,9 @@ ItemsData.ARMOR_PROFILES = {
         id = "heavy",
         weightClass = "Heavy",
         names = { "Aegis Carapace", "Titan Frame" },
-        mass = 60,        -- Total 135 kg -> 1.80x encumbrance (~56% speed, fortress)
+        mass = 75,         -- Total 150 kg (2x base mass) -> fortress AR, rewards Strength!
         bulk = 3,
-        baseDefense = 11,
+        baseValue = 95,
         baseHP = 34,
         baseEnergy = 10,
     },

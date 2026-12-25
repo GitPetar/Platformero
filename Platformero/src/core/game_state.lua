@@ -20,7 +20,10 @@ function GameState.new(seed)
         xp = 0,
         xpNext = 100,
         statPoints = 0,
-        stats = { vit = 0, cap = 0, pwr = 0, agi = 0 },
+        -- Symmetric 2x2 Power Attributes (each point multiplies its dimension by 2^(1/10)):
+        -- EHP: vit (HP), str (Move/Jump Energy -> Armor Mass)
+        -- DPS: bat (Battery -> Shot Energy), acc (Accuracy -> Crit Rating)
+        stats = { vit = 0, str = 0, bat = 0, acc = 0 },
         maxWeaponSlots = 1,
         maxBackpackBulk = 14,
         stims = 2,
@@ -39,7 +42,7 @@ function GameState.new(seed)
             [1] = ItemFactory.makeWeapon(seed + 11, 1, 1, false, "ranged", "pistol"),
         },
         equipped = {
-            armor = ItemFactory.makeArmor(seed + 22, 1, 1),
+            armor = ItemFactory.makeArmor(seed + 22, 1, 1, "light"),
             tech = ItemFactory.makeTech(seed + 33, 1, 1),
             grapple = ItemFactory.makeGrappleHook(seed + 55, 1, 1, false, "cable"),
         },
@@ -47,6 +50,7 @@ function GameState.new(seed)
             { kind = "item", item = ItemFactory.makeWeapon(seed + 44, 1, 1, false, "melee", "sword") },
         },
         impound = {},
+        vendorStocks = {},
         unlockedPortals = {},
         visited = { ["0,0"] = true },
         keybinds = Keybinds.defaults(),
@@ -57,14 +61,23 @@ function GameState.new(seed)
     }
 end
 
--- Ensures loaded saves have all expected fields and synced item IDs.
+-- Ensures loaded saves have all expected fields, migrated v0.8.0 stats, and synced item IDs.
 function GameState.normalizeLoaded(state)
     state.equipped = state.equipped or {}
     state.weaponSlots = state.weaponSlots or {}
     state.backpack = state.backpack or {}
     state.impound = state.impound or {}
+    state.vendorStocks = state.vendorStocks or {}
     state.unlockedPortals = state.unlockedPortals or {}
     state.visited = state.visited or {}
+    state.stats = state.stats or {}
+
+    -- Migrate legacy (vit, cap, pwr, agi) saves seamlessly to (vit, str, bat, acc)
+    state.stats.vit = state.stats.vit or 0
+    state.stats.str = state.stats.str ~= nil and state.stats.str or (state.stats.agi or 0)
+    state.stats.bat = state.stats.bat ~= nil and state.stats.bat or (state.stats.pwr or state.stats.cap or 0)
+    state.stats.acc = state.stats.acc ~= nil and state.stats.acc or 0
+
     Keybinds.ensure(state)
     if state.grappleMigrated == nil then
         state.grappleMigrated = true
