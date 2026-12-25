@@ -63,11 +63,7 @@ function PlayerStats.recalculate(gameState, player)
     local armorMassSum = armor and (armor.mass or 25) or 0
     local armorQualitySum = 0
     if armor then
-        armorQualitySum = armor.armorQuality or ItemFactory.armorQualityFromValue(armor.value or 65)
-        -- Seamless migration for pre-v0.11.0 saves where armorQuality was on the 0.20 scale
-        if armorQualitySum < 2 and (armor.value or 0) >= 20 then
-            armorQualitySum = ItemFactory.armorQualityFromValue(armor.value)
-        end
+        armorQualitySum = ItemFactory.armorQualityFromValue(armor.value or Constants.GEAR_BASE_VALUE)
     end
     local baseMass = Constants.PLAYER_MASS
     local totalMass = baseMass + armorMassSum
@@ -79,27 +75,29 @@ function PlayerStats.recalculate(gameState, player)
     local baseShare = PlayerStats.damageShare(Constants.BASE_PENETRATION, armorQuality, totalMass, baseMass)
     local mitigationPct = (1.0 - baseShare) * 100
 
-    -- 2. Energy-derived Walk & Jump Speed: v = sqrt(2 * Energy / TotalMass)
+    -- 2. Energy-derived Walk, Jump & Dash Speed: v = sqrt(2 * Energy / TotalMass) (zero hard floors)
     local moveEnergy = Constants.PLAYER_BASE_MOVE_ENERGY * strMult
     local jumpEnergy = Constants.PLAYER_BASE_JUMP_ENERGY * strMult
     local walkSpeed = math.sqrt((2 * moveEnergy) / totalMass)
-    local jumpSpeed = math.max(Constants.PLAYER_MIN_JUMP_SPEED, math.sqrt((2 * jumpEnergy) / totalMass))
+    local jumpSpeed = math.sqrt((2 * jumpEnergy) / totalMass)
 
     if tech and tech.techId == "magboots" then
         walkSpeed = walkSpeed * Constants.MAGBOOTS_SPEED_MULTIPLIER
         jumpSpeed = jumpSpeed * Constants.MAGBOOTS_JUMP_MULTIPLIER
     end
 
-    local speedRatio = math.max(Constants.ARMOR_MIN_SPEED_RATIO, walkSpeed / Constants.PLAYER_BASE_WALK_SPEED)
-    local dashSpeed = Constants.PLAYER_DASH_SPEED * math.max(Constants.ARMOR_MIN_SPEED_RATIO, math.sqrt((Constants.PLAYER_MASS * strMult) / totalMass))
+    local speedRatio = walkSpeed / Constants.PLAYER_BASE_WALK_SPEED
+    local dashSpeed = Constants.PLAYER_DASH_SPEED * math.sqrt((Constants.PLAYER_MASS * strMult) / totalMass)
 
-    -- 3. Vitals, Battery (outgoing shot energy), and Accuracy (Crit Rating)
-    local maxHP = math.floor((100 + (armor and armor.maxHP or 0)) * vitMult + 0.5)
-    local maxEnergy = math.floor((100 + (armor and armor.maxEnergy or 0)) * batMult + 0.5)
+    -- 3. Vitals, Battery (STRICTLY maxEnergy & energyRegen), and Accuracy (Crit Rating)
+    local maxHP = math.floor((Constants.PLAYER_BASE_HP + (armor and armor.maxHP or 0)) * vitMult + 0.5)
+    local maxEnergy = math.floor((Constants.PLAYER_BASE_ENERGY + (armor and armor.maxEnergy or 0)) * batMult + 0.5)
+    local energyRegen = Constants.PLAYER_BASE_ENERGY_REGEN * batMult
     local critRating = math.max(0, accMult - 1.0)
 
     player.maxHP = maxHP
     player.maxEnergy = maxEnergy
+    player.energyRegen = energyRegen
     player.baseMass = baseMass
     player.mass = totalMass
     player.massCushion = massCushion
@@ -109,7 +107,7 @@ function PlayerStats.recalculate(gameState, player)
     player.damageShare = baseShare
     player.mitigationPct = mitigationPct
     player.batteryMult = batMult
-    player.dmgMult = batMult -- Outgoing projectile/melee kinetic energy multiplier
+    player.dmgMult = 1.0 -- Weapon damage derives strictly from weapon energy cost (not Battery)
     player.critRating = critRating
     player.critChance = PlayerStats.critChance(critRating)
     player.critMult = PlayerStats.critDamageMultiplier(critRating)
@@ -131,12 +129,21 @@ function PlayerStats.newPlayer(gameState)
         vx = 0,
         vy = 0,
         w = 24,
-        h = 52, -- Hitbox inside 64x64 humanoid visual frame
+        h = Constants.PLAYER_STANDING_HEIGHT, -- Hitbox inside 64x64 humanoid visual frame
         facing = 1,
-        hp = 100,
-        maxHP = 100,
-        energy = 100,
-        maxEnergy = 100,
+        crouching = false,
+        recoilLockTimer = 0,
+        windupTimer = 0,
+        windupTotal = 0,
+        recoveryTimer = 0,
+        recoveryTotal = 0,
+        pendingFireWeapon = nil,
+        pendingAimAngle = 0,
+        hp = Constants.PLAYER_BASE_HP,
+        maxHP = Constants.PLAYER_BASE_HP,
+        energy = Constants.PLAYER_BASE_ENERGY,
+        maxEnergy = Constants.PLAYER_BASE_ENERGY,
+        energyRegen = Constants.PLAYER_BASE_ENERGY_REGEN,
         energyDelay = 0,
         baseMass = Constants.PLAYER_MASS,
         massCushion = 1.0,
@@ -221,6 +228,11 @@ function PlayerStats.requestWeaponSwap(gameState, player, targetSlot, assets)
     player.pendingSlot = targetSlot
     player.swapTimer = Constants.WEAPON_SWAP_DURATION
     player.attackCd = 0
+    player.windupTimer = 0
+    player.windupTotal = 0
+    player.recoveryTimer = 0
+    player.recoveryTotal = 0
+    player.pendingFireWeapon = nil
     AssetLoader.playSound(assets, "swap")
     return true
 end

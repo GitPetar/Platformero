@@ -44,22 +44,23 @@ local function makeHumanoidFrame(suitR, suitG, suitB, trimR, trimG, trimB, visor
         leftLegOffset = -3
         rightLegOffset = 5
     end
+    local crouchDrop = (frame == 4) and 14 or 0
 
     -- Backpack, legs, torso, belt, helmet, visor, shoulder pad
-    fillRect(imageData, 18, 24, 8, 18, suitR * 0.65, suitG * 0.65, suitB * 0.65, 1)
-    fillRect(imageData, 20, 26, 4, 5, visorR, visorG, visorB, 0.9)
-    fillRect(imageData, 27 + rightLegOffset, 42, 7, 15, suitR * 0.62, suitG * 0.62, suitB * 0.62, 1)
+    fillRect(imageData, 18, 24 + crouchDrop, 8, 18 - math.floor(crouchDrop * 0.4), suitR * 0.65, suitG * 0.65, suitB * 0.65, 1)
+    fillRect(imageData, 20, 26 + crouchDrop, 4, 5, visorR, visorG, visorB, 0.9)
+    fillRect(imageData, 27 + rightLegOffset, 42 + math.floor(crouchDrop * 0.5), 7, 15 - math.floor(crouchDrop * 0.5), suitR * 0.62, suitG * 0.62, suitB * 0.62, 1)
     fillRect(imageData, 27 + rightLegOffset, 55, 9, 5, 0.22, 0.24, 0.28, 1)
-    fillRect(imageData, 29 + leftLegOffset, 42, 7, 15, suitR * 0.85, suitG * 0.85, suitB * 0.85, 1)
+    fillRect(imageData, 29 + leftLegOffset, 42 + math.floor(crouchDrop * 0.5), 7, 15 - math.floor(crouchDrop * 0.5), suitR * 0.85, suitG * 0.85, suitB * 0.85, 1)
     fillRect(imageData, 29 + leftLegOffset, 55, 9, 5, 0.28, 0.30, 0.36, 1)
-    fillRect(imageData, 24, 24, 16, 20, suitR, suitG, suitB, 1)
-    fillRect(imageData, 26, 26, 12, 8, trimR, trimG, trimB, 1)
-    fillRect(imageData, 24, 38, 16, 4, 0.22, 0.24, 0.28, 1)
-    fillRect(imageData, 22, 6, 20, 18, suitR * 1.05, suitG * 1.05, suitB * 1.05, 1)
-    fillRect(imageData, 24, 4, 16, 2, trimR, trimG, trimB, 1)
-    fillRect(imageData, 28, 11, 14, 7, visorR, visorG, visorB, 1)
-    fillRect(imageData, 32, 12, 6, 2, 1, 1, 1, 0.75)
-    fillRect(imageData, 25, 24, 8, 6, trimR, trimG, trimB, 1)
+    fillRect(imageData, 24, 24 + crouchDrop, 16, 20 - math.floor(crouchDrop * 0.4), suitR, suitG, suitB, 1)
+    fillRect(imageData, 26, 26 + crouchDrop, 12, 8, trimR, trimG, trimB, 1)
+    fillRect(imageData, 24, 38 + math.floor(crouchDrop * 0.6), 16, 4, 0.22, 0.24, 0.28, 1)
+    fillRect(imageData, 22, 6 + crouchDrop, 20, 18, suitR * 1.05, suitG * 1.05, suitB * 1.05, 1)
+    fillRect(imageData, 24, 4 + crouchDrop, 16, 2, trimR, trimG, trimB, 1)
+    fillRect(imageData, 28, 11 + crouchDrop, 14, 7, visorR, visorG, visorB, 1)
+    fillRect(imageData, 32, 12 + crouchDrop, 6, 2, 1, 1, 1, 0.75)
+    fillRect(imageData, 25, 24 + crouchDrop, 8, 6, trimR, trimG, trimB, 1)
 
     return love.graphics.newImage(imageData)
 end
@@ -122,12 +123,14 @@ function Sprites.loadAll(assets)
     }
 
     assets.anims = {
-        playerIdle   = loadSpriteStrip("assets/chars/p_idle.png", 128, 96),
-        playerRun    = loadSpriteStrip("assets/chars/p_run.png", 128, 96),
-        playerJump   = loadSpriteStrip("assets/chars/p_jump.png", 128, 96),
-        playerFall   = loadSpriteStrip("assets/chars/p_fall.png", 128, 96),
-        playerHurt   = loadSpriteStrip("assets/chars/p_hurt.png", 128, 96),
-        playerAttack = loadSpriteStrip("assets/chars/p_attack.png", 128, 96),
+        playerIdle         = loadSpriteStrip("assets/chars/p_idle.png", 128, 96),
+        playerRun          = loadSpriteStrip("assets/chars/p_run.png", 128, 96),
+        playerJump         = loadSpriteStrip("assets/chars/p_jump.png", 128, 96),
+        playerFall         = loadSpriteStrip("assets/chars/p_fall.png", 128, 96),
+        playerHurt         = loadSpriteStrip("assets/chars/p_hurt.png", 128, 96),
+        playerAttack       = loadSpriteStrip("assets/chars/p_attack.png", 128, 96),
+        playerCrouch       = loadSpriteStrip("assets/chars/p_crouch.png", 128, 96),
+        playerCrouchAttack = loadSpriteStrip("assets/chars/p_crouch_attack.png", 128, 96),
         hfIdle       = loadSpriteStrip("assets/chars/hf_idle.png", 64, 80),
         hfRun        = loadSpriteStrip("assets/chars/hf_run.png", 80, 80),
         hfAttack     = loadSpriteStrip("assets/chars/hf_attack.png", 96, 80),
@@ -145,6 +148,7 @@ function Sprites.loadAll(assets)
         [1] = makeHumanoidFrame(0.28, 0.44, 0.62, 0.90, 0.68, 0.22, 0.30, 0.96, 1.00, 1),
         [2] = makeHumanoidFrame(0.28, 0.44, 0.62, 0.90, 0.68, 0.22, 0.30, 0.96, 1.00, 2),
         [3] = makeHumanoidFrame(0.28, 0.44, 0.62, 0.90, 0.68, 0.22, 0.30, 0.96, 1.00, 3),
+        [4] = makeHumanoidFrame(0.28, 0.44, 0.62, 0.90, 0.68, 0.22, 0.30, 0.96, 1.00, 4),
     }
     assets.humanoid.raider = {
         [0] = makeHumanoidFrame(0.46, 0.18, 0.22, 0.72, 0.28, 0.22, 1.00, 0.24, 0.18, 0),

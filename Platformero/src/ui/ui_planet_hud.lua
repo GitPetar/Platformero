@@ -66,9 +66,16 @@ local function drawPhysicsTelemetryBox(player)
     if (player.knockbackTimer or 0) > 0 then
         stateLabel = "KNOCKBACK"
         stateColor = { 1.0, 0.36, 0.32 }
+    elseif (player.windupTimer or 0) > 0 then
+        local pct = math.floor((1 - (player.windupTimer / math.max(0.01, player.windupTotal or 0.01))) * 100)
+        stateLabel = string.format("CHARGE %d%%", math.max(0, math.min(100, pct)))
+        stateColor = { 1.0, 0.86, 0.28 }
     elseif player.grapple and player.grapple.state == "latched" then
         stateLabel = player.grapple.isTaut and "SWING (TAUT)" or "SWING (SLACK)"
         stateColor = { 0.35, 0.96, 1.0 }
+    elseif player.crouching then
+        stateLabel = "CROUCHED"
+        stateColor = { 0.96, 0.82, 0.36 }
     elseif not player.onGround then
         stateLabel = "AIRBORNE"
         stateColor = { 0.78, 0.86, 1.0 }
@@ -116,8 +123,8 @@ local function drawWeaponAndGrappleHotbar(state, player, screenWidth, screenHeig
         love.graphics.rectangle("line", bx, barY, slotW, 54, 5, 5)
 
         if weapon then
-            love.graphics.setColor(ItemsData.RARITIES[weapon.rarity].color)
-            love.graphics.print(string.format("[%d] %s", slot, weapon.name), bx + 8, barY + 6)
+            love.graphics.setColor(ItemsData.itemColor(weapon))
+            love.graphics.print(string.format("[%d] %s", slot, ItemFactory.formatName(weapon)), bx + 8, barY + 6)
             love.graphics.setColor(0.78, 0.86, 0.94, 1)
             local cdText = player.altCd > 0 and string.format("(%.1fs)", player.altCd) or "[RDY]"
             love.graphics.print(string.format("RMB: %s %s", weapon.altName, cdText), bx + 8, barY + 28)
@@ -141,8 +148,8 @@ local function drawWeaponAndGrappleHotbar(state, player, screenWidth, screenHeig
     love.graphics.rectangle("line", gx, barY, grappleW, 54, 5, 5)
 
     if hook then
-        love.graphics.setColor(ItemsData.RARITIES[hook.rarity].color)
-        love.graphics.print("[" .. grappleKey .. "] " .. hook.name, gx + 8, barY + 6)
+        love.graphics.setColor(ItemsData.itemColor(hook))
+        love.graphics.print("[" .. grappleKey .. "] " .. ItemFactory.formatName(hook), gx + 8, barY + 6)
         local statusText = "[READY]"
         if grapple and grapple.state == "latched" then
             statusText = "[SWING - " .. jumpKey .. " Launch]"
@@ -169,7 +176,7 @@ local function drawBossBar(ctx, player, screenWidth)
             love.graphics.setColor(enemy.isOmega and { 0.96, 0.24, 0.88 } or { 0.96, 0.66, 0.18 })
             love.graphics.rectangle("fill", bx + 4, 34, (barW - 8) * math.max(0, enemy.hp / enemy.maxHP), 14, 3, 3)
             love.graphics.setColor(1, 1, 1, 1)
-            love.graphics.printf(enemy.name .. string.format("  (%d / %d)", math.max(0, math.ceil(enemy.hp)), enemy.maxHP), bx, 19, barW, "center")
+            love.graphics.printf(string.format("%s [Lv.%d]  (%d / %d)", enemy.name, enemy.level or 1, math.max(0, math.ceil(enemy.hp)), enemy.maxHP), bx, 19, barW, "center")
             break
         end
     end
@@ -245,7 +252,7 @@ local function findContextPrompt(state, ctx, world, player)
             and math.abs(WorldGrid.shortestHorizontalDistance(drop.x, player.x)) < 48
             and math.abs(drop.y - (player.y - 16)) < 56 then
             if drop.payload.kind == "item" then
-                return useKey .. "Loot " .. drop.payload.item.name .. " (" .. ItemFactory.describeItem(drop.payload.item) .. ")"
+                return useKey .. "Loot " .. ItemFactory.formatName(drop.payload.item) .. " (" .. ItemFactory.describeItem(drop.payload.item) .. ")"
             end
             local fuelDef = Fuels.BY_ID[drop.payload.fuelId]
             return useKey .. "Loot " .. fuelDef.name .. " (" .. fuelDef.bulk .. " Bulk)"

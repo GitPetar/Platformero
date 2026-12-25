@@ -39,15 +39,15 @@ function GameState.new(seed)
             },
         },
         weaponSlots = {
-            [1] = ItemFactory.makeWeapon(seed + 11, 1, 1, false, "ranged", "pistol"),
+            [1] = ItemFactory.makeWeapon(seed + 11, 1, 1, false, "ranged", "pistol", 1, 3.0),
         },
         equipped = {
-            armor = ItemFactory.makeArmor(seed + 22, 1, 1, "light"),
-            tech = ItemFactory.makeTech(seed + 33, 1, 1),
-            grapple = ItemFactory.makeGrappleHook(seed + 55, 1, 1, false, "cable"),
+            armor = ItemFactory.makeArmor(seed + 22, 1, 1, "light", 1, 1.4),
+            tech = ItemFactory.makeTech(seed + 33, 1, 1, 1),
+            grapple = ItemFactory.makeGrappleHook(seed + 55, 1, 1, false, "cable", 1),
         },
         backpack = {
-            { kind = "item", item = ItemFactory.makeWeapon(seed + 44, 1, 1, false, "melee", "sword") },
+            { kind = "item", item = ItemFactory.makeWeapon(seed + 44, 1, 1, false, "melee", "sword", 1, 3.0) },
         },
         impound = {},
         vendorStocks = {},
@@ -75,7 +75,7 @@ function GameState.normalizeLoaded(state)
     -- Migrate legacy (vit, cap, pwr, agi) saves seamlessly to (vit, str, bat, acc)
     state.stats.vit = state.stats.vit or 0
     state.stats.str = state.stats.str ~= nil and state.stats.str or (state.stats.agi or 0)
-    state.stats.bat = state.stats.bat ~= nil and state.stats.bat or (state.stats.pwr or state.stats.cap or 0)
+    state.stats.bat = state.stats.bat ~= nil and state.stats.bat or ((state.stats.pwr or 0) + (state.stats.cap or 0))
     state.stats.acc = state.stats.acc ~= nil and state.stats.acc or 0
 
     Keybinds.ensure(state)
@@ -86,19 +86,44 @@ function GameState.normalizeLoaded(state)
         end
     end
 
-    for i = 1, 3 do
-        if state.weaponSlots[i] then
-            ItemIds.syncAtLeast(state.weaponSlots[i].id)
+    local function migrateItem(item)
+        if not item then return end
+        ItemIds.syncAtLeast(item.id)
+        if not item.power then
+            item.power = item.value and item.value > 0 and math.max(1.0, math.sqrt(item.value / Constants.GEAR_BASE_VALUE)) or 1.0
         end
+        if not item.level then
+            item.level = ItemFactory.levelFromPower(item.power)
+        end
+        if not item.powerScale then
+            item.powerScale = item.power
+        end
+        if item.slotType == "armor" and item.value and item.value > 0 then
+            item.armorQuality = ItemFactory.armorQualityFromValue(item.value)
+        elseif item.slotType == "weapon" then
+            local targetShotE = item.energyPerShot or (Constants.BATTERY_BASE_POWER * (item.rate or 0.5) * (item.powerScale or 1.0))
+            item.energy = math.max(1, math.floor(targetShotE / Constants.DAMAGE_PER_ENERGY + 0.5))
+            item.energyPerShot = item.energy * Constants.DAMAGE_PER_ENERGY
+            local pellets = math.max(1, item.pellets or 1)
+            item.energyPerProj = item.energyPerShot / pellets
+            item.damage = math.max(1, math.floor(item.energyPerProj + 0.5))
+        end
+    end
+
+    for i = 1, 3 do
+        migrateItem(state.weaponSlots[i])
     end
     for _, slotName in ipairs({ "armor", "tech", "grapple" }) do
-        if state.equipped[slotName] then
-            ItemIds.syncAtLeast(state.equipped[slotName].id)
-        end
+        migrateItem(state.equipped[slotName])
     end
     for _, entry in ipairs(state.backpack) do
-        if entry.kind == "item" and entry.item then
-            ItemIds.syncAtLeast(entry.item.id)
+        if entry.kind == "item" then
+            migrateItem(entry.item)
+        end
+    end
+    for _, entry in ipairs(state.impound) do
+        if entry and entry.item then
+            migrateItem(entry.item)
         end
     end
     return state

@@ -1,5 +1,45 @@
 # Changelog
 
+## v0.16.0 — 2026-12-25
+### Added & Changed
+- **Uncoupled Creature & Weapon Assets → Procedural Bone & IK Rigs (`src/assets/skeleton_rig.lua`, `src/entities/skeleton_renderer.lua`, `src/player/player_renderer.lua`, `src/entities/world_objects_renderer.lua`)**:
+  - Replaced creature PNG draws (Player, Hub NPCs, Raiders, Guardians, Stalkers, Drones, Sovereign Architect Boss) with articulated 2-bone IK capsule skeletons, depth-shaded rear limbs, crouch knee-tuck matching `30 px` hitbox, aiming visors, windup charge glow, recoil kickback, and articulated weapon bone segments (all 62 files in `assets/` remain untouched on disk).
+- **`2^(1/10)` Gear Levels + `Random(1, 5)` Mass & Energy Draw (`src/config/constants.lua`, `src/items/item_factory.lua`, UI panels)**:
+  - Added explicit `level` (`P_item(L) = 2^((L - 1) / 10)`, `StickerValue(L) = BaseSticker * 2^((L - 1) / 5)`) and `[Lv.X]` badges across hotbars, Cargo, Quartermaster, Impound, and loot prompts.
+  - Scaled `ArmorMass = ARMOR_SLOT_MASS * Random(1, 5) * P_item^0.25` and `Weapon.energy = WEAPON_BASE_ENERGY_DRAW * P_item^0.25 * Random(1, 5) / FiringRate` (strictly proportional to damage via `DAMAGE_PER_ENERGY = 2.0`).
+  - Added `ItemFactory.highestLevelForBudget` and `ItemFactory.makeGearAtMaxBudget` so dropped gear always spawns at the highest affordable level for the budget.
+- **Token-Leveled Enemy Scaling & Normalized Power (`src/entities/enemy_spawner.lua`, `src/entities/enemy_ai.lua`)**:
+  - Every enemy receives `level = 1 + 5*log2(P)` and randomly distributes `level - 1` `+1` Stat Tokens across `{ vit, str, bat, acc }` (with gearless creatures scaling naked `mass` from `str` and direct damage from `bat`, and all enemies rolling real `acc` crits).
+  - Normalized `EnemyPower` to `LEVEL1_POWER_ANCHOR = 25.0` (`EnemyPower == RewardBudget`, literal `1:1`) and added `Lv.X` display tags on enemies & bosses.
+- **Unified 5-Step Pareto Loot & Chest Pipeline (`src/config/loot_tables.lua`, `src/items/loot_budget.lua`, `src/entities/loot_and_chests.lua`)**:
+  - Shared `settleReward` pipeline for both enemies and planet-power chests: `lootPct` split (`100%` for chests, `0 XP`) → `Uniform(0, 2/AVG_PARETO) * Pareto(alpha = 2.0)` (`AVG = 2.0`, `E = 1.00`) → guaranteed drops (`50%` sticker) → weighted table draws forging max-affordable-level gear → remainder paid as Pixels.
+  - Scaled Hub Vendor budget linearly with `threat` (`P_item^2` growth) so distant Hubs stock higher-level gear.
+
+## v0.15.0 — 2026-12-25
+### Changed
+- **Battery Decoupled from Damage/Velocity (`src/player/player_stats.lua`, `src/player/player_movement.lua`, `src/player/player_combat.lua`, `src/ui/ui_cargo_panel.lua`)**: `Battery (bat)` now strictly multiplies `maxEnergy` (`100`) and `energyRegen` (`28 EN/s`) by `2^(bat/10)`; `player.dmgMult = 1.0`.
+- **Strict Energy-Proportional Weapon & Alt-Ability Output (`src/config/constants.lua`, `src/items/item_factory.lua`, `src/player/player_combat.lua`, `src/core/game_state.lua`)**: Added `DAMAGE_PER_ENERGY = 2.0` and `WEAPON_BASE_ENERGY_PER_SEC = BATTERY_BASE_POWER / DAMAGE_PER_ENERGY`. All weapons (ranged & melee) and alt-abilities compute output strictly from `energyCost * DAMAGE_PER_ENERGY` (legacy saved weapons migrate automatically).
+- **Visible Projectile Drag (`src/config/constants.lua`)**: Increased `PROJECTILE_AIR_DRAG` from `0.00025` to `0.0012` so shots visibly slow down over distance (`~35%+` speed loss in `0.5s`).
+- **Exact 1:1 Momentum Conservation & Enemy Collision Fixes (`src/world/physics.lua`, `src/entities/projectiles.lua`, `src/entities/enemy_ai.lua`, `src/config/constants.lua`)**:
+  - Set `RECOIL_MOMENTUM_SCALE = 1.0` so firing obeys exact 1:1 momentum transfer.
+  - Added `Physics.resolvePairCollision(bodyA, bodyB, nx, ny, restitution)` so ramming lightweight enemies physically launches them away into walls/floors and skips free enemy contact bites when rammed at high speed.
+  - Forwarded actual projectile velocity `(proj.vx, proj.vy)` into `EnemyAI.damageEnemy` instead of hardcoded `(±110, -45)`.
+  - Tuned `COLLISION_ENERGY_TO_DAMAGE` from `0.0000012` to `0.0000016` (normal `390 px/s` jump stays `< 5% maxHP` while `420+ px/s` drops/slams deal damage).
+- **Damage Roll Hygiene (`src/player/player_combat.lua`, `src/entities/enemy_ai.lua`)**: Kept float precision through `rollCrit` until single final rounding inside `rollPostMitigation`; routed Volt chain lightning through normal `EnemyAI.damageEnemy` mitigation + `50%–150%` roll (non-chaining).
+
+## v0.14.0 — 2026-12-25
+### Added & Changed
+- **Resolved all `XXX` markers in `formulas.md` & synchronized every constant digit-for-digit**:
+  - **Nonlinear Armor Quality (`src/items/item_factory.lua`, `src/config/constants.lua`)**: Replaced linear `value / 4.2` with `PieceQuality = 15 * (Value / 65)^0.5` (`Value ~ Quality^2`), matching weapon DPS/Penetration scaling per pixel spent.
+  - **Zero Hard Caps / Floors (`src/config/constants.lua`, `src/world/physics.lua`, `src/player/player_stats.lua`, `src/player/player_movement.lua`)**: Removed `PROJECTILE_MAX_SPEED`, `MAX_HORIZONTAL_SPEED`, `MAX_FALL_SPEED`, `ARMOR_MIN_SPEED_RATIO`, `PLAYER_MIN_JUMP_SPEED`, `massRatio` `1.40` ceiling, `MAX_SUBSTEPS = 6` low cap (now `256` loop safety), and grapple cooldown `0.22` floor (now hyperbolic `cooldown / sqrt(gearScale)`).
+  - **Swept Ray/Segment Projectiles & Pure Quadratic Drag (`src/entities/projectiles.lua`)**: Removed `PROJECTILE_LINEAR_DRAG` (single quadratic drag term `PROJECTILE_AIR_DRAG = 0.00025`). Added `10 px` continuous swept segment stepping with `hitIds` deduplication for piercing rounds so arbitrarily fast bullets never tunnel.
+  - **Zero Safe Speed + `5% maxHP` Scuff Cushion (`src/world/physics.lua`, `src/entities/world_simulator.lua`, `src/entities/enemy_ai.lua`)**: Removed `COLLISION_SAFE_FALL_SPEED` and `COLLISION_SAFE_WALL_SPEED` (`safeSpeed = 0` everywhere), recalibrated `COLLISION_ENERGY_TO_DAMAGE = 0.0000012` and `COLLISION_MIN_HP_RATIO = 0.05` so normal walk/jump landings are cushioned below `5% maxHP` while deep falls hurt and uncapped knockback roundtrips cleanly into wall-slam energy.
+  - **Eliminated Gear Rarity Tiers (`src/config/items_data.lua`, `src/items/item_factory.lua`, UI/renderer callers)**: Replaced discrete `Common..Legendary` tiers with continuous unbounded `Power Rating` drawn from a Pareto heavy tail (`GEAR_DROP_TAIL_EXPONENT = 2.0`, `P(Bonus >= b) = b^-2`) and smooth continuous power-color interpolation (`ItemsData.itemColor`).
+  - **Symmetric Firearm Attack Animation (`src/player/player_combat.lua`, `src/player/player_renderer.lua`)**: Added `0.5 * weapon.rate` pre-shot windup (with charge glow & pullback) and `0.5 * weapon.rate` post-shot recovery (with kickback & pitch) so slow heavy weapons cannot snap-fire while keeping sustained `DPS = energyPerShot / rate` invariant.
+  - **Newton's Third Law Recoil & Frame-Order Fix (`src/player/player_combat.lua`, `src/entities/world_simulator.lua`, `src/player/player_movement.lua`)**: Replaced hardcoded `WEAPON_RECOIL_IMPULSE` table and magic `* 0.45` Y-damper with symmetric `pellets * projMass * launchSpeed * RECOIL_MOMENTUM_SCALE` across all ranged weapons and alt abilities (including grenades, bursts, and slugs). Moved weapon firing before `Physics.step` and added `recoilLockTimer` (scaled inversely by `sqrt(strMult) * crouchBrace`) so grounded walk motor never erases pistol/rifle kick. Fixed `altId == "blink"` wall-teleportation to use a real physics dash impulse.
+  - **Crouch Mechanic (`src/player/player_movement.lua`, `src/assets/sprites.lua`, `src/player/player_renderer.lua`, `src/player/grappling_hook.lua`, `src/ui/ui_planet_hud.lua`)**: Added `[S]` / `down` crouch lowering hitbox `52 -> 30 px` (ducks under chest-height horizontal bolts), lowering shoulder/muzzle/grapple origin `-34 -> -20 px`, enforcing `Physics.hasCeilingClearance` before standing, multiplying ground bracing by `2.5×`, and integrating `p_crouch.png` & `p_crouch_attack.png` (62 total assets).
+- **Cleanup & Governance**: Deleted unused `src/world/physics_body.lua` and `src/world/physics_collision.lua`; removed dead `XP_PER_POWER`; documented mandatory post-prompt doc updates (`AGENTS.md`, `Alignment.md`, `Changelog.md`, `TODO.md`, `formulas.md`) in both root and project `AGENTS.md`.
+
 ## v0.13.0 — 2026-12-25
 ### Changed
 - **Mass-Scaled Collision Penetration (`src/config/constants.lua`, `src/world/physics.lua`, `src/player/player_combat.lua`, `src/entities/enemy_ai.lua`)**:

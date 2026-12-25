@@ -4,10 +4,12 @@
 -- 1. Tick player timers
 -- 2. Update Hub mechanics (when in Hub)
 -- 3. Update grappling hook tether controls (sole runtime caller)
--- 4. Apply player motor / jump / dash intent (when not tethered)
--- 5. Run ONE unified Physics.step() for forces, tether, and tile collisions
--- 6. Apply unified kinetic collision damage (fall, wall slam, ceiling slam)
--- 7. Run weapons, projectiles, enemies, loot, and visual effects
+-- 4. Update crouch posture (with ceiling clearance) & apply motor intent
+-- 5. Advance weapon windup/fire/alt BEFORE Physics.step so recoil integrates
+--    on the exact same frame without getting erased by the ground motor!
+-- 6. Run ONE unified Physics.step() for forces, tether, and tile collisions
+-- 7. Apply unified kinetic collision damage (zero safe speed; %maxHP cushion)
+-- 8. Simulate projectiles, enemies, loot, and visual effects
 -- =============================================================================
 
 local Constants = require("src.config.constants")
@@ -27,7 +29,7 @@ local WorldSimulator = {}
 function WorldSimulator.update(ctx, gameState, player, dt, input, assets)
     local world = ctx.world
 
-    -- 1. Tick cooldowns, energy regeneration, motion trail, and weapon swap timer.
+    -- 1. Tick cooldowns, energy regeneration, motion trail, recoil lock, and weapon swap timer.
     PlayerMovement.tickTimers(gameState, player, dt)
     player.collisionDamageCd = math.max(0, (player.collisionDamageCd or 0) - dt)
 
@@ -39,15 +41,31 @@ function WorldSimulator.update(ctx, gameState, player, dt, input, assets)
     -- 3. Grappling hook input & tether control (sole runtime caller).
     local grappleControlled = GrapplingHook.update(ctx, gameState, player, dt, input, assets)
 
-    -- 4. Standard ground/air motor, jumping, and dash (skipped when tether owns controls).
+    -- 4. Crouch hitbox & standard ground/air motor (skipped when tether owns controls).
+    PlayerMovement.updateCrouch(world, player, input)
     if not grappleControlled then
         PlayerMovement.updateVelocity(ctx, gameState, player, dt, input, assets)
+    end
+
+    -- 5. Weapons (windup -> fire -> recoil impulse BEFORE Physics.step integrates motion!).
+    local weapon = PlayerStats.activeWeapon(gameState, player)
+    if weapon and player.swapTimer <= 0 then
+        PlayerCombat.updateAttackAnimation(ctx, gameState, player, dt, input.aimAngle, assets, EnemyAI.damageEnemy)
+        if input.fire and (player.windupTimer or 0) <= 0 and player.attackCd <= 0 then
+            PlayerCombat.beginPrimaryAttack(ctx, gameState, player, weapon, input.aimAngle, assets)
+        elseif input.alt then
+            PlayerCombat.fireAltAbility(ctx, gameState, player, weapon, input.aimAngle, assets, EnemyAI.damageEnemy)
+        end
+    else
+        player.windupTimer = 0
+        player.windupTotal = 0
+        player.pendingFireWeapon = nil
     end
 
     -- Enable temporary wall-bounce restitution while knocked back for weighty impacts.
     player.restitution = ((player.knockbackTimer or 0) > 0) and Constants.PLAYER_KNOCKBACK_BOUNCE or 0.0
 
-    -- 5. ONE unified physics step: gravity + drag + tether/winch + substepped collision.
+    -- 6. ONE unified physics step: gravity + drag + tether/winch + substepped collision.
     local contact = Physics.step(world, player, dt, {
         skipForces = player.dashTimer > 0,
         dropThroughPlatforms = player.dropTimer > 0,
@@ -61,7 +79,7 @@ function WorldSimulator.update(ctx, gameState, player, dt, input, assets)
 
     -- Heavy landing dust burst & camera thud scaled by mass and impact speed.
     if contact.landed and contact.impactVy > Constants.HEAVY_LANDING_SPEED then
-        local impactRatio = math.min(1.6, (contact.impactVy - Constants.HEAVY_LANDING_SPEED) / 360)
+        local impactRatio = (contact.impactVy - Constants.HEAVY_LANDING_SPEED) / 360
         local massBoost = (player.mass or Constants.PLAYER_MASS) / Constants.PLAYER_MASS
         Effects.spawnParticles(ctx, player.x, player.y, { 0.82, 0.78, 0.68 }, math.floor(6 + impactRatio * 6), 110 + impactRatio * 70)
         if ctx.onShake then
@@ -69,20 +87,21 @@ function WorldSimulator.update(ctx, gameState, player, dt, input, assets)
         end
     end
 
-    -- Unified kinetic collision damage against solid tiles (using Constants.TILE_WALL_MASS).
-    -- Ignored automatically inside Safe Hub stations or when mitigated damage < 1% maxHP.
+    -- Unified kinetic collision damage against solid tiles (zero safe speed; cushioned solely by % maxHP).
     if not world.isHub then
-        if contact.landed and contact.impactVy > Constants.COLLISION_SAFE_FALL_SPEED then
-            local rawFall = Physics.computeImpactDamage(player.mass, Constants.TILE_WALL_MASS, contact.impactVy, Constants.COLLISION_SAFE_FALL_SPEED, contact.floorRestitution)
+        if contact.landed and contact.impactVy > 0 then
+            local rawFall = Physics.computeImpactDamage(player.mass, Constants.TILE_WALL_MASS, contact.impactVy, 0, contact.floorRestitution)
             PlayerCombat.applyCollisionDamage(ctx, gameState, player, rawFall, "FALL", assets)
         end
-        if contact.hitWall and math.abs(contact.impactVx) > Constants.COLLISION_SAFE_WALL_SPEED then
-            Effects.spawnParticles(ctx, player.x, player.y - 26, { 1.0, 0.78, 0.35 }, 10, 170)
-            local rawWall = Physics.computeImpactDamage(player.mass, Constants.TILE_WALL_MASS, contact.impactVx, Constants.COLLISION_SAFE_WALL_SPEED, contact.wallRestitution)
-            PlayerCombat.applyCollisionDamage(ctx, gameState, player, rawWall, "WALL SLAM", assets)
+        if contact.hitWall and math.abs(contact.impactVx) > 0 then
+            local rawWall = Physics.computeImpactDamage(player.mass, Constants.TILE_WALL_MASS, contact.impactVx, 0, contact.wallRestitution)
+            local applied = PlayerCombat.applyCollisionDamage(ctx, gameState, player, rawWall, "WALL SLAM", assets)
+            if applied > 0 or math.abs(contact.impactVx) > Constants.WALL_SLAM_MIN_SPEED then
+                Effects.spawnParticles(ctx, player.x, player.y - 26, { 1.0, 0.78, 0.35 }, 10, 170)
+            end
         end
-        if contact.hitCeiling and (contact.ceilingImpactVy or 0) > Constants.COLLISION_SAFE_WALL_SPEED then
-            local rawCeil = Physics.computeImpactDamage(player.mass, Constants.TILE_WALL_MASS, contact.ceilingImpactVy, Constants.COLLISION_SAFE_WALL_SPEED, contact.ceilingRestitution)
+        if contact.hitCeiling and (contact.ceilingImpactVy or 0) > 0 then
+            local rawCeil = Physics.computeImpactDamage(player.mass, Constants.TILE_WALL_MASS, contact.ceilingImpactVy, 0, contact.ceilingRestitution)
             PlayerCombat.applyCollisionDamage(ctx, gameState, player, rawCeil, "CEILING SLAM", assets)
         end
     end
@@ -97,22 +116,12 @@ function WorldSimulator.update(ctx, gameState, player, dt, input, assets)
         return
     end
 
-    -- 6. Facing direction and walk cycle animation.
+    -- 7. Facing direction and walk cycle animation.
     player.facing = math.cos(input.aimAngle) >= 0 and 1 or -1
     if math.abs(player.vx) > 15 and player.onGround then
         player.animTime = player.animTime + dt * 9
     else
         player.animTime = 0
-    end
-
-    -- 7. Weapons (blocked during the 1.5s weapon swap animation).
-    local weapon = PlayerStats.activeWeapon(gameState, player)
-    if weapon and player.swapTimer <= 0 then
-        if input.fire and player.attackCd <= 0 then
-            PlayerCombat.firePrimary(ctx, gameState, player, weapon, input.aimAngle, assets, EnemyAI.damageEnemy)
-        elseif input.alt then
-            PlayerCombat.fireAltAbility(ctx, gameState, player, weapon, input.aimAngle, assets, EnemyAI.damageEnemy)
-        end
     end
 
     -- 8. Simulate projectiles, enemies, loot drops, and visual effects.

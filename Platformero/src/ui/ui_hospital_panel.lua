@@ -6,6 +6,7 @@
 
 local Constants = require("src.config.constants")
 local ItemsData = require("src.config.items_data")
+local ItemFactory = require("src.items.item_factory")
 local AssetLoader = require("src.assets.asset_loader")
 local Inventory = require("src.items.inventory")
 local UIButtons = require("src.ui.ui_buttons")
@@ -58,8 +59,8 @@ function UIHospitalPanel.drawImpoundList(session, x, y, width)
             love.graphics.setColor(0.12, 0.16, 0.24, 0.95)
             love.graphics.rectangle("fill", x, ry, width, 42, 4, 4)
 
-            love.graphics.setColor(ItemsData.RARITIES[entry.item.rarity].color)
-            love.graphics.print(entry.item.name, x + 10, ry + 5)
+            love.graphics.setColor(ItemsData.itemColor(entry.item))
+            love.graphics.print(ItemFactory.formatName(entry.item), x + 10, ry + 5)
             love.graphics.setColor(0.75, 0.82, 0.9, 1)
             love.graphics.print(
                 string.format("50%%:%d + Ship(%.1f LY):%d = %d px", entry.baseHalf, entry.distLY, entry.deliveryFee, entry.reclaimCost),

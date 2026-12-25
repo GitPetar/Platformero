@@ -1,42 +1,65 @@
-# Starstrider — Canonical Formula & Invariant Specification (v0.13.0)
+# Starstrider — Canonical Formula & Invariant Specification (v0.16.0)
 
-This document is the **single mathematical source of truth** for **Starstrider // Corporate Frontier**. Every combat, physics, progression, and economy calculation in the codebase must match these equations and constants. Use Section 8 (**Drift-Check Audit Checklist**) to verify that future changes have not strayed from the design pillars.
+This document is the **single mathematical source of truth** for **Starstrider // Corporate Frontier**. Every combat, physics, progression, and economy calculation in the codebase must match these equations and constants digit-for-digit. Use Section 8 (**Drift-Check Audit Checklist**) to verify that future changes have not strayed from the design pillars.
 
 ## 1. Master Pacing Anchors & Constants (`src/config/constants.lua`)
 
-All formulas are driven by named constants—**no magic numbers** inside simulation modules.
+All formulas are driven by named constants—**zero magic numbers**, **zero hard caps**, and **zero artificial speed floors** inside simulation modules.
 
-| Constant | Value | Role | 
-| ----- | ----- | ----- | 
-| `BASE_HP` | `100` | Base player & equal-tier creature HP |
-| `TARGET_HITS_TO_KILL` | `3` | Average hits to kill when all attributes, Pen & Armor Quality are equal | 
-| `TARGET_HIT_INTERVAL` | `1.0 s` | Average seconds per hit (`3 hits × 1.0 s = 3.0 s` equal fight) | 
-| `DAMAGE_ROLL_MIN` / `MAX` | `0.50` / `1.50` | Post-mitigation damage roll bounds (mean `= 1.00`) | 
-| `BATTERY_BASE_POWER` | `2 * 100 / (3 * 1.0) = 66.67` | Baseline weapon Energy/sec so equal-tier 50% share yields 3-hit kills
-| `PROGRESSION_EXPONENT` | `0.5` | Sub-linear Threat & Rarity gear scaling (`x^0.5`) | 
-| `LEVEL_POWER_STEP` | `2^(1/10) ≈ 1.07177` | Exact per-level multiplier per `+1` Stat Point (doubles every 10 levels) | 
-| `BASE_HUMANOID_MASS` | `75 kg` | Naked character base mass (`BaseMass`) | 
-| `BASE_ARMOR_QUALITY` | `1` | Naked creature baseline `ArmorQuality` | 
-| `BASE_PENETRATION` | `1` | Naked creature baseline `Penetration` (same unit scale as `ArmorQuality`) | 
-| `ARMOR_VALUE_PER_QUALITY` | `4.2` | Market sticker value per `+1.0` `ArmorQuality` | XXX [It's not supposed to be linear!]
-| `ARMOR_MIN_SPEED_RATIO` | `0.50` | Minimum movement/acceleration ratio floor under heavy mass | XXX [No hard caps on anything ever. That's not my style. Remove this.]
-| `PROJECTILE_KE_SPEED_SCALE` | `25,000` | Converts kinetic energy/mass into playable launch speed (`px/s`) | 
-| `PROJECTILE_AIR_DRAG` | `0.00025` | Uniform quadratic air drag for all projectiles | 
-| `PROJECTILE_LINEAR_DRAG` | `0.12` | Uniform linear air drag for all projectiles | XXX [Why are there two drags? Explain.]
-| `PROJECTILE_MAX_SPEED` | `1,500 px/s` | Anti-tunneling projectile speed cap | XXX [No max speed. We'll just have to calculate frames in advance and predict where stuff ends up after the frame ends. If it proves to be too performance heavy, we'll rethink this.]
-| `TILE_WALL_MASS` | `1,000,000 kg` | Solid wall/floor/ceiling mass (`M_wall / (M_body + M_wall) ≈ 1.0`) | 
-| `COLLISION_ENERGY_TO_DAMAGE` | `0.0000085` | Converts kinetic energy (`0.5 * m * v^2`) to raw collision damage (and back for knockback) | 
-| `COLLISION_SAFE_FALL_SPEED` | `420 px/s` | Vertical landing speed threshold (above `390 px/s` normal jump) | XXX [No speed should be safe. We'll cushion it by ignoring below certain %HP threshold. Remove this.]
-| `COLLISION_SAFE_WALL_SPEED` | `220 px/s` | Wall/ceiling/creature impact speed threshold (above `175 px/s` walk) | XXX [No speed should be safe. We'll cushion it by ignoring below certain %HP threshold. Remove this.]
-| `COLLISION_MIN_HP_RATIO` | `0.01` | Ignore collision damage if post-mitigation damage `< 1%` of `maxHP` | 
-| `COLLISION_PEN_PER_KG` | `1 / 75` | Mass-scaled collision Penetration (`BASE_PENETRATION / PLAYER_MASS`) | 
-| `HUB_DISTANCE_POWER_SCALE` | `0.045` | Enemy Power scaling per LY distance from Central Hub `(0, 0)` | 
-| `ENEMY_POWER_VARIANCE_MIN` / `MAX` | `0.75` / `1.30` | Per-enemy random Power roll around planet baseline | 
-| `GUARDIAN_POWER_MULTIPLIER` | `100` | Vault Guardian Power multiplier over standard enemies | 
-| `OMEGA_POWER_MULTIPLIER` | `1000` | Final Boss Power multiplier over standard enemies | 
-| `REWARD_UNITS_PER_POWER` | `1` | Linear Reward Units (Base XP + Extra Pixels) per Enemy Power | 
-| `LOOT_CHARGE_RATIO` | `0.50` | Dropped items deduct `50%` of sticker value from enemy pixel budget | 
-| `ITEM_SALVAGE_RATIO` / `FUEL_SELL_RATIO` | `0.25` | `100%` vendor buy / `50%` loot-charge / `25%` resale/salvage economy | 
+| Constant | Value | Role |
+| ----- | ----- | ----- |
+| `PLAYER_BASE_HP` | `100` | Base player & equal-tier creature HP |
+| `PLAYER_BASE_ENERGY` | `100` | Base suit energy capacity at `bat = 0` |
+| `PLAYER_BASE_ENERGY_REGEN` | `28 EN/s` | Base suit energy regen/sec at `bat = 0` (scales by `2^(bat/10)`) |
+| `DAMAGE_PER_ENERGY` | `2.0` | Strict energy-to-damage proportionality (`1 EN` spent = `2.0` raw shot energy) |
+| `TARGET_HITS_TO_KILL` | `3` | Average hits to kill when all attributes, Pen & Armor Quality are equal |
+| `TARGET_HIT_INTERVAL` | `1.0 s` | Average seconds per hit (`3 hits × 1.0 s = 3.0 s` equal fight) |
+| `DAMAGE_ROLL_MIN` / `MAX` | `0.50` / `1.50` | Post-mitigation damage roll bounds (mean `= 1.00`) |
+| `BATTERY_BASE_POWER` | `2 * 100 / (3 * 1.0) = 66.67` | Baseline weapon Energy/sec so equal-tier 50% share yields 3-hit kills |
+| `WEAPON_BASE_ENERGY_PER_SEC` | `66.67 / 2.0 = 33.33 EN/s` | Baseline Suit Energy draw per second for standard weapons |
+| `RAW_LEVEL1_POWER` | `66.67 * 200 = 13,333.33` | Unnormalized Level-1 creature `DPS × EHP` reference |
+| `LEVEL1_POWER_ANCHOR` | `25.0` | Normalized Level-1 `EnemyPower = RewardBudget` (`4` kills → `100 XP`) |
+| `GEAR_LEVEL_POWER_STEP` | `2^(1/10) ≈ 1.07177` | Exact `2^(1/10)` power multiplier per Gear Level (`P_item(L) = 2^((L - 1) / 10)`) |
+| `GEAR_STAT_EXPONENT` | `0.25` | Single-axis gear scaling for `ArmorMass` & `WeaponEnergyCost/Damage` (`P_item^0.25`) |
+| `GEAR_RANDOM_ROLL_MIN` / `MAX` / `MEAN` | `1.0` / `5.0` / `3.0` | `Random(1, 5)` roll for Armor weight & Weapon energy draw |
+| `ARMOR_SLOT_MASS` | `12.5 kg` | Full-body armor base slot mass (`12.5–62.5 kg` at Lv.1, mean `37.5 kg`) |
+| `WEAPON_BASE_ENERGY_DRAW` | `33.33 / 3.0 = 11.11 EN/s` | Per-roll baseline energy draw so mean `3.0` preserves `66.67 DPS` |
+| `LOOT_PARETO_ALPHA` | `2.0` | 5-Step Pareto Loot tail exponent (`AVERAGE_PARETO_DISTRIBUTION_BONUS = 2.0`) |
+| `LOOT_UNIFORM_ROLL_MAX` | `2.0 / 2.0 = 1.0` | Uniform roll ceiling `[0, 200% / AVG_PARETO]` so `E[U * Pareto] = 1.00` |
+| `CHEST_SUPPLY` / `VAULT` / `BOSS_POWER_MULT` | `1.5` / `3.2` / `6.0` | Chest reward budget multipliers relative to Planet Power |
+| `REWARD_UNITS_PER_POWER` | `1.0` | Literal `1:1` normalized `RewardBudget = EnemyPower` |
+| `PROGRESSION_EXPONENT` | `0.5` | Sub-linear stat-from-power scaling (`statScale = Power^0.5`, `Value ~ Power ~ Scale^2`) |
+| `LEVEL_POWER_STEP` | `2^(1/10) ≈ 1.07177` | Exact per-level multiplier per `+1` Stat Point (doubles every 10 levels) |
+| `BASE_HUMANOID_MASS` (`PLAYER_MASS`) | `75 kg` | Naked character base mass (`BaseMass`) |
+| `BASE_ARMOR_QUALITY` | `20` | Naked creature baseline `ArmorQuality` (same unit scale as `Penetration`) |
+| `BASE_PENETRATION` | `20` | Naked creature baseline `Penetration` (same unit scale as `ArmorQuality`) |
+| `GEAR_BASE_VALUE` | `65 px` | Reference sticker value of a `1.0×` Power standard item |
+| `ARMOR_BASE_QUALITY_BONUS` | `15` | `PieceQuality` added at `Value = GEAR_BASE_VALUE`; scales nonlinearly as `(Value / 65)^0.5` |
+| `GEAR_DROP_TAIL_EXPONENT` | `2.0` | Pareto tail exponent $\alpha$ for unbounded continuous gear rolls: $P(\text{Bonus} \ge b) = b^{-2}$ |
+| `PROJECTILE_KE_SPEED_SCALE` | `25,000` | Converts kinetic energy/mass into playable launch speed (`px/s`) |
+| `PROJECTILE_AIR_DRAG` | `0.0012` | Single uniform quadratic air drag for all projectiles (visible deceleration over range) |
+| `TILE_WALL_MASS` | `1,000,000 kg` | Solid wall/floor/ceiling mass (`M_wall / (M_body + M_wall) ≈ 1.0`) |
+| `COLLISION_ENERGY_TO_DAMAGE` | `0.0000016` | Converts kinetic energy (`0.5 * m * v^2`) to raw collision damage (and back for knockback) |
+| `COLLISION_MIN_HP_RATIO` | `0.05` | Zero safe speed; ignore collision damage solely when mitigated damage `< 5%` of `maxHP` |
+| `COLLISION_PEN_PER_KG` | `20 / 75` | Mass-scaled collision Penetration (`BASE_PENETRATION / PLAYER_MASS`) |
+| `RECOIL_MOMENTUM_SCALE` | `1.0` | Exact 1:1 Newton's Third Law recoil momentum ($J = N \cdot M_p \cdot v_0$) |
+| `WEAPON_WINDUP_FRACTION` | `0.50` | Pre-shot attack animation windup (`0.5 × weapon.rate` before shot fires) |
+| `WEAPON_RECOVERY_FRACTION` | `0.50` | Post-shot recovery animation (`0.5 × weapon.rate` after shot; total cycle `= weapon.rate`) |
+| `PLAYER_STANDING_HEIGHT` / `CROUCH_HEIGHT` | `52 px` / `30 px` | Standing vs crouched hitbox height (ducks under horizontal chest-height bolts) |
+| `PLAYER_STANDING_SHOULDER_Y` / `CROUCH_SHOULDER_Y` | `-34 px` / `-20 px` | Shoulder / muzzle / grapple anchor offset from feet |
+| `PLAYER_CROUCH_SPEED_RATIO` | `0.45` | Walk speed multiplier while crouching |
+| `PLAYER_CROUCH_BRACING_MULT` | `2.5` | Ground bracing friction & recoil absorption multiplier while crouched |
+| `PLAYER_RECOIL_GROUND_LOCK` | `0.10 s` | Brief motor-yield window after firing so ground recoil slides (scaled inversely by $\sqrt{\text{strMult}} \cdot \text{brace}$) |
+| `HUB_DISTANCE_POWER_SCALE` | `0.045` | Enemy Power scaling per LY distance from Central Hub `(0, 0)` |
+| `ENEMY_POWER_VARIANCE_MIN` / `MAX` | `0.75` / `1.30` | Per-enemy random Power roll around planet baseline |
+| `GUARDIAN_POWER_MULTIPLIER` | `3.5` | Vault Guardian Power multiplier over standard enemies |
+| `OMEGA_POWER_MULTIPLIER` | `12.0` | Final Boss Power multiplier over standard enemies |
+| `REWARD_UNITS_PER_POWER` | `1.0` | Exact `1:1` normalized Reward Budget per Enemy Power |
+| `LOOT_CHARGE_RATIO` | `0.50` | Dropped items deduct `50%` of sticker value from enemy pixel budget |
+| `ITEM_SALVAGE_RATIO` / `FUEL_SELL_RATIO` | `0.25` | `100%` vendor buy / `50%` loot-charge / `25%` resale/salvage economy |
+
+### Design Note — Why Pure Quadratic Drag (No Linear Drag Term on Projectiles)?
+In classical fluid dynamics, drag force is $F_d = c_1 v + c_2 v^2$: linear Stokes drag ($c_1 v$) dominates only for tiny, very slow drifting objects near rest (like settling dust particles), whereas quadratic Newtonian pressure drag ($c_2 v^2$) dominates at high bullet/flight speeds. Previously projectiles carried both terms (`0.12` linear + `0.00025` quadratic). As of v0.14.0, projectiles use **pure quadratic drag** (`PROJECTILE_AIR_DRAG = 0.00025`), eliminating the redundant linear coefficient.
 
 ## 2. Progression, Attributes & Power Invariant
 
@@ -47,16 +70,16 @@ $$
 $$
 
 * Player `Power` grows **linearly with play time** and **exponentially with level**.
+* **Why `XP_next(level) = 100 × 2^((level - 1) / 5)`?**
+  Matching *Epic Adventure System* (`powerDoublingLevels = 5`, `gearPowerShare = 0.5`):
+  1. Each level grants `+1` Stat Point (`2^(1/10)` multiplier to one attribute axis).
+  2. Matched gear supplies the other `2^(1/10)` per level.
+  3. Combined character+gear `Power` therefore **doubles every 5 levels**: $P(L) \propto (2^{1/10} \cdot 2^{1/10})^{L-1} = 2^{(L-1)/5}$.
+  4. Because enemy XP rewards scale linearly with `EnemyPower`, setting `XP_next(L) = 100 × 2^((L - 1) / 5)` keeps **time-to-level roughly constant** at matched difficulty, which turns exponential-by-level Power into **linear-by-play-time** Power!
 
-* Every level-up grants **+1 Stat Point** (`2^(1/10)` multiplier to one attribute, assuming that attribute scales linearly with power).
-
-* XP required for next level:
-  
-  XXX [I don't understand this formula. Double check it. Look at Epic Adventure System leveling if unsure.]
-
-  $$
-  \text{XP}_{\text{next}}(\text{level}) = \left\lfloor 100 \times 2^{(\text{level} - 1)/5} + 0.5 \right\rfloor
-  $$
+$$
+\text{XP}_{\text{next}}(\text{level}) = \left\lfloor 100 \times 2^{(\text{level} - 1)/5} + 0.5 \right\rfloor
+$$
 
 ### Symmetric 2×2 Attributes (`src/player/player_stats.lua`)
 
@@ -66,12 +89,12 @@ $$
 M(p) = 2^{p / 10} = (\text{LEVEL\_POWER\_STEP})^p
 $$
 
-| Attribute | Axis | Formula | Role | 
-| ----- | ----- | ----- | ----- | 
-| **Vitality (`vit`)** | **EHP** | $\text{maxHP} = \lfloor (\text{PLAYER\_BASE\_HP} + \text{armor.maxHP}) \cdot M(\text{vit}) + 0.5 \rfloor$ | Scales Health directly | 
-| **Strength (`str`)** | **EHP** | $E_{\text{move}} = E_{\text{move,base}} \cdot M(\text{str})$, $E_{\text{jump}} = E_{\text{jump,base}} \cdot M(\text{str})$ | Lets player carry heavier Armor Mass at the same speed | 
-| **Battery (`bat`)** | **DPS** | $E_{\text{shot}} = E_{\text{shot,base}} \cdot M(\text{bat})$, $\text{maxEnergy} = \lfloor (100 + \text{armor.maxEnergy}) \cdot M(\text{bat}) + 0.5 \rfloor$ | Scales outgoing weapon energy & suit capacity | 
-| **Accuracy (`acc`)** | **DPS** | $\text{CR} = M(\text{acc}) - 1$ | Scales Crit Chance & Crit Damage cleanly | 
+| Attribute | Axis | Formula | Role |
+| ----- | ----- | ----- | ----- |
+| **Vitality (`vit`)** | **EHP** | $\text{maxHP} = \lfloor (\text{PLAYER\_BASE\_HP} + \text{armor.maxHP}) \cdot M(\text{vit}) + 0.5 \rfloor$ | Scales Health directly |
+| **Strength (`str`)** | **EHP** | $E_{\text{move}} = E_{\text{move,base}} \cdot M(\text{str})$, $E_{\text{jump}} = E_{\text{jump,base}} \cdot M(\text{str})$ | Carries heavier Armor Mass at higher speed & strengthens grounded recoil bracing |
+| **Battery (`bat`)** | **DPS** | $\text{maxEnergy} = \lfloor (100 + \text{armor.maxEnergy}) \cdot M(\text{bat}) + 0.5 \rfloor$, $\text{regen} = 28 \cdot M(\text{bat})$ | **Strictly** Suit Energy capacity & regeneration (never inflates bullet speed/damage) |
+| **Accuracy (`acc`)** | **DPS** | $\text{CR} = M(\text{acc}) - 1$ | Scales Crit Chance & Crit Damage cleanly |
 
 ### Exact Accuracy Crit Identity
 
@@ -83,22 +106,29 @@ $$
 \mathbb{E}[\text{DamageMult}] = (1 - \text{CritChance}) \cdot 1 + \text{CritChance} \cdot (\text{CR} + 2) = \text{CR} + 1 = 2^{\text{acc}/10}
 $$
 
-### Gear Threat & Rarity Scaling (`src/items/item_factory.lua`)
+### Continuous Unbounded Gear Power Scaling (No Rarity Tiers) (`src/items/item_factory.lua`)
 
-XXX [There should be no gear rarity tier. That's a stupid concept. We'll rank weapons by their power. More powerful weapons will naturally have a lower drop rate.]
+Discrete rarity tiers (`Common..Legendary`) are removed. Every item is ranked purely by its continuous **Power Rating** (`item.power`). Higher-power drops naturally occur less often via a Pareto heavy-tail roll ($u \in (0, 1]$):
 
 $$
-\text{ThreatMult}(T) = T^{0.5}, \qquad \text{RarityMult}(R) = R^{0.5}, \qquad \text{GearScale} = T^{0.5} \cdot R^{0.5}
+\text{Bonus} = \max\!\left(\text{minBonus},\; u^{-1 / \text{GEAR\_DROP\_TAIL\_EXPONENT}}\right) \implies P(\text{Bonus} \ge b) = b^{-2}
 $$
+
+$$
+\text{ItemPower} = \text{BasePower} \times \text{Bonus}, \qquad \text{GearScale} = \text{ItemPower}^{0.5}, \qquad \text{StickerValue} \propto \text{ItemPower}
+$$
+
+* `2×` power drops 25% of the time; `3×` drops 11%; `5×` drops 4%; `10×` drops 1% — completely continuous with **zero upper cap**.
+* UI colors interpolate smoothly from `item.powerScale` purely as a visual power indicator (not discrete tiers).
 
 ## 3. Armor, Mass & Decoupled Mitigation
 
-### Additive Armor Quality & Total Mass
+### Nonlinear Armor Quality & Additive Total Mass
 
-Every creature has a naked baseline (`BASE_ARMOR_QUALITY = 1`, `BaseMass`). Equipped armor adds both quality and mass:
+Every creature has a naked baseline (`BASE_ARMOR_QUALITY = 20`, `BaseMass = 75 kg`). Equipped armor's sticker value scales linearly with item `Power` ($\propto \text{Scale}^2$), so `PieceQuality` scales **nonlinearly as `Value^0.5`** (doubling quality requires `4×` sticker value, matching weapon DPS/Penetration scaling per pixel):
 
 $$
-\text{ArmorQuality} = \text{BASE\_ARMOR\_QUALITY} + \sum \text{PieceQuality}, \qquad \text{PieceQuality} = \frac{\text{StickerValue}}{\text{ARMOR\_VALUE\_PER\_QUALITY}}
+\text{ArmorQuality} = \text{BASE\_ARMOR\_QUALITY} + \sum \text{PieceQuality}, \qquad \text{PieceQuality} = \text{ARMOR\_BASE\_QUALITY\_BONUS} \cdot \left(\frac{\text{StickerValue}}{\text{GEAR\_BASE\_VALUE}}\right)^{0.5}
 $$
 
 $$
@@ -106,8 +136,6 @@ $$
 $$
 
 ### Decoupled Pure `%` Mitigation (Zero Flat Soak)
-
-Penetration acts **strictly against `ArmorQuality`** (100% independent of `TotalMass`). Armor Mass independently cushions damage linearly:
 
 $$
 \text{DamageShare} = \left(\frac{\text{Pen}}{\text{Pen} + \text{ArmorQuality}}\right) \times \left(\frac{\text{BaseMass}}{\text{TotalMass}}\right)
@@ -125,243 +153,170 @@ $$
 \text{EHP} = \frac{\text{maxHP}}{\text{DamageShare}(\text{Pen}_{\text{ref}})} = \text{maxHP} \times \left(1 + \frac{\text{ArmorQuality}}{\text{Pen}_{\text{ref}}}\right) \times \left(\frac{\text{TotalMass}}{\text{BaseMass}}\right)
 $$
 
-* **Zero flat soak**: `100` damage and `10` damage both take the exact same percentage share.
+## 4. Weapons, Attack Animation, Kinetic Projectiles & Recoil
 
-* **Mass-independence of Penetration**: Doubling `Pen` produces the exact same `%` DPS gain regardless of whether `TotalMass` is `75 kg` or `600 kg`.
+### Equal-Battery Weapon Output & Symmetric Attack Animation (`src/player/player_combat.lua`)
 
-* **Linear Mass EHP**: Doubling `TotalMass` (`BaseMass / TotalMass = 0.50`) cleanly doubles `EHP`.
-
-## 4. Weapons, Kinetic Projectiles & Combat Damage Pipeline
-
-### Equal-Battery Weapon Output (`src/items/item_factory.lua`, `src/player/player_combat.lua`)
-
-XXX [Let's add attack animation time for firearms, so that slower weapons don't get an unfair advantage. Let that animation be 0.5 of weapon's cooldown before the cooldown, and 0.5 after]
-
-All weapons of output the **exact same Battery Power** (`Energy/sec = Damage / Firing_Speed`), differing in fire rate (slower shots get more energy), pellet count, projectile mass (`projMass`), and Penetration:
+Every weapon outputs the exact same Battery Power (`Energy/sec`), split symmetrically across pre-shot windup and post-shot recovery so slow heavy weapons cannot snap-fire without committing to an animation:
 
 $$
-E_{\text{shot,base}} = \text{BATTERY\_BASE\_POWER} \times \text{rate} \times \text{GearScale} \times \text{LoanerMult}
+T_{\text{windup}} = 0.50 \times \text{rate}, \qquad T_{\text{recovery}} = 0.50 \times \text{rate}, \qquad T_{\text{cycle}} = T_{\text{windup}} + T_{\text{recovery}} = \text{rate}
 $$
 
 $$
-E_{\text{proj}} = \frac{E_{\text{shot,base}} \cdot M(\text{bat})}{\text{pellets}}
+\text{WeaponEnergyCost} = \max\!\left(1,\; \left\lfloor \text{WEAPON\_BASE\_ENERGY\_PER\_SEC} \cdot \text{rate} \cdot \text{GearScale} + 0.5 \right\rfloor\right)
 $$
 
-### Ballistic Launch Speed, Uniform Drag & Impact-Speed Damage (`src/world/physics.lua`, `src/entities/projectiles.lua`)
+$$
+E_{\text{shot}} = \text{WeaponEnergyCost} \times \text{DAMAGE\_PER\_ENERGY}, \qquad E_{\text{proj}} = \frac{E_{\text{shot}}}{\text{pellets}}
+$$
 
-* **Launch velocity** from projectile kinetic energy and mass:
+* **Battery decouples from velocity**: `Battery` strictly expands `maxEnergy` and `energyRegen`, allowing players to sustain heavier, higher-Power, higher-energy-cost weapons without inflating muzzle velocity. Both primary weapons (ranged & melee) and alt-abilities obey `Output = EnergyCost × DAMAGE_PER_ENERGY` (`2.0`).
 
-  $$
-  v_0 = \text{clamp}\!\left(\sqrt{\frac{2 \cdot E_{\text{proj}} \cdot \text{PROJECTILE\_KE\_SPEED\_SCALE}}{M_p}},\; 0,\; \text{PROJECTILE\_MAX\_SPEED}\right)
-  $$
+### Uncapped Ballistic Speed, Pure Quadratic Drag & Swept Ray Collision (`src/world/physics.lua`, `src/entities/projectiles.lua`)
 
-* **Uniform aerodynamic drag** (all projectiles share the same drag coefficients):
-  
-
-  $$
-  \text{damping} = \frac{1}{1 + (\text{PROJECTILE\_LINEAR\_DRAG} + \text{PROJECTILE\_AIR\_DRAG} \cdot \Vert{}\vec{v}\Vert{}) \cdot \Delta t}
-  $$
-
-* **Ballistic impact energy** is computed from **actual relative impact velocity** $\Vert{}\vec{v}_{\text{proj}} - \vec{v}_{\text{target}}\Vert{}$:
-  
+* **Launch velocity** (zero max-speed cap):
 
   $$
-  E_{\text{impact}} = \frac{\frac{1}{2} M_p \Vert{}\vec{v}_{\text{rel}}\Vert{}^2}{\text{PROJECTILE\_KE\_SPEED\_SCALE}} \times \text{CritMult}
+  v_0 = \sqrt{\frac{2 \cdot E_{\text{proj}} \cdot \text{PROJECTILE\_KE\_SPEED\_SCALE}}{M_p}}
   $$
 
-* **Explosives** (`blast > 0`) deliver chemical payload energy scaled directly from Battery (`E_shot`), independent of impact speed.
+* **Pure quadratic aerodynamic drag** (single coefficient `0.0012` — visibly slows shots over range):
 
-### Inelastic Damage vs. Knockback Split (`x + y = 1`) (`src/entities/enemy_ai.lua`)
+  $$
+  \text{damping} = \frac{1}{1 + \text{PROJECTILE\_AIR\_DRAG} \cdot \Vert\vec{v}\Vert \cdot \Delta t}
+  $$
 
-On impact with target mass $M_t$ and projectile mass $M_p$:
+* **Continuous swept ray/segment stepping**: Every ballistic projectile steps along `(prevX, prevY) -> (nextX, nextY)` in `10 px` increments checking entities and solid tiles in front-to-back order (piercing rounds track `proj.hitIds` so each enemy is hit at most once). Arbitrarily fast rounds never tunnel.
+
+* **Ballistic impact energy** from actual relative impact velocity $\Vert\vec{v}_{\text{proj}} - \vec{v}_{\text{target}}\Vert$:
+
+  $$
+  E_{\text{impact}} = \frac{\frac{1}{2} M_p \Vert\vec{v}_{\text{rel}}\Vert^2}{\text{PROJECTILE\_KE\_SPEED\_SCALE}} \times \text{CritMult}
+  $$
+
+### Newton's Third Law Recoil & Ground Bracing
+
+Every projectile launch (primary weapons AND grenade/burst/recoil alt-fires) imparts symmetric 2D recoil momentum:
 
 $$
-x = \frac{M_t}{M_p + M_t} \quad (\text{direct damage share}), \qquad y = \frac{M_p}{M_p + M_t} = 1 - x \quad (\text{knockback energy share})
+J = N_{\text{pellets}} \cdot M_p \cdot v_0 \cdot \text{RECOIL\_MOMENTUM\_SCALE}, \qquad \vec{J}_{\text{recoil}} = -J \, (\cos\theta,\; \sin\theta)
+$$
+
+* On the ground, normal force cancels downward recoil ($\Delta v_y > 0$ into floor), while **crouching** divides horizontal kick by $\sqrt{\text{PLAYER\_CROUCH\_BRACING\_MULT}}$ (`√2.5 ≈ 1.58×` reduction) and multiplies Coulomb ground bracing friction by `2.5×`.
+* Grounded motor yields for `PLAYER_RECOIL_GROUND_LOCK / (√strMult · braceMult)` so light weapons visibly kick before **Strength + Ground Friction** arrests the slide.
+* In mid-air, there is no ground to brace against, so full Newtonian recoil impulse propels the shooter.
+
+### Inelastic Damage vs. Knockback Split & Post-Mitigation Roll
+
+$$
+x = \frac{M_t}{M_p + M_t}, \qquad y = \frac{M_p}{M_p + M_t} = 1 - x
 $$
 
 $$
 E_{\text{direct}} = x \cdot E_{\text{impact}}, \qquad E_{\text{kb}} = y \cdot E_{\text{impact}}
 $$
 
-### Post-Mitigation Roll (`50%–150%`)
-
 $$
-\text{Damage}_{\text{mit}} = E_{\text{direct}} \times \text{DamageShare}(\text{Pen}, \text{ArmorQuality}, M_t, M_{\text{base}})
+\text{Damage}_{\text{final}} = \max\!\left(1,\; \left\lfloor E_{\text{direct}} \cdot \text{DamageShare} \cdot U(0.50,\, 1.50) + 0.5 \right\rfloor\right)
 $$
 
-$$
-\text{Damage}_{\text{final}} = \max\!\left(1,\; \left\lfloor \text{Damage}_{\text{mit}} \cdot U(0.50,\, 1.50) + 0.5 \right\rfloor\right)
-$$
+## 5. Newtonian Movement, Crouch, Restitution & Zero-Safe-Speed Collision Physics
 
-## 5. Newtonian Movement, Restitution & Unified Collision Physics (`src/world/physics.lua`)
-
-### Energy-Derived Movement Speeds (`src/player/player_stats.lua`)
+### Uncapped Energy-Derived Movement Speeds (`src/player/player_stats.lua`, `src/player/player_movement.lua`)
 
 $$
-v_{\text{walk}} = \sqrt{\frac{2 \cdot E_{\text{move}}}{\text{TotalMass}}}, \qquad v_{\text{jump}} = \max\!\left(v_{\text{jump,min}},\; \sqrt{\frac{2 \cdot E_{\text{jump}}}{\text{TotalMass}}}\right)
+v_{\text{walk}} = \sqrt{\frac{2 \cdot E_{\text{move}}}{\text{TotalMass}}}, \qquad v_{\text{jump}} = \sqrt{\frac{2 \cdot E_{\text{jump}}}{\text{TotalMass}}}, \qquad v_{\text{dash}} = v_{\text{dash,base}} \cdot \sqrt{\frac{\text{BaseMass} \cdot M(\text{str})}{\text{TotalMass}}}
 $$
 
-$$
-v_{\text{dash}} = v_{\text{dash,base}} \cdot \max\!\left(0.50,\; \sqrt{\frac{\text{BaseMass} \cdot M(\text{str})}{\text{TotalMass}}}\right)
-$$
+* **Zero artificial velocity clamps or speed floors**: Terminal velocity emerges naturally from quadratic air drag; `Strength` servo ratio `(BaseMass * √strMult) / TotalMass` is uncapped.
+* **Crouch (`[S]` / `down` while grounded)**: Hitbox drops from `52 px` to `30 px` (ducks under horizontal chest-height bolts), shoulder/muzzle drops from `-34 px` to `-20 px`, walk speed scales by `0.45×`, bracing multiplies by `2.5×`, and uncrouching verifies solid ceiling clearance (`Physics.hasCeilingClearance`).
+* **Tether / Grapple**: Solved strictly in velocity space (zero position teleportation) so canceling mid-pull preserves 100% of upward and tangential momentum.
 
-* **Forces & Impulses**: $\Delta \vec{v} = \frac{\vec{F}}{m} \Delta t$, instant impulse $\Delta \vec{v} = \frac{\vec{J}}{m}$.
+### Per-Tile Restitution & Zero-Safe-Speed Collision Damage
 
-* **Tether / Grapple**: Solved strictly in **velocity space** (zero position teleportation) so canceling mid-pull preserves 100% of upward and tangential momentum.
+Each tile material has restitution $e \in [0, 1]$ (`DIRT = 0.10`, `TURF = 0.14`, `ROCK = 0.34`, `RUIN = 0.38`, `CATWALK = 0.44`, `DOOR_CLOSED = 0.50`, `METAL = 0.52`), combined via $e_{\text{eff}} = \sqrt{e_1 \cdot e_2}$.
 
-### Per-Tile Restitution & Geometric Mean (`src/config/tiles.lua`, `src/world/physics.lua`)
-
-Each tile material has a realistic coefficient of restitution $e \in [0, 1]$ (`DIRT = 0.10`, `TURF = 0.14`, `ROCK = 0.34`, `RUIN = 0.38`, `CATWALK = 0.44`, `DOOR_CLOSED = 0.50`, `METAL = 0.52`). Combined bounce between two surfaces:
+**Zero safe speed**: Every impact computes kinetic damage using the full impact speed `|v|`:
 
 $$
-e_{\text{eff}} = \sqrt{e_1 \cdot e_2}
+\text{RawCollisionDmg} = \frac{1}{2} m_1 v^2 \cdot \text{COLLISION\_ENERGY\_TO\_DAMAGE} \cdot \left(\frac{m_2}{m_1 + m_2}\right) \cdot (1 - e_{\text{eff}}^2)
 $$
 
-### Unified Kinetic Collision Damage & Conservation of Energy
+* **Scuff Cushion Filter**: Applied **only if** $\text{MitigatedCollisionDmg} \ge 0.05 \times \text{maxHP}$ (`5% maxHP`). Normal walking (`175 px/s` $\approx 0.92\text{ HP}$) and normal jumps (`390 px/s` on turf $\approx 4.47\text{ HP}$) remain below the cushion, while drops above `~420 px/s` and high-speed rams deal kinetic damage.
+* **Exact 1:1 Two-Body Momentum Transfer (`Physics.resolvePairCollision`)**: Creature-to-creature collisions apply equal-and-opposite impulse $J = -(1 + e) \frac{(\vec{v}_B - \vec{v}_A) \cdot \hat{n}}{1/m_A + 1/m_B}$ — the exact same conservation-of-momentum law as weapon recoil — launching lightweight enemies into walls on high-speed rams.
+* **Uncapped Energy-Conserving Knockback Velocity**:
 
-When a body of mass $m_1$ hits an object of mass $m_2$ (for walls/floors/ceilings, $m_2 = \text{TILE\_WALL\_MASS} = 10^6\text{ kg}$) at relative speed $v$:
+  $$
+  v_{\text{kb}} = \sqrt{\frac{2 \cdot E_{\text{kb}}}{M_t \cdot \text{COLLISION\_ENERGY\_TO\_DAMAGE}}}
+  $$
 
-$$
-v_{\text{excess}} = \max(0,\; \vert{}v\vert{} - v_{\text{safe}})
-$$
+  Roundtrips exactly into $(1 - e_{\text{eff}}^2) \cdot E_{\text{kb}}$ raw wall-slam damage at all energy levels.
+* **Mass-Scaled Collision Penetration (Square-Cube Law)**: $\text{CollisionPen}(m) = m \times (\text{BASE\_PENETRATION} / \text{PLAYER\_MASS})$.
 
-$$
-\text{RawCollisionDmg} = \frac{1}{2} m_1 v_{\text{excess}}^2 \cdot \text{COLLISION\_ENERGY\_TO\_DAMAGE} \cdot \left(\frac{m_2}{m_1 + m_2}\right) \cdot (1 - e_{\text{eff}}^2)
-$$
-
-* Rebound energy ($e_{\text{eff}}^2$) + deformation/damage energy ($1 - e_{\text{eff}}^2$) always sums to `1.0`.
-
-### Energy-Conserving Knockback Velocity
-
-Knockback velocity is derived directly from $E_{\text{kb}} = y \cdot E_{\text{impact}}$ using the exact same `COLLISION_ENERGY_TO_DAMAGE` constant:
-
-$$
-v_{\text{kb}} = \text{clamp}\!\left(\sqrt{\frac{2 \cdot E_{\text{kb}}}{M_t \cdot \text{COLLISION\_ENERGY\_TO\_DAMAGE}}},\; 0,\; \text{MAX\_HORIZONTAL\_SPEED}\right)
-$$
-
-An immediate wall slam recovers $\approx (1 - e_{\text{eff}}^2) \cdot y \cdot E_{\text{impact}}$ raw damage—zero energy created or destroyed.
-
-### Mass-Scaled Collision Penetration (Square-Cube Law) & Scuff Filter
-
-$$
-\text{CollisionPen}(m) = m \times \text{COLLISION\_PEN\_PER\_KG} = m \times \frac{\text{BASE\_PENETRATION}}{\text{PLAYER\_MASS}}
-$$
-
-* **Wall / floor / ceiling hit**: Uses the colliding creature's **own mass** ($m = M_{\text{self}}$). High `ArmorQuality` is never bypassed; light creatures survive impacts while heavy armor/bosses crunch harder.
-
-* **Creature-to-creature ram**: Uses the **opposing creature's mass** ($m = M_{\text{other}}$).
-
-* **Scuff filter**: Collision damage is applied **only if** $\text{MitigatedCollisionDmg} \ge 0.01 \times \text{maxHP}$; sub-1% scuffs are silently ignored.
-
-## 6. Enemy Scaling & Encounter Power (`src/entities/enemy_spawner.lua`, `src/items/loot_budget.lua`)
-
-### Hub-Distance & Randomized Enemy Power
-
-For a planet at coordinates $(x, y)$ relative to Central Hub $(0, 0)$:
+## 6. Enemy Scaling & Encounter Power (`src/entities/enemy_spawner.lua`)
 
 $$
 d_{\text{hub}} = \sqrt{x^2 + y^2}, \qquad \text{DistanceScale} = 1 + d_{\text{hub}} \cdot \text{HUB\_DISTANCE\_POWER\_SCALE}
 $$
 
 $$
-\text{TargetPowerScale} = \text{DistanceScale} \times U(0.75,\, 1.30) \times \text{BossMult}
+\text{TargetPowerScale} = \text{DistanceScale} \times U(0.75,\, 1.30) \times \text{BossMult}, \qquad \text{StatScale} = \sqrt{\text{TargetPowerScale}}
 $$
 
 $$
-\text{StatScale} = \sqrt{\text{TargetPowerScale}}, \qquad \text{QualityScale} = \text{DistanceScale}^{0.25}
+\text{EnemyPower} = \left(\frac{\text{DMG}}{\text{AttackInterval}}\right) \times \left(\frac{\text{maxHP}}{\text{DamageShare}_{\text{enemy}}}\right), \qquad P_{\text{encounter}} = \left(\sum_i \sqrt{P_i}\right)^2
 $$
 
-### Balanced Baseline Stats (3 Hits / 1.0 s Equal-Stat Anchor)
+### `2^(1/10)` Gear Levels, `Random(1, 5)` Armor Mass & Weapon Energy Cost (`src/items/item_factory.lua`)
+
+Every item carries an explicit integer **Level `L`** matching the player's `2^(1/10)` curve:
 
 $$
-\text{BaseTargetEHP} = \frac{\text{PLAYER\_BASE\_HP}}{\text{DamageShare}(20, 20, 75, 75)} = 200
+P_{\text{item}}(L) = 2^{(L - 1) / 10}, \qquad \text{StickerValue}(L) = \left\lfloor \text{BaseSticker} \times P_{\text{item}}(L)^2 + 0.5 \right\rfloor = \left\lfloor \text{BaseSticker} \times 2^{(L - 1) / 5} + 0.5 \right\rfloor
 $$
 
-$$
-\text{HP} = \left\lfloor \text{BaseTargetEHP} \cdot \text{StatScale} \cdot w_{\text{hp}} \cdot \text{DamageShare}_{\text{enemy}} + 0.5 \right\rfloor
-$$
-
-$$
-\text{DMG} = \left\lfloor \text{BATTERY\_BASE\_POWER} \cdot \text{StatScale} \cdot w_{\text{dmg}} \cdot \text{AttackInterval} + 0.5 \right\rfloor
-$$
-
-$$
-\text{EnemyPower} = \left(\frac{\text{DMG}}{\text{AttackInterval}}\right) \times \left(\frac{\text{maxHP}}{\text{DamageShare}_{\text{enemy}}}\right)
-$$
-
-### Simultaneous Multi-Enemy Encounter Power
-
-$$
-P_{\text{encounter}} = \left(\sum_i \sqrt{P_i}\right)^2
-$$
-
-## 7. Economy, Loot Budget, Vendors & Death/Debt
-
-### Power-Driven Loot Budget (`src/items/loot_budget.lua`)
-
-$$
-\text{RewardUnits} = \text{EnemyPower} \times \text{REWARD\_UNITS\_PER\_POWER}
-$$
-
-$$
-\text{BaseXP} = \max\!\left(5,\; \left\lfloor \text{RewardUnits} \cdot (1 - \text{goldPct}) + 0.5 \right\rfloor\right)
-$$
-
-$$
-\text{RolledPixelBudget} = \text{RewardUnits} \cdot \text{goldPct} \cdot U(0.0,\, 2.0)
-$$
-
-$$
-\text{LootCharge} = 0.50 \times \sum \text{DroppedItemStickerValue}
-$$
-
-$$
-\text{PixelsNow} = \max\!\left(0,\; \left\lfloor \text{RolledPixelBudget} - \text{LootCharge} + 0.5 \right\rfloor\right) \quad (\text{zero loot debt})
-$$
-
-### 100% / 50% / 25% Trade & Hub Quartermaster (`src/items/vendor_stock.lua`)
-
-* **Vendor Buy Price**: `100%` of item sticker value.
-
-* **Loot-Budget Deduction**: `50%` of item sticker value (`LOOT_CHARGE_RATIO = 0.50`).
-
-* **Player Salvage / Fuel Resale**: `25%` of sticker value (`ITEM_SALVAGE_RATIO = 0.25`, `FUEL_SELL_RATIO = 0.25`).
-
-* **Hub Vendor Sticker Budget**: $\text{Budget}(T) = \lfloor \text{VENDOR\_BASE\_BUDGET} \cdot T^{0.5} + 0.5 \rfloor$ (persisted per Hub; restock fee `75 px`).
-
-### Death, Impound & Debt (`src/player/player_death.lua`, `src/core/game_state.lua`)
-
-* **Medical Fee**: Flat `150 px`; any unpaid shortfall adds to Corporate `Debt`.
-
-* **Debt Interest**: `+5%` every `60 s` (`DEBT_INTEREST_RATE = 0.05`).
-
-* **Gear Impound Reclaim Cost** (non-loaner items):
-  
-
+* **Armor Mass**: $\text{ArmorMass} = \text{ARMOR\_SLOT\_MASS} \times \text{Uniform}(1, 5) \times P_{\text{item}}^{0.25}$ (rewards **Strength** on higher-level armors!).
+* **Armor Quality**: $\text{PieceQuality} = \text{ARMOR\_BASE\_QUALITY\_BONUS} \times (\text{StickerValue} / \text{GEAR\_BASE\_VALUE})^{0.5} = 15 \cdot P_{\text{item}}$.
+* **Weapon Energy Cost & Damage**:
   $$
-  \text{ReclaimCost} = \lfloor 0.50 \cdot \text{value} \rfloor + \lceil 3.5 \cdot d_{\text{hub}} \cdot \text{bulk} \rceil
+  \text{EnergyCostPerShot} = \frac{\text{WEAPON\_BASE\_ENERGY\_DRAW} \times P_{\text{item}}^{0.25} \times \text{Uniform}(1, 5)}{\text{FiringRate}}, \qquad E_{\text{shot}} = \text{EnergyCostPerShot} \times \text{DAMAGE\_PER\_ENERGY}
   $$
+  (where $\text{FiringRate} = 1 / \text{cooldown}$ is determined by weapon type; rewards **Battery** on higher-level weapons!).
+* **Weapon Penetration**: $\text{Pen} = \text{template.pen} \times P_{\text{item}}$.
+
+### Token-Leveled Enemy Scaling (`src/entities/enemy_spawner.lua`)
+
+Every enemy receives a **Level** $L = \max(1, \lfloor 1 + 5 \log_2(P_{\text{mult}}) + 0.5 \rfloor)$ and distributes $L - 1$ random `+1` Stat Tokens (`×2^(1/10)` each) across `{ vit, str, bat, acc }`:
+* **`vit`**: Multiplies `maxHP`.
+* **`acc`**: Grants real enemy `CritRating = 2^(acc/10) - 1`.
+* **`str`**: Geared enemies carry heavier armor at speed; gearless enemies (`stalker`, `drone`) multiply naked `TotalMass` directly by `2^(str/10)`.
+* **`bat`**: Geared enemies wield higher-energy weapons; gearless enemies multiply projectile/contact damage directly by `2^(bat/10)`.
+* **Naked `ArmorQuality` & `Penetration`**: Scale by $P_{\text{mult}}^{0.5}$.
+* **Normalized Power**: $\text{EnemyPower} = \text{LEVEL1\_POWER\_ANCHOR} \times \frac{\text{DPS} \times \text{EHP}}{\text{RAW\_LEVEL1\_POWER}} = \text{RewardBudget}$ (`1:1`).
+
+## 7. Economy, Unified 5-Step Pareto Loot Pipeline & Death/Debt
+
+Both **enemies** and **planet-power chests** (`src/config/loot_tables.lua`, `src/items/loot_budget.lua`) execute the exact same 5-step pipeline:
+
+1. **Step 1 (Split)**: `LootBudget = RewardBudget × lootPct`, `XP = RewardBudget - LootBudget` (Chests: `lootPct = 100%`, `0 XP`, `RewardBudget = PlanetRewardPower × chestMult`).
+2. **Step 2 (Mean-Preserving Jackpot Roll)**: `RolledBudget = LootBudget × Uniform(0, 2 / AVERAGE_PARETO_BONUS) × Pareto(alpha=2.0)` (`E[mult] = 0.5 × 2.0 = 1.00`).
+3. **Step 3 (Guaranteed Drops)**: Spawn guaranteed profile drops and deduct `50%` of sticker value (`remainingBudget = max(0, remainingBudget - charge)`).
+4. **Step 4 (Weighted Loot Table at Highest Affordable Level)**: When `Gear` rolls and `remainingBudget >= 0.50 × BaseSticker`, forge the item at the **highest integer `2^(1/10)` Level** affordable by `remainingBudget` (`ItemFactory.highestLevelForBudget`) and deduct `50%` sticker.
+5. **Step 5 (Pixels Remainder)**: `PixelsNow = max(0, floor(remainingBudget + 0.5))`.
+
+* **Trade Ratio**: `100%` vendor buy / `50%` loot-charge / `25%` salvage & fuel resale.
+* **Death / Impound / Debt**: Flat `150 px` medical bill (shortfall -> `Debt`, `+5% / 60s`), reclaim cost `floor(0.50 * value) + ceil(3.5 * d_hub * bulk)`.
 
 ## 8. Drift-Check Audit Checklist (Verify Before Every Release)
 
-Use these 10 mathematical invariants (all mirrored in `src/game/smoke_and_tests.lua --test`) to verify the game has never strayed:
-
-* \[ \] **3-Hit / 1.0s Equal Baseline**: Equal-stat creature (`HP = 100`, `Q = 20`, `Pen = 20`, `M = 75 kg`) averages exactly `3.0` hits at `1.0 s/hit` (`BATTERY_BASE_POWER = 66.67`, `DamageShare = 0.50`).
-
-* \[ \] **Exact `2^(1/10)` Scaling**: `10` points in any attribute yields `2.0000×` (`vit` HP, `str` Move/Jump Energy, `bat` Shot Energy, `acc` Expected Crit Mult `= CR + 1`).
-
-* \[ \] **Zero Flat Soak**: `calculateDamageTaken(100, Q, Pen)` and `calculateDamageTaken(10, Q, Pen)` scale linearly by the exact same `DamageShare`.
-
-* \[ \] **Mass-Independence of Penetration**: Doubling `Pen` gives the identical `%` DPS gain at `TotalMass = 75 kg` and `TotalMass = 300 kg`.
-
-* \[ \] **Linear Mass EHP**: Doubling `TotalMass` cleanly halves `DamageShare` (doubles `EHP`).
-
-* \[ \] **Equal Battery DPS**: Fast weapons (Pistol) and slow weapons (Railgun) of the same tier produce identical `energyPerShot / rate`.
-
-* \[ \] **Kinetic Energy Roundtrip**: Launching at `projectileSpeedFromEnergy(E, m)` and impacting immediately recovers `E` via `projectileEnergyFromSpeed(v, m)`.
-
-* \[ \] **Knockback** $\leftrightarrow$ **Wall-Slam Conservation**: Knockback energy `y * E` converted via `knockbackSpeedFromEnergy` roundtrips into `y * E` raw wall-slam damage at `e = 0`, and `(1 - e^2) * y * E` for `e > 0`.
-
-* \[ \] **Square-Cube Collision Protection**: `Q = 100,000` at `75 kg` is never bypassed by a wall slam; `150 kg` rammer has `6×` the collision Penetration of a `25 kg` drone; `< 1%` maxHP scuffs deal `0` damage.
-
-* \[ \] **Economy & Loot Budget Lock**: `100%` buy / `50%` loot deduction (with `pixelsNow >= 0`, zero loot debt) / `25%` salvage, and `Power = DPS * EHP` across all spawned enemies.
+* [x] **3-Hit / 1.0s Equal Baseline**: `HP = 100`, `Q = 20`, `Pen = 20`, `M = 75 kg` averages `3.0` hits at `1.0 s/hit` (`BATTERY_BASE_POWER = 66.67`).
+* [x] **Exact `2^(1/10)` Scaling**: `10` points in any attribute yields `2.0000×` (`vit`, `str`, `bat`, `acc`).
+* [x] **Zero Flat Soak & Mass-Independent Penetration**: Doubling `Pen` yields identical `%` DPS gain at `75 kg` and `300 kg`.
+* [x] **Nonlinear Armor Quality**: `4×` sticker value yields `2×` `PieceQuality` (`Value^0.5`).
+* [x] **Continuous Power Gear (Zero Rarity Tiers)**: Unbounded Pareto heavy tail (`P(Bonus >= b) = b^-2`), zero discrete rarity tiers.
+* [x] **Uncapped Speeds & Swept Anti-Tunneling**: Zero `PROJECTILE_MAX_SPEED` / `MAX_HORIZONTAL_SPEED` / `MAX_FALL_SPEED` / `ARMOR_MIN_SPEED_RATIO` / `PLAYER_MIN_JUMP_SPEED` caps; fast projectiles sweep every `10 px`.
+* [x] **Zero Safe Speed + `5% maxHP` Scuff Cushion**: `safeSpeed = 0` everywhere; normal walk/jump ignored by `< 5% maxHP`.
+* [x] **Symmetric `0.5 * rate` Windup + `0.5 * rate` Recovery**: Slow firearms telegraph visibly while preserving exact `DPS = energyPerShot / rate`.
+* [x] **Newton's Third Law Recoil & Crouch**: All projectile weapons/alts recoil symmetrically; crouching lowers hitbox (`52 -> 30 px`) and braces recoil (`2.5×`).
+* [x] **Knockback ↔ Wall-Slam Energy Conservation**: Uncapped `knockbackSpeedFromEnergy` roundtrips identically into wall-slam raw damage.

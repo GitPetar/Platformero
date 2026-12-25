@@ -9,6 +9,8 @@ local Constants = require("src.config.constants")
 local Fuels = require("src.config.fuels")
 local ItemsData = require("src.config.items_data")
 local WorldGrid = require("src.world.world_grid")
+local SkeletonRig = require("src.assets.skeleton_rig")
+local SkeletonRenderer = require("src.entities.skeleton_renderer")
 
 local WorldObjectsRenderer = {}
 
@@ -120,17 +122,18 @@ local function drawHubInterior(world, assets, cameraX, cameraY, screenWidth, tim
         local sy = terminal.y - cameraY
         if sx > -120 and sx < screenWidth + 120 then
             if terminal.npc then
+                local npcX = sx + (terminal.npcDx or 0)
+                local npcFace = terminal.npcFace or 1
                 love.graphics.setColor(0, 0, 0, 0.28)
-                love.graphics.ellipse("fill", sx + (terminal.npcDx or 0), sy + 1, 14, 4)
-                local tint = NPC_TINTS[terminal.npc] or { 1, 1, 1 }
-                love.graphics.setColor(tint[1], tint[2], tint[3], 1)
-                if assets.anims and assets.anims.hfIdle then
-                    local strip = assets.anims.hfIdle
-                    local frame = (math.floor(time * 5 + sx * 0.01) % strip.n) + 1
-                    love.graphics.draw(strip.img, strip.quads[frame], sx + (terminal.npcDx or 0), sy, 0, (terminal.npcFace or 1) * 1.28, 1.28, 33, 63)
-                elseif assets.humanoid[terminal.npc] and assets.humanoid[terminal.npc][0] then
-                    love.graphics.draw(assets.humanoid[terminal.npc][0], sx + (terminal.npcDx or 0), sy - 60, 0, terminal.npcFace or 1, 1, 32, 0)
-                end
+                love.graphics.ellipse("fill", npcX, sy + 1, 14, 4)
+                local npcPose = SkeletonRig.solveHumanoid({
+                    x = npcX, y = sy, scale = 0.98,
+                    facing = npcFace, vx = 0, vy = 0, onGround = true,
+                    aimAngle = npcFace == 1 and 0 or math.pi,
+                    idleTime = time + sx * 0.01,
+                    hasWeapon = false,
+                })
+                SkeletonRenderer.drawHumanoid(npcPose, terminal.npc)
             end
 
             if assets.props and assets.props.screen then
@@ -247,10 +250,10 @@ local function drawLootDrops(ctx, cameraX, cameraY, screenWidth)
                 love.graphics.setColor(1, 1, 1, 0.9)
                 love.graphics.rectangle("line", sx - 7, sy - 9, 14, 18, 2, 2)
             else
-                local rarityColor = ItemsData.RARITIES[drop.payload.item.rarity].color
-                love.graphics.setColor(rarityColor[1], rarityColor[2], rarityColor[3], 0.36)
+                local itemColor = ItemsData.itemColor(drop.payload.item)
+                love.graphics.setColor(itemColor[1], itemColor[2], itemColor[3], 0.36)
                 love.graphics.circle("fill", sx, sy, 15)
-                love.graphics.setColor(rarityColor)
+                love.graphics.setColor(itemColor)
                 love.graphics.rectangle("fill", sx - 8, sy - 8, 16, 16, 3, 3)
                 love.graphics.setColor(1, 1, 1, 0.85)
                 love.graphics.rectangle("line", sx - 8, sy - 8, 16, 16, 3, 3)
@@ -266,74 +269,59 @@ local function drawSingleEnemy(enemy, assets, sx, sy, time)
         love.graphics.ellipse("fill", sx, sy + 1, enemy.w * 0.65, 4.5)
     end
 
-    local anims = assets.anims
+    local statusTint = nil
     if enemy.hitFlash > 0 then
-        love.graphics.setColor(1, 0.45, 0.45, 1)
+        statusTint = { 1.0, 0.45, 0.45 }
     elseif enemy.slowTimer > 0 then
-        love.graphics.setColor(0.55, 0.88, 1.0, 1)
-    else
-        love.graphics.setColor(1, 1, 1, 1)
+        statusTint = { 0.55, 0.88, 1.0 }
     end
 
+    local recovFrac = math.min(1, (enemy.shootAnimTimer or 0) / 0.26)
+    local aim = enemy.aimAngle or (enemy.facing == 1 and 0 or math.pi)
+
     if enemy.kind == "raider" then
-        if anims and anims.raider then
-            local strip = anims.raider
-            local frame = (math.floor(enemy.animTime * 1.4) % strip.n) + 1
-            love.graphics.draw(strip.img, strip.quads[frame], sx, sy, 0, enemy.facing * 1.15, 1.15, 40, 63)
-        else
-            local frame = math.abs(enemy.vx) > 10 and (math.floor(enemy.animTime) % 2) + 1 or 0
-            love.graphics.draw(assets.humanoid.raider[frame], sx, sy - 60, 0, enemy.facing, 1, 32, 0)
-        end
+        local wpn = { kind = "ranged", sub = "rifle", elemColor = { 1.0, 0.32, 0.24 } }
+        local pose = SkeletonRig.solveHumanoid({
+            x = sx, y = sy, scale = 1.0, facing = enemy.facing,
+            vx = enemy.vx, vy = enemy.vy, onGround = enemy.onGround,
+            aimAngle = aim, animTime = enemy.animTime, idleTime = time or 0,
+            recoveryFrac = recovFrac, hasWeapon = true, weapon = wpn,
+        })
+        SkeletonRenderer.drawHumanoid(pose, "raider", {
+            tint = statusTint, armorWeightRoll = 2.4, weapon = wpn, muzzleFlash = (enemy.shootAnimTimer or 0) > 0.18 and 0.06 or 0,
+        })
     elseif enemy.kind == "guardian" then
-        if anims and anims.hfIdle and anims.hfRun then
-            local moving = math.abs(enemy.vx) > 10
-            local strip = moving and anims.hfRun or anims.hfIdle
-            local frame = (math.floor(enemy.animTime * (moving and 1.8 or 1.0)) % strip.n) + 1
-            love.graphics.setColor(1.0, 0.82, 0.42, 0.25)
-            love.graphics.circle("fill", sx, sy - 42, 34)
-            if enemy.hitFlash > 0 then
-                love.graphics.setColor(1, 0.45, 0.45, 1)
-            elseif enemy.slowTimer > 0 then
-                love.graphics.setColor(0.55, 0.88, 1.0, 1)
-            else
-                love.graphics.setColor(1.0, 0.90, 0.72, 1)
-            end
-            love.graphics.draw(strip.img, strip.quads[frame], sx, sy, 0, enemy.facing * 1.50, 1.50, moving and 45 or 33, moving and 66 or 63)
-        else
-            local frame = math.abs(enemy.vx) > 10 and 1 or 0
-            love.graphics.draw(assets.humanoid.guardian[frame], sx, sy - 68, 0, enemy.facing * 1.15, 1.15, 32, 0)
-        end
+        love.graphics.setColor(1.0, 0.82, 0.42, 0.20)
+        love.graphics.circle("fill", sx, sy - 34, 32)
+        local wpn = { kind = "ranged", sub = "scatter", elemColor = { 1.0, 0.76, 0.22 } }
+        local pose = SkeletonRig.solveHumanoid({
+            x = sx, y = sy, scale = 1.16, facing = enemy.facing,
+            vx = enemy.vx, vy = enemy.vy, onGround = enemy.onGround,
+            aimAngle = aim, animTime = enemy.animTime, idleTime = time or 0,
+            recoveryFrac = recovFrac, hasWeapon = true, weapon = wpn,
+        })
+        SkeletonRenderer.drawHumanoid(pose, "guardian", {
+            tint = statusTint, armorWeightRoll = 4.2, weapon = wpn, muzzleFlash = (enemy.shootAnimTimer or 0) > 0.18 and 0.07 or 0,
+        })
     elseif enemy.kind == "boss" then
-        love.graphics.draw(assets.bossImg, sx, sy - 122, 0, enemy.facing, 1, 64, 0)
+        local pose = SkeletonRig.solveArchitectBoss({
+            x = sx, y = sy, facing = enemy.facing, vx = enemy.vx, vy = enemy.vy,
+            onGround = enemy.onGround, aimAngle = aim, animTime = enemy.animTime,
+            shootAnimTimer = enemy.shootAnimTimer, phase = enemy.phase,
+        }, time or 0)
+        SkeletonRenderer.drawArchitectBoss(pose, statusTint, time or 0)
     elseif enemy.kind == "stalker" then
-        if (enemy.variant or 0) == 1 and anims and anims.fox then
-            local strip = anims.fox
-            local frame = (math.floor(enemy.animTime * 1.8) % strip.n) + 1
-            love.graphics.draw(strip.img, strip.quads[frame], sx, sy, 0, enemy.facing * 1.35, 1.35, 36, 47)
-        elseif anims and anims.boarRun and anims.boarIdle then
-            local moving = math.abs(enemy.vx) > 10
-            local strip = moving and anims.boarRun or anims.boarIdle
-            local frame = (math.floor(enemy.animTime * (moving and 1.8 or 1.0)) % strip.n) + 1
-            love.graphics.draw(strip.img, strip.quads[frame], sx, sy, 0, -enemy.facing * 1.55, 1.55, 24, 31)
-        else
-            love.graphics.setColor(enemy.hitFlash > 0 and { 1, 0.6, 0.6 } or { 0.72, 0.28, 0.48 })
-            love.graphics.rectangle("fill", sx - 16, sy - 22, 32, 18)
-            love.graphics.rectangle("fill", sx + (enemy.facing * 12) - 4, sy - 28, 10, 10)
-            love.graphics.setColor(1, 0.9, 0.2, 1)
-            love.graphics.rectangle("fill", sx + (enemy.facing * 15) - 2, sy - 25, 4, 3)
-        end
+        local pose = SkeletonRig.solveQuadruped({
+            x = sx, y = sy, facing = enemy.facing, vx = enemy.vx, vy = enemy.vy,
+            onGround = enemy.onGround, animTime = enemy.animTime,
+        })
+        SkeletonRenderer.drawQuadruped(pose, statusTint)
     else
-        -- Drone / forest wasp
-        if anims and anims.beeFly then
-            local strip = anims.beeFly
-            local frame = (math.floor(enemy.animTime * 2.4) % strip.n) + 1
-            love.graphics.draw(strip.img, strip.quads[frame], sx, sy - 8, 0, -enemy.facing * 1.15, 1.15, 32, 28)
-        else
-            love.graphics.setColor(enemy.hitFlash > 0 and { 1, 0.6, 0.6 } or { 0.38, 0.46, 0.56 })
-            love.graphics.circle("fill", sx, sy - 12, 14)
-            love.graphics.setColor(1, 0.28, 0.22, 1)
-            love.graphics.circle("fill", sx + enemy.facing * 6, sy - 12, 4)
-        end
+        local pose = SkeletonRig.solveDrone({
+            x = sx, y = sy, facing = enemy.facing, vx = enemy.vx, vy = enemy.vy,
+            animTime = enemy.animTime, aimAngle = aim,
+        })
+        SkeletonRenderer.drawDrone(pose, statusTint)
     end
 
     -- Elemental status shimmer (plasma burn flames / cryo frost ring)
@@ -346,12 +334,16 @@ local function drawSingleEnemy(enemy, assets, sx, sy, time)
         love.graphics.circle("line", sx, sy - enemy.h * 0.5, enemy.w * 0.7)
     end
 
-    if not enemy.isBoss and enemy.hp < enemy.maxHP then
-        local barWidth = 36
-        love.graphics.setColor(0, 0, 0, 0.7)
-        love.graphics.rectangle("fill", sx - barWidth * 0.5, sy - enemy.h - 14, barWidth, 5)
-        love.graphics.setColor(0.95, 0.28, 0.28, 1)
-        love.graphics.rectangle("fill", sx - barWidth * 0.5, sy - enemy.h - 14, barWidth * math.max(0, enemy.hp / enemy.maxHP), 5)
+    if not enemy.isBoss then
+        love.graphics.setColor(0.88, 0.92, 0.98, 0.85)
+        love.graphics.printf("Lv." .. tostring(enemy.level or 1), sx - 24, sy - enemy.h - 26, 48, "center")
+        if enemy.hp < enemy.maxHP then
+            local barWidth = 36
+            love.graphics.setColor(0, 0, 0, 0.7)
+            love.graphics.rectangle("fill", sx - barWidth * 0.5, sy - enemy.h - 12, barWidth, 5)
+            love.graphics.setColor(0.95, 0.28, 0.28, 1)
+            love.graphics.rectangle("fill", sx - barWidth * 0.5, sy - enemy.h - 12, barWidth * math.max(0, enemy.hp / enemy.maxHP), 5)
+        end
     end
 end
 

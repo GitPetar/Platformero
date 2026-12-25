@@ -21,7 +21,7 @@ local Physics = {}
 local TILE_ID = Tiles.ID
 local MAX_STEP_DT = 0.05          -- Clamp lag spikes so nothing ever tunnels
 local MAX_SUBSTEP_MOVE = 14       -- Substep whenever displacement exceeds 14px (< half tile)
-local MAX_SUBSTEPS = 6
+local MAX_SUBSTEPS = 256          -- High loop-safety bound (~71,680 px/s @ 0.05s); never caps gameplay speed
 local MIN_BOUNCE_SPEED = 45       -- Below this impact speed, objects settle cleanly
 local MIN_MASS = 0.1
 
@@ -107,6 +107,38 @@ function Physics.applyImpulse(body, impulseX, impulseY)
     body.vy = safeNum(body.vy, 0) + safeNum(impulseY, 0) * invMass
 end
 
+-- Exact 1:1 two-body Newtonian collision impulse solver (conservation of linear momentum):
+--   Normal (nx, ny) points from bodyA toward bodyB.
+--   J = -(1 + e) * ((vB - vA) . n) / (1/mA + 1/mB)
+--   Returns (impulseMag, closingSpeed) if bodies were approaching, else (0, 0).
+function Physics.resolvePairCollision(bodyA, bodyB, nx, ny, restitution)
+    if not bodyA or not bodyB then return 0, 0 end
+    local nLen = math.sqrt(safeNum(nx, 0) ^ 2 + safeNum(ny, 0) ^ 2)
+    if nLen < 1e-6 then
+        nx, ny = 1, 0
+    else
+        nx, ny = nx / nLen, ny / nLen
+    end
+
+    local rvx = safeNum(bodyB.vx, 0) - safeNum(bodyA.vx, 0)
+    local rvy = safeNum(bodyB.vy, 0) - safeNum(bodyA.vy, 0)
+    local velAlongNormal = rvx * nx + rvy * ny
+    if velAlongNormal >= 0 then
+        return 0, 0
+    end
+
+    local invMassA = 1 / Physics.getMass(bodyA)
+    local invMassB = 1 / Physics.getMass(bodyB)
+    local e = clamp(safeNum(restitution, 0), 0, 1)
+    local j = -(1 + e) * velAlongNormal / (invMassA + invMassB)
+
+    bodyA.vx = safeNum(bodyA.vx, 0) - j * invMassA * nx
+    bodyA.vy = safeNum(bodyA.vy, 0) - j * invMassA * ny
+    bodyB.vx = safeNum(bodyB.vx, 0) + j * invMassB * nx
+    bodyB.vy = safeNum(bodyB.vy, 0) + j * invMassB * ny
+    return j, -velAlongNormal
+end
+
 -- Smoothly accelerates horizontal speed toward targetVx without snapping.
 function Physics.accelerateTowardsX(body, targetVx, accelRate, dt)
     local safeDt = clamp(safeNum(dt, 0), 0, MAX_STEP_DT)
@@ -153,6 +185,7 @@ function Physics.integrateForces(body, dt, gravityOverride)
     body.fy = 0
 
     -- 2. Aerodynamic drag: implicit denominator guarantees stability at any speed
+    --    and produces a natural physical terminal velocity with zero hard clamps.
     local dragCoeff = body.drag
     local linearDrag = body.linearDrag
     if dragCoeff > 0 or linearDrag > 0 then
@@ -161,10 +194,6 @@ function Physics.integrateForces(body, dt, gravityOverride)
         body.vx = body.vx * damping
         body.vy = body.vy * damping
     end
-
-    -- 3. Terminal velocity safety clamp
-    body.vx = clamp(body.vx, -Constants.MAX_HORIZONTAL_SPEED, Constants.MAX_HORIZONTAL_SPEED)
-    body.vy = clamp(body.vy, -Constants.MAX_FALL_SPEED, Constants.MAX_FALL_SPEED)
 end
 
 -- -----------------------------------------------------------------------------
@@ -253,10 +282,6 @@ local function solveTetherConstraint(body, dt)
     else
         tether.isTaut = false
     end
-
-    -- Final clamp so winch + swing never exceeds safe terminal speed.
-    body.vx = clamp(body.vx, -Constants.MAX_HORIZONTAL_SPEED, Constants.MAX_HORIZONTAL_SPEED)
-    body.vy = clamp(body.vy, -Constants.MAX_FALL_SPEED, Constants.MAX_FALL_SPEED)
 end
 
 -- -----------------------------------------------------------------------------
@@ -429,6 +454,27 @@ local function resolveStairsAndElevator(world, entity, previousBottom, dropThrou
     end
 end
 
+-- Checks whether a body standing at (x, bottomY) has solid ceiling clearance
+-- for targetHeight (used before uncrouching so players never clip into roofs).
+function Physics.hasCeilingClearance(world, x, bottomY, width, targetHeight)
+    if not world then return true end
+    local tilePx = Constants.TILE_SIZE
+    local halfWidth = (width or 24) * 0.5
+    local leftTile = math.floor((x - halfWidth + 2) / tilePx)
+    local rightTile = math.floor((x + halfWidth - 2.01) / tilePx)
+    local topTile = math.floor((bottomY - targetHeight + 2) / tilePx)
+    local bottomTile = math.floor((bottomY - 2) / tilePx)
+    for tileY = topTile, bottomTile do
+        for tileX = leftTile, rightTile do
+            local tileId = WorldGrid.getTile(world, tileX, tileY)
+            if Tiles.IS_SOLID[tileId] then
+                return false
+            end
+        end
+    end
+    return true
+end
+
 -- Moves an AABB body through the tile grid with automatic anti-tunneling substeps.
 function Physics.moveAndCollide(world, entity, dt, dropThroughPlatforms)
     Physics.ensureBody(entity)
@@ -574,7 +620,7 @@ end
 --   rawDamage = (1 - e^2) * 0.5 * selfMass * excessSpeed^2 * K * (otherMass / (selfMass + otherMass))
 function Physics.computeImpactDamage(selfMass, otherMass, impactSpeed, safeSpeed, restitution)
     local speed = math.abs(safeNum(impactSpeed, 0))
-    local safe = math.max(0, safeNum(safeSpeed, Constants.COLLISION_SAFE_WALL_SPEED))
+    local safe = math.max(0, safeNum(safeSpeed, 0))
     local excess = speed - safe
     if excess <= 0 then
         return 0
@@ -588,7 +634,7 @@ function Physics.computeImpactDamage(selfMass, otherMass, impactSpeed, safeSpeed
 end
 
 -- Converts knockback kinetic energy E_kb = (M_p / (M_p + M_t)) * E into
--- exact physical knockback speed using COLLISION_ENERGY_TO_DAMAGE so an
+-- exact physical knockback speed using COLLISION_ENERGY_TO_DAMAGE (uncapped) so an
 -- immediate wall slam recovers ~ (1 - e^2) * E_kb raw damage (energy-conserving).
 function Physics.knockbackSpeedFromEnergy(kbEnergy, targetMass)
     local e = math.max(0, safeNum(kbEnergy, 0))
@@ -596,8 +642,7 @@ function Physics.knockbackSpeedFromEnergy(kbEnergy, targetMass)
     if e <= 0 or Constants.COLLISION_ENERGY_TO_DAMAGE <= 0 then
         return 0
     end
-    local speed = math.sqrt((2 * e) / (m * Constants.COLLISION_ENERGY_TO_DAMAGE))
-    return clamp(speed, 0, Constants.MAX_HORIZONTAL_SPEED)
+    return math.sqrt((2 * e) / (m * Constants.COLLISION_ENERGY_TO_DAMAGE))
 end
 
 -- Mass-scaled collision Penetration (Square-Cube Law):
@@ -607,8 +652,8 @@ function Physics.collisionPenetrationFromMass(mass)
     return m * Constants.COLLISION_PEN_PER_KG
 end
 
--- Returns true only when post-mitigation collision damage is >= 1% of maxHP.
--- Minor scuffs below 1% maxHP are silently ignored.
+-- Returns true only when post-mitigation collision damage is >= COLLISION_MIN_HP_RATIO of maxHP.
+-- Minor scuffs below the % maxHP cushion are silently ignored (no safe speed threshold).
 function Physics.shouldApplyCollisionDamage(mitigatedDamage, maxHP)
     local threshold = math.max(0, safeNum(maxHP, 100)) * Constants.COLLISION_MIN_HP_RATIO
     return safeNum(mitigatedDamage, 0) >= threshold
@@ -617,12 +662,12 @@ end
 -- -----------------------------------------------------------------------------
 -- 8. Projectile Kinetic Energy <-> Impact Velocity Conversion
 -- -----------------------------------------------------------------------------
--- Launch velocity from projectile kinetic energy & mass:
+-- Launch velocity from projectile kinetic energy & mass (uncapped; swept collision prevents tunneling):
 --   v0 = sqrt(2 * E * PROJECTILE_KE_SPEED_SCALE / projMass)
 function Physics.projectileSpeedFromEnergy(energy, projMass)
     local e = math.max(0, safeNum(energy, 0))
     local m = math.max(MIN_MASS, safeNum(projMass, 1.0))
-    return clamp(math.sqrt((2 * e * Constants.PROJECTILE_KE_SPEED_SCALE) / m), 0, Constants.PROJECTILE_MAX_SPEED)
+    return math.sqrt((2 * e * Constants.PROJECTILE_KE_SPEED_SCALE) / m)
 end
 
 -- Actual kinetic energy delivered on impact at relative speed `impactSpeed`:

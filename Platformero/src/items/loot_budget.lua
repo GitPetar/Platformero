@@ -1,16 +1,20 @@
 -- =============================================================================
--- POWER-DRIVEN LOOT BUDGET (Adapted from Epic Adventure)
--- Every enemy's total Reward Units scale linearly with Power = DPS * EHP,
--- split into Base XP (1 - goldPct) and Extra Pixels (goldPct).
--- On kill:
---   1. Roll 0%..200% on Extra Pixels (averages 100%).
---   2. Roll eligible item drops (gear, fuel, stims).
---   3. Deduct 50% of dropped items' listed sticker value from Extra Pixels.
---      pixelsNow = max(0, rolledBudget - 0.5 * droppedStickerValue) (no debt!)
+-- LOOT BUDGET (v0.16.0 — Unified 5-Step Pareto Reward Pipeline)
+-- Exact 1:1 normalized anchor: EnemyPower = RewardBudget.
+-- Both Enemies and Planet-Power Chests run through settleReward():
+--   Step 1: Split RewardBudget into LootBudget (lootPct) and XP (1 - lootPct).
+--           Chests always use lootPct = 1.00 (0 XP).
+--   Step 2: Multiply LootBudget by Uniform(0, 2 / AVG_PARETO) * Pareto(alpha).
+--           With alpha = 2.0 (AVG = 2.0), E[mult] = 0.5 * 2.0 = 1.00!
+--   Step 3: Spawn guaranteed rewards and deduct 50% sticker value.
+--   Step 4: Draw weighted loot table entries; when Gear drops, forge it at the
+--           HIGHEST possible 2^(1/10) Level affordable for remainingBudget!
+--   Step 5: Award leftover remainingBudget as Pixels.
 -- =============================================================================
 
 local Constants = require("src.config.constants")
 local Fuels = require("src.config.fuels")
+local LootTables = require("src.config.loot_tables")
 local ItemFactory = require("src.items.item_factory")
 
 local LootBudget = {}
@@ -30,71 +34,207 @@ function LootBudget.computeEncounterPower(powers)
     return rootSum * rootSum
 end
 
--- Calculates Base XP from an enemy's Power and goldPct.
-function LootBudget.baseXpForEnemy(power, goldPct)
-    local pct = math.max(0, math.min(0.95, goldPct or 0.35))
+-- Calculates Base XP from an enemy's normalized Power and lootPct / kind.
+function LootBudget.baseXpForEnemy(power, lootPctOrKind)
+    local lootPct
+    if type(lootPctOrKind) == "string" then
+        lootPct = LootTables.forEnemy({ kind = lootPctOrKind }).lootPct
+    elseif type(lootPctOrKind) == "number" then
+        lootPct = math.max(0, math.min(0.95, lootPctOrKind))
+    else
+        lootPct = 0.50
+    end
     local units = LootBudget.computeRewardUnits(power)
-    return math.max(5, math.floor(units * (1.0 - pct) + 0.5))
+    return math.max(1, math.floor(units * (1.0 - lootPct) + 0.5))
 end
 
--- Settles an enemy kill against its Power-driven loot budget.
--- Optional `forcedRoll` (0..2) and `forcedDrops` allow deterministic unit testing.
-function LootBudget.settleKill(enemy, threatLevel, forcedRoll, forcedDrops)
+-- Mean-preserving jackpot roll:
+--   U ~ Uniform(0, 2 / AVERAGE_PARETO_DISTRIBUTION_BONUS)
+--   P ~ Pareto(1, LOOT_PARETO_ALPHA) -> E[P] = AVERAGE_PARETO_DISTRIBUTION_BONUS
+--   E[U * P] = (1 / AVG) * AVG = 1.00
+function LootBudget.rollParetoMultiplier(rngFn)
+    local rand = rngFn or math.random
+    local uUniform = rand() * Constants.LOOT_UNIFORM_ROLL_MAX
+    local uPareto = math.max(1e-6, rand())
+    local paretoBonus = math.pow(uPareto, -1.0 / Constants.LOOT_PARETO_ALPHA)
+    return uUniform * paretoBonus
+end
+
+local function pickFuelForThreat(threat)
+    if threat >= 4 and math.random() < 0.40 then
+        return "antimatter"
+    elseif threat >= 2 and math.random() < 0.60 then
+        return "refined"
+    end
+    return "crude"
+end
+
+local function pickWeightedCategory(options)
+    local total = 0
+    for _, opt in ipairs(options) do
+        total = total + opt.weight
+    end
+    if total <= 0 then
+        return nil
+    end
+    local roll = math.random() * total
+    local acc = 0
+    for _, opt in ipairs(options) do
+        acc = acc + opt.weight
+        if roll <= acc then
+            return opt.id
+        end
+    end
+    return options[#options].id
+end
+
+local function resolveFuelDrop(spec, threat)
+    local fuelId = (spec.kind == "tier_fuel") and pickFuelForThreat(threat) or (spec.fuelId or "crude")
+    local fuelDef = Fuels.BY_ID[fuelId] or Fuels.BY_ID.crude
+    return { payload = { kind = "fuel", fuelId = fuelId }, value = fuelDef.cost }
+end
+
+-- Unified 5-Step Pareto Reward Pipeline (shared by Enemies & Chests).
+function LootBudget.settleReward(sourcePower, profile, threatLevel, forcedMultiplier, forcedDrops)
     local threat = math.max(1, threatLevel or 1)
-    local goldPct = math.max(0, math.min(0.95, enemy.goldPct or 0.35))
-    local rewardUnits = LootBudget.computeRewardUnits(enemy.power or 100)
-    local baseXP = math.max(5, math.floor(rewardUnits * (1.0 - goldPct) + 0.5))
-    local rawPixelBudget = rewardUnits * goldPct
+    local prof = profile or LootTables.ENEMY_PROFILES.raider
 
-    local roll = forcedRoll ~= nil and forcedRoll or (math.random() * 2.0)
-    local rolledBudget = rawPixelBudget * math.max(0, roll)
+    -- Step 1: Split Reward Budget into Loot Budget & XP (Chests use 100% Loot Budget).
+    local rewardBudget = LootBudget.computeRewardUnits(sourcePower)
+    local lootPct = math.max(0, math.min(1.0, prof.lootPct or 0.50))
+    local lootBudget = rewardBudget * lootPct
+    local xp = (lootPct >= 1.0) and 0 or math.max(1, math.floor(rewardBudget - lootBudget + 0.5))
 
-    local drops = forcedDrops
-    if not drops then
-        drops = {}
-        if enemy.isOmega then
-            local omegaWeapon = ItemFactory.makeWeapon(math.random(1, 999999), 5, 5)
-            drops[#drops + 1] = { payload = { kind = "item", item = omegaWeapon }, value = omegaWeapon.value or 0 }
-            drops[#drops + 1] = { payload = { kind = "fuel", fuelId = "antimatter" }, value = Fuels.BY_ID.antimatter.cost }
-        elseif enemy.isBoss then
-            local rarity = math.min(5, math.max(3, threat))
-            local bossWeapon = ItemFactory.makeWeapon(math.random(1, 999999), threat, rarity)
-            local fuelId = threat >= 3 and "antimatter" or "refined"
-            drops[#drops + 1] = { payload = { kind = "item", item = bossWeapon }, value = bossWeapon.value or 0 }
-            drops[#drops + 1] = { payload = { kind = "fuel", fuelId = fuelId }, value = Fuels.BY_ID[fuelId].cost }
-        else
-            local itemRoll = math.random()
-            if itemRoll < 0.20 then
-                local gear = ItemFactory.rollRandomGear(math.random(1, 999999), threat)
-                drops[#drops + 1] = { payload = { kind = "item", item = gear }, value = gear.value or 0 }
-            elseif itemRoll < 0.38 then
-                local fuelId = (threat >= 4 and math.random() < 0.35) and "antimatter"
-                    or ((threat >= 2 and math.random() < 0.55) and "refined" or "crude")
-                drops[#drops + 1] = { payload = { kind = "fuel", fuelId = fuelId }, value = Fuels.BY_ID[fuelId].cost }
-            elseif itemRoll < 0.52 then
+    -- Step 2: Uniform(0, 2 / AVG_PARETO) * Pareto(alpha) jackpot roll.
+    local rollMultiplier = forcedMultiplier ~= nil and math.max(0, forcedMultiplier) or LootBudget.rollParetoMultiplier()
+    local rolledBudget = lootBudget * rollMultiplier
+    local remainingBudget = rolledBudget
+
+    local drops = {}
+    local droppedStickerValue = 0
+    local guaranteedCharge = 0
+
+    if forcedDrops then
+        for _, entry in ipairs(forcedDrops) do
+            drops[#drops + 1] = entry
+            local val = math.max(0, entry.value or 0)
+            droppedStickerValue = droppedStickerValue + val
+            guaranteedCharge = guaranteedCharge + val * Constants.LOOT_CHARGE_RATIO
+        end
+        remainingBudget = math.max(0, remainingBudget - guaranteedCharge)
+    else
+        -- Step 3: Spawn guaranteed rewards and subtract their 50% sticker charge.
+        for _, spec in ipairs(prof.guaranteed or {}) do
+            local entry
+            if spec.kind == "fuel" or spec.kind == "tier_fuel" then
+                entry = resolveFuelDrop(spec, threat)
+            elseif spec.kind == "stim" then
+                local amt = spec.amount or 1
+                entry = { payload = { kind = "stim", amount = amt }, value = Constants.STIM_COST * amt }
+            end
+            if entry then
+                drops[#drops + 1] = entry
+                droppedStickerValue = droppedStickerValue + entry.value
+                guaranteedCharge = guaranteedCharge + entry.value * Constants.LOOT_CHARGE_RATIO
+            end
+        end
+        remainingBudget = math.max(0, remainingBudget - guaranteedCharge)
+
+        -- Step 4: Weighted loot table draws; Gear forges at the highest affordable 2^(1/10) Level!
+        local weights = prof.weights or {}
+        local gearCount = 0
+        local maxGear = prof.maxGearDrops or 1
+        local maxDraws = prof.maxItemDraws or 2
+        local cheapestFuelCost = Fuels.BY_ID.crude.cost
+        local chargeRatio = Constants.LOOT_CHARGE_RATIO
+
+        for _ = 1, maxDraws do
+            local maxStickerAffordable = remainingBudget / chargeRatio
+            local eligible = {}
+            if gearCount < maxGear and maxStickerAffordable >= Constants.GEAR_BASE_VALUE and (weights.gear or 0) > 0 then
+                eligible[#eligible + 1] = { id = "gear", weight = weights.gear }
+            end
+            if maxStickerAffordable >= cheapestFuelCost and (weights.fuel or 0) > 0 then
+                eligible[#eligible + 1] = { id = "fuel", weight = weights.fuel }
+            end
+            if maxStickerAffordable >= Constants.STIM_COST and (weights.stim or 0) > 0 then
+                eligible[#eligible + 1] = { id = "stim", weight = weights.stim }
+            end
+            if #eligible == 0 then
+                break
+            end
+            if (weights.pixels or 0) > 0 then
+                eligible[#eligible + 1] = { id = "pixels", weight = weights.pixels }
+            end
+
+            local choice = pickWeightedCategory(eligible)
+            if choice == "pixels" or not choice then
+                break
+            elseif choice == "gear" then
+                local gearCat = pickWeightedCategory(LootTables.GEAR_CATEGORY_WEIGHTS) or "weapon"
+                local item = ItemFactory.makeGearAtMaxBudget(math.random(1, 9999999), gearCat, maxStickerAffordable)
+                if item then
+                    local charge = (item.value or 0) * chargeRatio
+                    drops[#drops + 1] = { payload = { kind = "item", item = item }, value = item.value or 0 }
+                    droppedStickerValue = droppedStickerValue + (item.value or 0)
+                    remainingBudget = math.max(0, remainingBudget - charge)
+                    gearCount = gearCount + 1
+                end
+            elseif choice == "fuel" then
+                local fuelId = pickFuelForThreat(threat)
+                if Fuels.BY_ID[fuelId].cost > maxStickerAffordable then
+                    fuelId = (Fuels.BY_ID.refined.cost <= maxStickerAffordable) and "refined" or "crude"
+                end
+                local fDef = Fuels.BY_ID[fuelId]
+                drops[#drops + 1] = { payload = { kind = "fuel", fuelId = fuelId }, value = fDef.cost }
+                droppedStickerValue = droppedStickerValue + fDef.cost
+                remainingBudget = math.max(0, remainingBudget - fDef.cost * chargeRatio)
+            elseif choice == "stim" then
                 drops[#drops + 1] = { payload = { kind = "stim", amount = 1 }, value = Constants.STIM_COST }
+                droppedStickerValue = droppedStickerValue + Constants.STIM_COST
+                remainingBudget = math.max(0, remainingBudget - Constants.STIM_COST * chargeRatio)
             end
         end
     end
 
-    local droppedStickerValue = 0
-    for _, entry in ipairs(drops) do
-        droppedStickerValue = droppedStickerValue + math.max(0, entry.value or 0)
-    end
-
-    local lootCharge = droppedStickerValue * Constants.LOOT_CHARGE_RATIO
-    local pixelsNow = math.max(0, math.floor(rolledBudget - lootCharge + 0.5))
-    local overage = math.max(0, lootCharge - rolledBudget)
+    -- Step 5: Remainder of Loot Budget is paid out as Pixels (zero loot debt).
+    local totalCharge = droppedStickerValue * Constants.LOOT_CHARGE_RATIO
+    local pixelsNow = math.max(0, math.floor(remainingBudget + 0.5))
+    local overage = math.max(0, totalCharge - rolledBudget)
 
     return {
-        xp = baseXP,
+        xp = xp,
         pixelsNow = pixelsNow,
         drops = drops,
+        rewardBudget = rewardBudget,
+        lootBudget = lootBudget,
+        rollMultiplier = rollMultiplier,
         rolledBudget = rolledBudget,
         droppedStickerValue = droppedStickerValue,
-        lootCharge = lootCharge,
+        lootCharge = totalCharge,
         overage = overage,
     }
+end
+
+function LootBudget.settleKill(enemy, threatLevel, forcedRoll, forcedDrops)
+    local profile = LootTables.forEnemy(enemy)
+    if enemy and enemy.goldPct ~= nil then
+        -- Respect explicit test overrides for goldPct/lootPct
+        profile = {
+            lootPct = enemy.goldPct,
+            maxGearDrops = profile.maxGearDrops,
+            maxItemDraws = profile.maxItemDraws,
+            guaranteed = profile.guaranteed,
+            weights = profile.weights,
+        }
+    end
+    return LootBudget.settleReward(enemy and enemy.power or Constants.LEVEL1_POWER_ANCHOR, profile, threatLevel, forcedRoll, forcedDrops)
+end
+
+function LootBudget.settleChest(chest, planetRewardPower, threatLevel, forcedRoll)
+    local profile = LootTables.forChest(chest and chest.kind)
+    local chestPower = math.max(1, planetRewardPower or Constants.LEVEL1_POWER_ANCHOR) * (profile.powerMult or 1.0)
+    return LootBudget.settleReward(chestPower, profile, threatLevel, forcedRoll)
 end
 
 return LootBudget

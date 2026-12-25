@@ -16,7 +16,8 @@ local GrapplingHook = {}
 local SHOULDER_OFFSET_Y = -34
 
 local function playerShoulderPosition(player)
-    return player.x, player.y + SHOULDER_OFFSET_Y
+    local offsetY = (player and player.crouching) and Constants.PLAYER_CROUCH_SHOULDER_Y or Constants.PLAYER_STANDING_SHOULDER_Y
+    return player.x, player.y + offsetY
 end
 
 function GrapplingHook.reset(player)
@@ -137,7 +138,7 @@ local function updateShooting(ctx, player, hookItem, dt, assets)
             player.tether = {
                 anchorX = grapple.tipX,
                 anchorY = grapple.tipY,
-                offsetY = SHOULDER_OFFSET_Y,
+                offsetY = player.crouching and Constants.PLAYER_CROUCH_SHOULDER_Y or Constants.PLAYER_STANDING_SHOULDER_Y,
                 length = ropeLen,
                 minLength = Constants.GRAPPLE_MIN_ROPE_LENGTH,
                 maxLength = hookItem.range,

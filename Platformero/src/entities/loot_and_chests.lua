@@ -6,7 +6,8 @@
 
 local Constants = require("src.config.constants")
 local AssetLoader = require("src.assets.asset_loader")
-local ItemFactory = require("src.items.item_factory")
+local LootBudget = require("src.items.loot_budget")
+local EnemySpawner = require("src.entities.enemy_spawner")
 local WorldGrid = require("src.world.world_grid")
 local Physics = require("src.world.physics")
 local Effects = require("src.entities.effects")
@@ -23,28 +24,17 @@ function LootAndChests.openChest(ctx, gameState, chest, assets)
     Effects.spawnParticles(ctx, chest.x, chest.y - 16, { 1.0, 0.85, 0.25 }, 16, 170)
     Effects.spawnSpriteFx(ctx, "fxPickup", chest.x, chest.y - 22, 0.34, 1.8)
 
-    local forcedRarity = nil
-    if chest.kind == "boss" then
-        forcedRarity = math.min(5, math.max(3, threat + 1))
-    elseif chest.kind == "vault" then
-        forcedRarity = math.max(2, threat)
+    -- Unified 5-Step Pareto Loot Pipeline scaled strictly to Planet Power (100% Loot, 0 XP)
+    local planetPower = EnemySpawner.planetRewardPower(ctx.world.node)
+    local payout = LootBudget.settleChest(chest, planetPower, threat)
+
+    if payout.pixelsNow > 0 then
+        Effects.spawnLootDrop(ctx, chest.x - 10, chest.y, { kind = "pixels", amount = payout.pixelsNow })
     end
-
-    local pixelBonus = chest.kind == "boss" and 2.5 or 1.0
-    local pixelAmount = math.floor(100 * math.pow(math.max(1, threat), Constants.PROGRESSION_EXPONENT) * pixelBonus + 0.5)
-    Effects.spawnLootDrop(ctx, chest.x - 10, chest.y, { kind = "pixels", amount = pixelAmount })
-
-    local gear = ItemFactory.rollRandomGear(math.random(1, 999999), threat, forcedRarity)
-    Effects.spawnLootDrop(ctx, chest.x + 10, chest.y, { kind = "item", item = gear })
-
-    local fuelChance = chest.kind == "boss" and 1.0 or 0.65
-    if math.random() < fuelChance then
-        local fuelId = (threat >= 4 and math.random() < 0.45) and "antimatter"
-            or ((threat >= 2 and math.random() < 0.65) and "refined" or "crude")
-        Effects.spawnLootDrop(ctx, chest.x, chest.y - 8, { kind = "fuel", fuelId = fuelId })
+    for idx, entry in ipairs(payout.drops) do
+        local offsetX = (idx - (#payout.drops + 1) * 0.5) * 24
+        Effects.spawnLootDrop(ctx, chest.x + offsetX, chest.y - 6, entry.payload)
     end
-
-    Effects.spawnLootDrop(ctx, chest.x + 2, chest.y - 12, { kind = "stim", amount = 1 })
 end
 
 function LootAndChests.updateLootDrops(ctx, gameState, player, dt, assets)

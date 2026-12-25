@@ -1,8 +1,10 @@
 -- =============================================================================
--- PLAYER COMBAT (v0.8.0)
+-- PLAYER COMBAT (v0.14.0)
 -- Battery-scaled outgoing projectile/melee energy, Accuracy Critical Rating
--- (CritChance = CR/(CR+1), CritDamage = DMG*(CR+2)), Penetration vs Armor Rating
--- pure % mitigation (zero flat soak), and Newton's Third Law recoil impulses.
+-- (CritChance = CR/(CR+1), CritDamage = DMG*(CR+2)), Penetration vs Armor Quality
+-- pure % mitigation (zero flat soak), symmetric 0.5*rate windup + 0.5*rate
+-- recovery attack animation, and pure Newton's Third Law recoil impulses
+-- across ALL ranged weapons & projectile abilities (zero hardcoded tables).
 -- =============================================================================
 
 local Constants = require("src.config.constants")
@@ -15,14 +17,46 @@ local PlayerDeath = require("src.player.player_death")
 
 local PlayerCombat = {}
 
--- Recoil impulse (mass * px/s) applied to the shooter per ranged weapon type.
-local WEAPON_RECOIL_IMPULSE = {
-    pistol   = 2200,
-    rifle    = 2600,
-    scatter  = 12500,
-    railgun  = 15500,
-    launcher = 17500,
-}
+local function shoulderOffsetY(player)
+    return (player and player.crouching) and Constants.PLAYER_CROUCH_SHOULDER_Y or Constants.PLAYER_STANDING_SHOULDER_Y
+end
+
+-- Exact Newton's Third Law recoil momentum magnitude:
+--   J = pellets * projMass * launchSpeed * RECOIL_MOMENTUM_SCALE
+function PlayerCombat.computeRecoilImpulse(pellets, projMass, launchSpeed)
+    return math.max(0, pellets or 0) * math.max(0, projMass or 0) * math.max(0, launchSpeed or 0) * Constants.RECOIL_MOMENTUM_SCALE
+end
+
+-- Applies full 2D Newtonian recoil impulse (symmetric X and Y, zero magic vertical hacks).
+-- Grounded crouching braces horizontal recoil into the floor; mid-air firing preserves
+-- full rocket-jump / recoil momentum. Sets recoilLockTimer scaled inversely by
+-- sqrt(Strength) and crouch bracing so stronger/crouched shooters arrest slide faster.
+function PlayerCombat.applyWeaponRecoil(ctx, player, aimAngle, impulseMag)
+    if not player or (impulseMag or 0) <= 0 then return 0 end
+    local jx = -math.cos(aimAngle) * impulseMag
+    local jy = -math.sin(aimAngle) * impulseMag
+
+    local bracingMult = (player.onGround and player.crouching) and Constants.PLAYER_CROUCH_BRACING_MULT or 1.0
+    if player.onGround then
+        jx = jx / math.sqrt(bracingMult)
+        -- Floor normal force cancels downward recoil into solid ground; upward boost stays intact!
+        if jy > 0 then jy = 0 end
+    end
+
+    Physics.applyImpulse(player, jx, jy)
+
+    local strMult = player.strengthMult or 1.0
+    local lockDuration = Constants.PLAYER_RECOIL_GROUND_LOCK / (math.sqrt(strMult) * bracingMult)
+    if player.onGround then
+        player.recoilLockTimer = math.max(player.recoilLockTimer or 0, lockDuration)
+    end
+
+    local deltaV = impulseMag / Physics.getMass(player)
+    if ctx and ctx.onShake and deltaV > 12 then
+        ctx.onShake(deltaV * 0.032, 0.09)
+    end
+    return deltaV
+end
 
 -- Decoupled pure percentage damage mitigation (zero flat soak):
 --   DamageShare = (Pen / (Pen + TargetQuality)) * (BaseMass / TotalMass)
@@ -44,10 +78,11 @@ function PlayerCombat.rollPostMitigation(mitigatedDamage, forcedRoll)
 end
 
 -- Rolls Accuracy Crit: CritChance = CR / (CR + 1), CritDamage = DMG * (CR + 2).
+-- Keeps float precision so final rounding occurs ONCE inside rollPostMitigation.
 function PlayerCombat.rollCrit(baseDamage, critRating)
     local cr = math.max(0, critRating or 0)
     if cr > 0 and math.random() < PlayerStats.critChance(cr) then
-        return math.max(1, math.floor(baseDamage * PlayerStats.critDamageMultiplier(cr) + 0.5)), true
+        return baseDamage * PlayerStats.critDamageMultiplier(cr), true
     end
     return baseDamage, false
 end
@@ -55,7 +90,7 @@ end
 function PlayerCombat.explode(ctx, gameState, player, x, y, radius, damage, element, color, assets, damageEnemyFn, penetration)
     Effects.spawnParticles(ctx, x, y, color or { 1, 0.5, 0.15 }, 22, radius * 2.4)
     Effects.spawnSpriteFx(ctx, "fxExplode", x, y, 0.40, math.max(1.5, radius / 42))
-    if ctx.onShake then ctx.onShake(math.min(9, radius * 0.06), 0.20) end
+    if ctx.onShake then ctx.onShake(radius * 0.055, 0.20) end
     AssetLoader.playSound(assets, "explosion")
 
     local blastPen = penetration or Constants.BASE_PENETRATION
@@ -88,28 +123,79 @@ function PlayerCombat.explode(ctx, gameState, player, x, y, radius, damage, elem
     end
 end
 
-function PlayerCombat.firePrimary(ctx, gameState, player, weapon, aimAngle, assets, damageEnemyFn)
-    -- All weapons output equal Battery Power (Energy/sec) split by fire rate & pellets.
-    -- Launch speed is derived directly from kinetic energy: v0 = sqrt(2 * E * SCALE / projMass).
+-- Starts symmetric pre-shot windup (0.5 * weapon.rate before shot, 0.5 * weapon.rate recovery after).
+-- Total cycle time equals weapon.rate exactly so sustained DPS is invariant!
+function PlayerCombat.beginPrimaryAttack(ctx, gameState, player, weapon, aimAngle, assets)
+    if not weapon or (player.windupTimer or 0) > 0 or (player.attackCd or 0) > 0 then
+        return false
+    end
+    if (weapon.energy or 0) > 0 and player.energy < weapon.energy then
+        if ctx and ctx.onToast then ctx.onToast("Low Energy!") end
+        player.attackCd = 0.2
+        return false
+    end
+    local rate = weapon.rate or Constants.TARGET_HIT_INTERVAL
+    local windup = rate * Constants.WEAPON_WINDUP_FRACTION
+    player.windupTimer = windup
+    player.windupTotal = windup
+    player.pendingFireWeapon = weapon
+    player.pendingAimAngle = aimAngle
+    return true
+end
+
+-- Advances active firearm/melee windup and releases the shot when windup completes.
+function PlayerCombat.updateAttackAnimation(ctx, gameState, player, dt, aimAngle, assets, damageEnemyFn)
+    if (player.windupTimer or 0) <= 0 then
+        return false
+    end
+    player.pendingAimAngle = aimAngle
+    player.windupTimer = player.windupTimer - dt
+    if player.windupTimer <= 0 then
+        local weapon = player.pendingFireWeapon
+        player.windupTimer = 0
+        player.windupTotal = 0
+        player.pendingFireWeapon = nil
+        if weapon and weapon == PlayerStats.activeWeapon(gameState, player) then
+            PlayerCombat.firePrimary(ctx, gameState, player, weapon, aimAngle, assets, damageEnemyFn, true)
+            return true
+        end
+    end
+    return false
+end
+
+function PlayerCombat.firePrimary(ctx, gameState, player, weapon, aimAngle, assets, damageEnemyFn, fromWindup)
+    -- Every weapon outputs energy STRICTLY proportional to its Suit Energy cost:
+    --   shotEnergy = weapon.energy * DAMAGE_PER_ENERGY
+    -- Battery ONLY expands maxEnergy and energyRegen (never inflates bullet speed/damage).
     local pellets = math.max(1, weapon.pellets or 1)
-    local baseShotEnergy = weapon.energyPerShot or (Constants.BATTERY_BASE_POWER * (weapon.rate or Constants.TARGET_HIT_INTERVAL))
-    local shotEnergy = baseShotEnergy * (player.batteryMult or player.dmgMult or 1.0)
+    local energyCost = weapon.energy or 0
+    local rate = weapon.rate or Constants.TARGET_HIT_INTERVAL
+    local shotEnergy = energyCost > 0
+        and (energyCost * Constants.DAMAGE_PER_ENERGY)
+        or (weapon.energyPerShot or (Constants.BATTERY_BASE_POWER * rate))
     local projEnergy = shotEnergy / pellets
-    local damage = math.max(1, math.floor(projEnergy + 0.5))
     local pen = weapon.penetration or Constants.BASE_PENETRATION
     local projMass = weapon.projMass or 2.0
+    local sOffY = shoulderOffsetY(player)
     local muzzleX = player.x + math.cos(aimAngle) * 24
-    local muzzleY = player.y - 34 + math.sin(aimAngle) * 24
+    local muzzleY = player.y + sOffY + math.sin(aimAngle) * 24
+
+    local recovery = fromWindup and (rate * Constants.WEAPON_RECOVERY_FRACTION) or rate
+
+    if energyCost > 0 and player.energy < energyCost then
+        if ctx and ctx.onToast then ctx.onToast("Low Energy!") end
+        player.attackCd = 0.2
+        return
+    end
+    if energyCost > 0 then
+        player.energy = player.energy - energyCost
+        player.energyDelay = 0.65
+    end
+    player.attackCd = recovery
+    player.recoveryTimer = recovery
+    player.recoveryTotal = math.max(0.01, recovery)
 
     if weapon.kind == "ranged" then
-        if player.energy < weapon.energy then
-            if ctx.onToast then ctx.onToast("Low Energy!") end
-            player.attackCd = 0.2
-            return
-        end
-        player.energy = player.energy - weapon.energy
-        player.energyDelay = 0.65
-        player.attackCd = weapon.rate
         player.muzzleFlash = 0.08
 
         local isExplosive = (weapon.blast or 0) > 0
@@ -117,7 +203,7 @@ function PlayerCombat.firePrimary(ctx, gameState, player, weapon, aimAngle, asse
 
         for _ = 1, pellets do
             local shotAngle = aimAngle + (math.random() - 0.5) * weapon.spread
-            local shotDmg, isCrit = PlayerCombat.rollCrit(damage, player.critRating)
+            local shotDmg, isCrit = PlayerCombat.rollCrit(projEnergy, player.critRating)
             local critMult = isCrit and PlayerStats.critDamageMultiplier(player.critRating) or 1.0
             ctx.projectiles[#ctx.projectiles + 1] = {
                 x = muzzleX,
@@ -141,16 +227,12 @@ function PlayerCombat.firePrimary(ctx, gameState, player, weapon, aimAngle, asse
             }
         end
 
-        -- Real Newton's Third Law recoil impulse (heavier armor absorbs more kick).
-        local recoil = WEAPON_RECOIL_IMPULSE[weapon.sub] or 2400
-        Physics.applyImpulse(player, -math.cos(aimAngle) * recoil, -math.sin(aimAngle) * recoil * 0.45)
-        if ctx.onShake and recoil >= 9000 then
-            ctx.onShake(3.2, 0.09)
-        end
+        -- Exact 1:1 Newton's Third Law recoil momentum: J = pellets * projMass * launchSpeed
+        local recoil = PlayerCombat.computeRecoilImpulse(pellets, projMass, launchSpeed)
+        PlayerCombat.applyWeaponRecoil(ctx, player, aimAngle, recoil)
 
         AssetLoader.playSound(assets, "shoot")
     else
-        player.attackCd = weapon.rate
         player.slashTimer = 0.16
         player.meleeAnimTimer = 0.32
         player.slashAngle = aimAngle
@@ -162,15 +244,15 @@ function PlayerCombat.firePrimary(ctx, gameState, player, weapon, aimAngle, asse
         for _, enemy in ipairs(ctx.enemies) do
             if enemy.hp > 0 then
                 local dx = WorldGrid.shortestHorizontalDistance(enemy.x, player.x)
-                local dy = (enemy.y - enemy.h * 0.5) - (player.y - 30)
+                local dy = (enemy.y - enemy.h * 0.5) - (player.y + sOffY + 4)
                 local dist = math.sqrt(dx * dx + dy * dy)
                 if dist <= weapon.reach + enemy.w * 0.5 then
                     local enemyAngle = math.atan2(dy, dx)
                     local angleDiff = math.abs(((enemyAngle - aimAngle + math.pi) % (math.pi * 2)) - math.pi)
                     if angleDiff <= weapon.arc * 0.55 then
-                        local hitDmg, isCrit = PlayerCombat.rollCrit(damage, player.critRating)
+                        local hitDmg, isCrit = PlayerCombat.rollCrit(projEnergy, player.critRating)
                         damageEnemyFn(ctx, gameState, player, enemy, hitDmg, math.cos(aimAngle) * (weapon.knock * 1.25), -145, weapon.element, assets, pen, projMass, isCrit)
-                        if ctx.onShake then ctx.onShake(3.0, 0.08) end
+                        if ctx and ctx.onShake then ctx.onShake(3.0, 0.08) end
                     end
                 end
             end
@@ -179,54 +261,66 @@ function PlayerCombat.firePrimary(ctx, gameState, player, weapon, aimAngle, asse
 end
 
 function PlayerCombat.fireAltAbility(ctx, gameState, player, weapon, aimAngle, assets, damageEnemyFn)
-    if player.altCd > 0 or player.energy < weapon.altEnergy then
+    local altEnergy = weapon.altEnergy or 0
+    if player.altCd > 0 or player.energy < altEnergy then
         return
     end
-    player.energy = player.energy - weapon.altEnergy
+    player.energy = player.energy - altEnergy
     player.energyDelay = 0.75
     player.altCd = weapon.altCd
-    local damage = math.max(4, math.floor(weapon.damage * (player.batteryMult or player.dmgMult or 1.0) + 0.5))
+    -- Alt-ability output is strictly proportional to Suit Energy spent (no Battery damage inflation)
+    local altShotEnergy = altEnergy * Constants.DAMAGE_PER_ENERGY
     local pen = weapon.penetration or Constants.BASE_PENETRATION
     local projMass = weapon.projMass or 4.0
+    local sOffY = shoulderOffsetY(player)
     AssetLoader.playSound(assets, "alt")
 
     local altId = weapon.altId
     if altId == "grenade" then
+        local grenMass = 8.0
+        local grenSpeed = 440
         ctx.projectiles[#ctx.projectiles + 1] = {
             x = player.x + math.cos(aimAngle) * 22,
-            y = player.y - 34,
-            vx = math.cos(aimAngle) * 440 + player.vx * 0.35,
-            vy = math.sin(aimAngle) * 440 - 150,
+            y = player.y + sOffY,
+            vx = math.cos(aimAngle) * grenSpeed + (player.vx or 0) * 0.35,
+            vy = math.sin(aimAngle) * grenSpeed - 150,
             fromPlayer = true,
             bouncy = true,
-            mass = 8,
-            projMass = 8,
+            mass = grenMass,
+            projMass = grenMass,
             pen = pen,
-            drag = 0.0008,
-            linearDrag = 0.25,
+            drag = Constants.PROJECTILE_AIR_DRAG,
+            linearDrag = 0,
             gravityScale = 0.78,
             restitution = 0.62,
-            dmg = math.floor(damage * 2.2),
+            dmg = altShotEnergy,
             elem = "plasma",
             color = { 1, 0.55, 0.15 },
             blast = 105,
             life = 1.6,
             r = 7,
         }
+        local recoil = PlayerCombat.computeRecoilImpulse(1, grenMass, grenSpeed)
+        PlayerCombat.applyWeaponRecoil(ctx, player, aimAngle, recoil)
     elseif altId == "burst" then
         player.muzzleFlash = 0.10
-        for i = 0, 3 do
+        local burstCount = 4
+        local shotEnergy = altShotEnergy / burstCount
+        local shotSpeed = Physics.projectileSpeedFromEnergy(shotEnergy, projMass)
+        for i = 0, burstCount - 1 do
             local shotAngle = aimAngle + (i - 1.5) * 0.06
-            local shotSpeed = (weapon.speed or 800) * 1.15
-            local shotDmg, isCrit = PlayerCombat.rollCrit(math.floor(damage * 0.9), player.critRating)
+            local shotDmg, isCrit = PlayerCombat.rollCrit(shotEnergy, player.critRating)
+            local critMult = isCrit and PlayerStats.critDamageMultiplier(player.critRating) or 1.0
             ctx.projectiles[#ctx.projectiles + 1] = {
                 x = player.x + math.cos(shotAngle) * 24,
-                y = player.y - 34 + math.sin(shotAngle) * 24,
+                y = player.y + sOffY + math.sin(shotAngle) * 24,
                 vx = math.cos(shotAngle) * shotSpeed,
                 vy = math.sin(shotAngle) * shotSpeed,
                 fromPlayer = true,
                 dmg = shotDmg,
                 isCrit = isCrit,
+                critMult = critMult,
+                kineticSpeedDamage = true,
                 pen = pen,
                 projMass = projMass,
                 elem = weapon.element,
@@ -235,52 +329,61 @@ function PlayerCombat.fireAltAbility(ctx, gameState, player, weapon, aimAngle, a
                 r = isCrit and 5 or 4,
             }
         end
-        Physics.applyImpulse(player, -math.cos(aimAngle) * 7500, -math.sin(aimAngle) * 3200)
-        if ctx.onShake then ctx.onShake(3.0, 0.09) end
+        local recoil = PlayerCombat.computeRecoilImpulse(burstCount, projMass, shotSpeed)
+        PlayerCombat.applyWeaponRecoil(ctx, player, aimAngle, recoil)
     elseif altId == "emp" then
-        PlayerCombat.explode(ctx, gameState, player, player.x, player.y - 26, 155, math.floor(damage * 1.6), "cryo", { 0.35, 0.92, 1.0 }, assets, damageEnemyFn, pen)
+        PlayerCombat.explode(ctx, gameState, player, player.x, player.y + sOffY + 8, 155, altShotEnergy, "cryo", { 0.35, 0.92, 1.0 }, assets, damageEnemyFn, pen)
     elseif altId == "recoil" then
         player.muzzleFlash = 0.12
-        local shotDmg, isCrit = PlayerCombat.rollCrit(math.floor(damage * 2.6), player.critRating)
+        local slugMass = projMass * 3.0
+        local slugEnergy = altShotEnergy
+        local slugSpeed = Physics.projectileSpeedFromEnergy(slugEnergy, slugMass)
+        local shotDmg, isCrit = PlayerCombat.rollCrit(slugEnergy, player.critRating)
+        local critMult = isCrit and PlayerStats.critDamageMultiplier(player.critRating) or 1.0
         ctx.projectiles[#ctx.projectiles + 1] = {
             x = player.x + math.cos(aimAngle) * 24,
-            y = player.y - 34,
-            vx = math.cos(aimAngle) * 1050,
-            vy = math.sin(aimAngle) * 1050,
+            y = player.y + sOffY,
+            vx = math.cos(aimAngle) * slugSpeed,
+            vy = math.sin(aimAngle) * slugSpeed,
             fromPlayer = true,
             dmg = shotDmg,
             isCrit = isCrit,
+            critMult = critMult,
+            kineticSpeedDamage = true,
             pen = math.floor(pen * 1.35 + 0.5),
-            projMass = projMass * 2,
+            projMass = slugMass,
             elem = weapon.element,
             color = { 1, 0.95, 0.3 },
             pierce = true,
             life = 1.1,
             r = 6,
         }
-        Physics.applyImpulse(player, -math.cos(aimAngle) * 38000, -math.sin(aimAngle) * 20000 - 15000)
-        if ctx.onShake then ctx.onShake(6.5, 0.16) end
+        local recoil = PlayerCombat.computeRecoilImpulse(1, slugMass, slugSpeed)
+        PlayerCombat.applyWeaponRecoil(ctx, player, aimAngle, recoil)
         player.onGround = false
     elseif altId == "parry" then
         player.parryTimer = 0.65
         Effects.spawnText(ctx, player.x, player.y - 68, "AEGIS PARRY", { 0.35, 0.92, 1.0 })
     elseif altId == "blink" then
+        -- Real collision-checked physics dash burst (zero wall teleportation!)
         player.invuln = 0.30
         local startX = player.x
-        player.x = WorldGrid.wrapPixelX(player.x + math.cos(aimAngle) * 150)
-        player.y = player.y + math.sin(aimAngle) * 35
+        local dashSpeed = 680 * math.sqrt((player.strengthMult or 1.0) * Constants.PLAYER_MASS / Physics.getMass(player))
+        local dashImpulse = dashSpeed * Physics.getMass(player)
+        Physics.applyImpulse(player, math.cos(aimAngle) * dashImpulse, math.sin(aimAngle) * dashImpulse * 0.5 - 120 * Physics.getMass(player))
+        player.knockbackTimer = 0.14
         for _, enemy in ipairs(ctx.enemies) do
             if enemy.hp > 0 then
                 local dx = WorldGrid.shortestHorizontalDistance(enemy.x, startX)
                 if math.abs(dx) < 170 and math.abs(enemy.y - player.y) < 68 then
-                    local hitDmg, isCrit = PlayerCombat.rollCrit(math.floor(damage * 1.8), player.critRating)
+                    local hitDmg, isCrit = PlayerCombat.rollCrit(altShotEnergy, player.critRating)
                     damageEnemyFn(ctx, gameState, player, enemy, hitDmg, math.cos(aimAngle) * 280, -120, weapon.element, assets, pen, projMass, isCrit)
                 end
             end
         end
-        Effects.spawnParticles(ctx, player.x, player.y - 26, weapon.elemColor, 14, 180)
+        Effects.spawnParticles(ctx, player.x, player.y + sOffY + 8, weapon.elemColor, 14, 180)
     elseif altId == "slam" then
-        PlayerCombat.explode(ctx, gameState, player, player.x, player.y - 12, 145, math.floor(damage * 1.9), weapon.element, weapon.elemColor, assets, damageEnemyFn, pen)
+        PlayerCombat.explode(ctx, gameState, player, player.x, player.y - 12, 145, altShotEnergy, weapon.element, weapon.elemColor, assets, damageEnemyFn, pen)
     elseif altId == "whirlwind" then
         local reach = (weapon.reach or 72) + 22
         player.slashTimer = 0.28
@@ -289,7 +392,7 @@ function PlayerCombat.fireAltAbility(ctx, gameState, player, weapon, aimAngle, a
         player.slashReach = reach
         player.slashArc = math.pi * 2
         player.slashCol = weapon.elemColor
-        PlayerCombat.explode(ctx, gameState, player, player.x, player.y - 26, reach, math.floor(damage * 1.7), weapon.element, weapon.elemColor, assets, damageEnemyFn, pen)
+        PlayerCombat.explode(ctx, gameState, player, player.x, player.y + sOffY + 8, reach, altShotEnergy, weapon.element, weapon.elemColor, assets, damageEnemyFn, pen)
     end
 end
 
@@ -331,8 +434,8 @@ function PlayerCombat.damagePlayer(ctx, gameState, player, rawDamage, assets, kn
 end
 
 -- Unified collision damage (fall, wall slam, ceiling slam, creature impact).
--- Wall/surface Penetration scales with self mass (Physics.collisionPenetrationFromMass);
--- creature rams pass opposing creature's mass-scaled Penetration. Ignored if < 1% maxHP.
+-- Zero safe speed: all speeds compute impact damage; scuffs below COLLISION_MIN_HP_RATIO
+-- of maxHP are silently ignored.
 function PlayerCombat.applyCollisionDamage(ctx, gameState, player, rawDamage, label, assets, incomingPenetration)
     if (rawDamage or 0) <= 0 or (player.collisionDamageCd or 0) > 0 then
         return 0
@@ -350,7 +453,7 @@ function PlayerCombat.applyCollisionDamage(ctx, gameState, player, rawDamage, la
     player.collisionDamageCd = 0.16
 
     if ctx and ctx.onShake then
-        ctx.onShake(math.min(8.5, 3.0 + finalDamage * 0.14), 0.14)
+        ctx.onShake(3.0 + finalDamage * 0.12, 0.14)
     end
     Effects.spawnText(ctx, player.x, player.y - 64, (label or "IMPACT") .. " -" .. finalDamage, { 1.0, 0.52, 0.24 })
     Effects.spawnParticles(ctx, player.x, player.y - 24, { 1.0, 0.62, 0.28 }, 10, 175)

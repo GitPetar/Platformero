@@ -52,6 +52,8 @@ function PlayerMovement.tickTimers(gameState, player, dt)
     player.idleTime = (player.idleTime or 0) + dt
     player.dropTimer = math.max(0, player.dropTimer - dt)
     player.knockbackTimer = math.max(0, (player.knockbackTimer or 0) - dt)
+    player.recoilLockTimer = math.max(0, (player.recoilLockTimer or 0) - dt)
+    player.recoveryTimer = math.max(0, (player.recoveryTimer or 0) - dt)
 
     updateMotionTrail(player, dt)
 
@@ -71,8 +73,21 @@ function PlayerMovement.tickTimers(gameState, player, dt)
     if player.energyDelay > 0 then
         player.energyDelay = player.energyDelay - dt
     else
-        local regenPerSecond = 28 * (player.batteryMult or 1.0)
+        local regenPerSecond = player.energyRegen or (Constants.PLAYER_BASE_ENERGY_REGEN * (player.batteryMult or 1.0))
         player.energy = math.min(player.maxEnergy, player.energy + regenPerSecond * dt)
+    end
+end
+
+function PlayerMovement.updateCrouch(world, player, input)
+    local wantsCrouch = input.down and player.onGround and (player.dashTimer or 0) <= 0 and (player.tether == nil)
+    if wantsCrouch then
+        player.crouching = true
+        player.h = Constants.PLAYER_CROUCH_HEIGHT
+    elseif player.crouching then
+        if Physics.hasCeilingClearance(world, player.x, player.y, player.w, Constants.PLAYER_STANDING_HEIGHT) then
+            player.crouching = false
+            player.h = Constants.PLAYER_STANDING_HEIGHT
+        end
     end
 end
 
@@ -81,22 +96,26 @@ local function applyHorizontalMotor(player, moveX, dt)
         return
     end
 
-    -- Newtonian inertia ratio boosted by Strength (Servos) vs TotalMass
+    -- Uncapped Newtonian servo/muscle ratio: Strength scales ground bracing & acceleration.
     local strMult = player.strengthMult or 1.0
-    local massRatio = math.max(
-        Constants.ARMOR_MIN_SPEED_RATIO,
-        math.min(1.40, (Constants.PLAYER_MASS * math.sqrt(strMult)) / Physics.getMass(player))
-    )
+    local massRatio = (Constants.PLAYER_MASS * math.sqrt(strMult)) / Physics.getMass(player)
+    local isCrouching = player.crouching and player.onGround
+    local crouchBraceMult = isCrouching and Constants.PLAYER_CROUCH_BRACING_MULT or 1.0
+    local maxMoveSpeed = isCrouching and (player.speed * Constants.PLAYER_CROUCH_SPEED_RATIO) or player.speed
 
     if player.onGround then
-        if moveX ~= 0 then
-            local targetVx = moveX * player.speed
-            local accel = (math.abs(player.vx) > player.speed and (player.vx * moveX > 0))
-                and (Constants.PLAYER_GROUND_FRICTION * 0.50 * massRatio)
+        -- During brief recoil slide window, let Coulomb ground bracing friction arrest the kick
+        -- instead of letting the walk motor snap vx back and erase light-weapon recoil!
+        if (player.recoilLockTimer or 0) > 0 then
+            Physics.applyGroundFriction(player, Constants.PLAYER_GROUND_FRICTION * massRatio * crouchBraceMult, dt)
+        elseif moveX ~= 0 then
+            local targetVx = moveX * maxMoveSpeed
+            local accel = (math.abs(player.vx) > maxMoveSpeed)
+                and (Constants.PLAYER_GROUND_FRICTION * massRatio * crouchBraceMult)
                 or (Constants.PLAYER_GROUND_ACCEL * massRatio)
             Physics.accelerateTowardsX(player, targetVx, accel, dt)
         else
-            Physics.applyGroundFriction(player, Constants.PLAYER_GROUND_FRICTION * massRatio, dt)
+            Physics.applyGroundFriction(player, Constants.PLAYER_GROUND_FRICTION * massRatio * crouchBraceMult, dt)
         end
     else
         -- Mid-air: preserve slingshot/winch/recoil momentum above walk speed!

@@ -6,11 +6,11 @@ Every file has one clear job and short, plain-English functions:
 - `main.lua` — Minimal LÖVE lifecycle entry point (`load`, `keypressed`, `mouse*`, `update`, `draw`), custom keybind routing, and camera screen shake.
 - `conf.lua` — LÖVE window & engine settings (`1280x720`, resizable).
 - `src/config/`
-  - `constants.lua` — All tunable progression (`LEVEL_POWER_STEP = 2^0.1`, `PROGRESSION_EXPONENT = 0.5`, `BASE_ARMOR_QUALITY = 20`, `BASE_PENETRATION = 20`, `ARMOR_VALUE_PER_QUALITY = 4.2`, `COLLISION_PEN_PER_KG = BASE_PENETRATION / PLAYER_MASS`, `XP_PER_POWER = 0.045`), physics (mass, move/jump energy, drag, inertia, friction, wall-slam thresholds, pendulum grapple), economy, and UI numbers.
+  - `constants.lua` — All tunable progression (`LEVEL_POWER_STEP = 2^0.1`, `PROGRESSION_EXPONENT = 0.5`, `BASE_ARMOR_QUALITY = 20`, `BASE_PENETRATION = 20`, `GEAR_BASE_VALUE = 65`, `ARMOR_BASE_QUALITY_BONUS = 15`, `GEAR_DROP_TAIL_EXPONENT = 2.0`, `COLLISION_ENERGY_TO_DAMAGE = 0.0000012`, `COLLISION_MIN_HP_RATIO = 0.05`, `COLLISION_PEN_PER_KG = BASE_PENETRATION / PLAYER_MASS`, `RECOIL_MOMENTUM_SCALE = 2.0`, `WEAPON_WINDUP_FRACTION = 0.50`, `WEAPON_RECOVERY_FRACTION = 0.50`, crouch constants), physics (zero hard caps, zero safe speeds), economy, and UI numbers.
   - `tiles.lua` — Named tile IDs (`EMPTY`, `DIRT`, `GRASS`, `STAIR_L`, `DOOR_CLOSED`, etc.).
   - `biomes.lua` — 5 planet biome themes, palettes, and decorative grass/flower tables.
   - `fuels.lua` — 3 fuel tiers (`Crude`, `Refined`, `Antimatter`) with cost/bulk/power math.
-  - `items_data.lua` — Exponent-`0.5` rarities, elements, weapon (`pen`, `projMass`), tech, **grapple** archetypes, weight-classed **Light/Medium/Heavy** armor profiles (`ARMOR_PROFILES`), and Loaner catalog.
+  - `items_data.lua` — Continuous power-color readout (`itemColor` / `colorForPowerScale`, NO discrete rarity tiers), elements, weapon (`pen`, `projMass`), tech, **grapple** archetypes, weight-classed **Light/Medium/Heavy** armor profiles (`ARMOR_PROFILES`), and Loaner catalog.
 - `src/core/`
   - `random.lua` — Deterministic hash & LCG random generator.
   - `save_game.lua` — Pure-Lua serializer & `savegame.lua` read/write.
@@ -21,19 +21,21 @@ Every file has one clear job and short, plain-English functions:
   - `item_ids.lua` — Unique sequential item ID generator.
   - `item_factory.lua` — Procedural weapons (`penetration`, `projMass`), weight-classed armor (`armorQualityFromValue`), tech, **grappling hooks**, and transparent item descriptions (`DMG | PEN`, `AR (Q:...) | SPD%`).
   - `inventory.lua` — Backpack bulk math, adding items, equipping & unequipping slots.
-  - `loot_budget.lua` — Power-driven enemy reward budget, `0%–200%` pixel roll, 50% item sticker deduction (zero loot debt), and `(sum(sqrt(P)))^2` encounter power.
+  - `loot_tables.lua` (in `src/config/`) — Declarative `lootPct`, `powerMult`, guaranteed drops, weighted table draws, and `maxGearDrops` caps for all 5 enemy archetypes and 3 chest tiers.
+  - `loot_budget.lua` — Unified **5-Step Pareto Loot & Reward Pipeline** (`settleReward`, `settleKill`, `settleChest`): `RewardBudget = Power`, `Uniform(0, 2/AVG_PARETO) * Pareto(2.0)`, guaranteed drop deduction (`50%` sticker), highest-affordable `2^(1/10)` gear level forging, remainder as Pixels.
   - `vendor_stock.lua` — Persisted, sticker-budgeted Hub Quartermaster shop stock (`gameState.vendorStocks[hubKey]`), weighted draws with caps, 100% sticker purchases, and restocks.
 - `src/galaxy/`
   - `galaxy_map.lua` — On-demand Superposition Star Map, landmarks, and `nearestHub`.
   - `ship_fuel.lua` — Ship fuel bay bulk, total LY power, loading, and jump consumption.
 - `src/assets/`
   - `tile_atlas.lua` — `512x512` procedural + pixel-art tile atlas builder.
-  - `sprites.lua` — Humanoid sprites, Final Boss sprite, animations, props, parallax, and lighting canvas.
+  - `sprites.lua` — Backgrounds, props, FX strips, lighting canvas, and preserved fallback assets (62 files untouched in `assets/`).
+  - `skeleton_rig.lua` — **Pure mathematical 2D bone & analytical 2-bone IK pose solvers** (`solveHumanoid`, `solveWeaponBones`, `solveQuadruped`, `solveDrone`, `solveArchitectBoss`), zero LÖVE graphics calls.
   - `sounds.lua` — Procedural PCM sound effects (including `grapple_fire` and `grapple_latch`).
   - `asset_loader.lua` — One-call `buildAll()` loader and `playSound()`.
 - `src/world/`
   - `world_grid.lua` — `ffi` `uint8_t` wrapping `320x144` tile grid & shortest horizontal distance across seam.
-  - `physics.lua` — **Single unified 2D Newtonian physics engine**: `ensureBody` (`NaN`/`Inf`/mass sanitization), `addForce`/`applyForce`/`applyImpulse`, gravity + implicit linear/quadratic aerodynamic drag, velocity-space tether/pendulum/winch solver (`body.tether`, zero teleportation), auto-substepped AABB tile collision with restitution/catwalks/stairs/elevator/hazards (`Physics.step`), and point-body step (`Physics.stepPoint`).
+  - `physics.lua` — **Single unified 2D Newtonian physics engine** (zero hard velocity caps, zero safe-speed floors): `ensureBody` (`NaN`/`Inf`/mass sanitization), `addForce`/`applyForce`/`applyImpulse`, exact 1:1 two-body `resolvePairCollision`, gravity + implicit linear/quadratic aerodynamic drag, velocity-space tether/pendulum/winch solver (`body.tether`, zero teleportation), `hasCeilingClearance` (crouch safety), auto-substepped AABB tile collision (`MAX_SUBSTEPS = 256`) with restitution/catwalks/stairs/elevator/hazards (`Physics.step`), uncapped `knockbackSpeedFromEnergy` / `projectileSpeedFromEnergy`, and point-body step (`Physics.stepPoint`).
   - `planet_generator.lua` — Surface terrain, catwalk shafts (spaced every 2 tiles for tuned jump), caverns, vaults, portals, and Boss Arena.
   - `hub_generator.lua` — 3-deck walkable Hub Station interior (7 doors, 2 staircases, Turbolift, 5 terminals).
   - `hub_mechanics.lua` — Hub door animations and Turbolift cab movement.
@@ -42,15 +44,16 @@ Every file has one clear job and short, plain-English functions:
 - `src/player/`
   - `player_stats.lua` — Symmetric 2×2 attributes (`vit`, `str`, `bat`, `acc`) scaling by `2^(pts/10)`, `AR = TotalMass * ArmorQuality`, Energy-derived walk/jump speed (`sqrt(2E / TotalMass)`), exact Accuracy Crit math (`CR / (CR + 1)` & `DMG * (CR + 2)`), pure `%` `damageShare(pen, targetAR)`, XP leveling (`+1 Stat Pt`, `100 * 2^((lvl-1)/5)`), and weapon swaps.
   - `grappling_hook.lua` — Grapple state machine, aim range ring & live anchor reticle (`findAimAnchor`, `drawAimIndicator`), and `player.tether` controller (physics solved inside `Physics.step`).
-  - `player_movement.lua` — Strength-scaled ground/air motor steering, Battery-scaled energy regen, jump, dash, hover, and motion trail tracking.
-  - `player_combat.lua` — Primary attacks with Battery energy scaling & Accuracy crits (`rollCrit`), muzzle flash, camera shake, Newton's Third Law weapon recoil impulses, bouncy grenades, blast shockwaves, pure `%` penetration mitigation (`calculateDamageTaken`), and mass-scaled knockback/parry.
+  - `player_movement.lua` — Uncapped Strength-scaled ground/air motor steering, **crouch** posture (`52 -> 30 px` hitbox with ceiling clearance, `2.5×` bracing), recoil slide lock window, Battery-scaled energy regen, jump, dash, hover, and motion trail tracking.
+  - `player_combat.lua` — Symmetric `0.5 * rate` windup + `0.5 * rate` recovery attack animation, energy-proportional primary & alt-ability damage (`energyCost * DAMAGE_PER_ENERGY`, zero Battery damage inflation), Accuracy crits (`rollCrit`, unrounded float through `rollPostMitigation`), exact 1:1 Newton's Third Law recoil (`RECOIL_MOMENTUM_SCALE = 1.0`), physics-impulse `blink`, bouncy grenades, blast shockwaves, pure `%` penetration mitigation, and mass-scaled knockback/parry.
   - `player_death.lua` — Hospital teleport, 150 px bill -> Debt, and gear impound (weapons, armor, tech, grapple, backpack).
-  - `player_renderer.lua` — Ground contact shadow, motion afterimage trail, character sprite, layered metallic+elemental weapons with muzzle flashes, swap bar, parry & slash arcs.
+  - `player_renderer.lua` — Ground contact shadow, motion afterimage trail, character sprite (including `p_crouch` / `p_crouch_attack`), lowered crouch shoulder offset, layered metallic+elemental weapons with **windup charge glow**, **recoil kickback**, muzzle flashes, swap bar, parry & slash arcs.
 - `src/entities/`
   - `effects.lua` — Particles, sprite FX, floating text, and bouncy physics loot drop spawners.
-  - `enemy_spawner.lua` — Planet mobs, Vault Guardians, and The Sovereign Architect Final Boss with `AR = mass * armorQuality`, baseline/scaled `penetration`, exact `Power = DPS * EHP`, and linear `XP = Power * XP_PER_POWER`.
+  - `enemy_spawner.lua` — Token-leveled enemies (`level = 1 + 5*log2(P)`, `level - 1` random `vit/str/bat/acc` tokens), gearless naked mass (`str`) & damage (`bat`) scaling, geared virtual armor/weapon scaling, `Q/Pen ~ P^0.5`, normalized `EnemyPower = RewardBudget` (`LEVEL1_POWER_ANCHOR = 25`), and `planetRewardPower(node)` for chests.
+  - `skeleton_renderer.lua` — Crisp capsule-bone & pivot-joint vector renderer for Player, Hub NPCs, Raiders, Guardians, Quadruped Stalkers, Flying Drones, Sovereign Architect Boss, and articulated Weapon bones (creature PNGs uncoupled).
   - `enemy_ai.lua` — Inelastic mass-ratio impact split (`M_t / (M_p + M_t)` damage vs `M_p / (M_p + M_t)` knockback), `Pen / (Pen + AR)` pure `%` mitigation, golden `"CRIT!"` popups, bonus **WALL SLAM!** impact damage, elemental status effects, and death loot.
-  - `projectiles.lua` — Bullet, bouncy grenade (`Physics.stepPoint`), and enemy bolt updates forwarding `pen`, `projMass`, and `isCrit`.
+  - `projectiles.lua` — Pure quadratic-drag bullets with **continuous `10 px` swept ray/segment collision** (uncapped speed, zero tunneling, single-hit `hitIds` on piercing rounds), bouncy grenades (`Physics.stepPoint`), and enemy bolts forwarding `pen`, `projMass`, and `isCrit`.
   - `loot_and_chests.lua` — Chest opening, bouncy loot drops (`Physics.step`), auto-pickup, and bouncy particles (`Physics.stepPoint`).
   - `world_objects_renderer.lua` — Hub props, swirling energy portals, chests, glowing loot, shadowed enemies with elemental auras, energy-trailed projectiles, and drop-shadowed combat text.
   - `world_simulator.lua` — Single per-frame world update coordinator (sole runtime caller of `GrapplingHook.update` and `Physics.step` for the player).
@@ -74,8 +77,10 @@ Every file has one clear job and short, plain-English functions:
 - **Zero-Magic-Number Pacing & Kinetic Projectiles**: `TARGET_HITS_TO_KILL = 3`, `TARGET_HIT_INTERVAL = 1.0`, `DAMAGE_ROLL_MIN/MAX = 0.50..1.50`, and `BATTERY_BASE_POWER` govern all weapon & enemy baselines. Ballistic projectile speed (`Physics.projectileSpeedFromEnergy`) and impact damage (`Physics.projectileEnergyFromSpeed`) derive directly from kinetic energy under uniform drag.
 - **Power & Symmetric 2×2 Attributes**: Every enemy computes `Power = DPS * EHP` and rewards linear `XP`. Every player level grants `+1` Stat Point (`2^(1/10)` multiplier) into `vit` (HP), `str` (Move/Jump Energy), `bat` (Shot Energy / Suit EN), or `acc` (Crit Rating `CR = 2^(acc/10) - 1`).
 - **Per-Tile Restitution & `(1 - e^2)` Conservation**: `Tiles.RESTITUTION` defines material `e` per tile (`DIRT 0.10` to `METAL 0.52`). `Physics.combineRestitution(e1, e2)` computes `sqrt(e1 * e2)`; `Physics.computeImpactDamage` multiplies kinetic impact damage by `(1 - e^2)` so bounce energy (`e^2`) + damage (`1 - e^2`) = 100%.
-- **Tile Mass & Unified Collision Damage**: Solid tiles carry `Constants.TILE_WALL_MASS = 1,000,000 kg`. Fall, wall, ceiling, and creature-to-creature collisions all use `Physics.computeImpactDamage(selfMass, otherMass, impactSpeed, safeSpeed)` and `Physics.shouldApplyCollisionDamage(mitigated, maxHP)` (ignoring any collision below `1%` of target `maxHP`).
-- **Armor Rating & Penetration**: `Total AR = (Naked_AR + Sum(Armor_AR)) * (Naked_Mass + Sum(Armor_Mass))` (1 universal damage type & 1 universal AR for now) (naked baseline `0.20`, armor quality scales with item value); pure `%` mitigation is `Pen / (Pen + TargetAR)` with zero flat soak and baseline `Pen = 15`.
+- **Tile Mass & Zero-Safe-Speed Collision Damage**: Solid tiles carry `Constants.TILE_WALL_MASS = 1,000,000 kg`. Fall, wall, ceiling, and creature-to-creature collisions all use `Physics.computeImpactDamage(selfMass, otherMass, impactSpeed, 0, restitution)` (zero safe speed) and `Physics.shouldApplyCollisionDamage(mitigated, maxHP)` (cushioned solely below `5%` of target `maxHP`).
+- **Armor Quality, Mass & Penetration**: `DamageShare = (Pen / (Pen + ArmorQuality)) * (BaseMass / TotalMass)` (`BASE_ARMOR_QUALITY = 20`, `BASE_PENETRATION = 20`, nonlinear `PieceQuality = 15 * (Value / 65)^0.5`, zero flat soak).
+- **Continuous Unbounded Gear Power**: No discrete rarity tiers (`Common..Legendary`). Drops roll a Pareto heavy tail (`bonus = u^(-1/2)`) where higher-power items naturally drop less often with no upper cap.
+- **No Hard Caps / Floors**: Never add velocity clamps, minimum speed ratios, minimum jump floors, or safe-speed collision thresholds. Use swept ray stepping for fast projectiles and quadratic aerodynamic drag for terminal velocity.
 - **Single Grapple Updater**: Only `src/entities/world_simulator.lua` may call `GrapplingHook.update` at runtime.
 - **Custom Keybinds**: All gameplay key checks and HUD hints must go through `src/core/keybinds.lua`.
 - **Canonical Field Names**: Always use `node.planetSeed`, `world.spawnMarkers`, `world.dockSpawn` / `world.medSpawn`, `terminal.id`, `Tiles.ID.*`, and `player.grapple.cooldown`.
@@ -87,8 +92,8 @@ Every file has one clear job and short, plain-English functions:
 - Preview screenshots: `love . --preview-shots`
 
 ## Non-Negotiable Rules
+- **MANDATORY AFTER EVERY PROMPT**: Before finishing any prompt that modifies the project, ALWAYS update `AGENTS.md`, `Alignment.md`, `Changelog.md`, `TODO.md`, and `formulas.md` (when any formula/constant changes) automatically without being reminded.
 - Keep every module small, focused, and readable at a glance.
-- Preserve all 60 art & audio files in `assets/`.
+- Preserve all 62 art & audio files in `assets/`.
 - Do not add mining or base-building mechanics.
 - Preserve `64x64` humanoid frames and `32x32` tiles.
-- Always update `Changelog.md`, `Alignment.md`, `AGENTS.md`, and `TODO.md` when adding features or fixing bugs.

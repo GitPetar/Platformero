@@ -21,7 +21,7 @@ local UICargoPanel = {}
 local STAT_ROWS = {
     { key = "vit", label = "Vitality  (HP x2^0.1)" },
     { key = "str", label = "Strength  (Move/Jump E)" },
-    { key = "bat", label = "Battery   (Shot E / EN)" },
+    { key = "bat", label = "Battery   (Max EN & Regen)" },
     { key = "acc", label = "Accuracy  (Crit Rating)" },
 }
 
@@ -81,8 +81,8 @@ local function drawStatsAndWeapons(session, colX, startY)
             love.graphics.setColor(0.55, 0.55, 0.62, 1)
             love.graphics.print("Slot " .. slot .. " [LOCKED - Buy Holster Upgrade at Hub]", colX + 10, sy + 10)
         elseif weapon then
-            love.graphics.setColor(ItemsData.RARITIES[weapon.rarity].color)
-            love.graphics.print(string.format("[%d] %s", slot, weapon.name), colX + 10, sy + 3)
+            love.graphics.setColor(ItemsData.itemColor(weapon))
+            love.graphics.print(string.format("[%d] %s", slot, ItemFactory.formatName(weapon)), colX + 10, sy + 3)
             love.graphics.setColor(0.75, 0.82, 0.9, 1)
             love.graphics.print(ItemFactory.describeItem(weapon), colX + 10, sy + 18)
             if state.location ~= "planet" then
@@ -114,9 +114,9 @@ local function drawGearSlots(session, colX, startY)
         love.graphics.setColor(0.12, 0.16, 0.24, 0.95)
         love.graphics.rectangle("fill", colX, sy, 360, 35, 4, 4)
 
-        local titleColor = item and ItemsData.RARITIES[item.rarity].color or { 0.55, 0.60, 0.68 }
+        local titleColor = ItemsData.itemColor(item)
         love.graphics.setColor(titleColor)
-        love.graphics.print(slotDef.label .. ": " .. (item and item.name or "NONE"), colX + 10, sy + 3)
+        love.graphics.print(slotDef.label .. ": " .. (item and ItemFactory.formatName(item) or "NONE"), colX + 10, sy + 3)
         if item then
             love.graphics.setColor(0.75, 0.82, 0.9, 1)
             love.graphics.print(ItemFactory.describeItem(item), colX + 10, sy + 18)
@@ -242,8 +242,8 @@ local function drawBackpackColumn(session, x, y, width, colX)
 
             elseif entry.kind == "item" then
                 local item = entry.item
-                love.graphics.setColor(ItemsData.RARITIES[item.rarity].color)
-                love.graphics.print(item.name, colX + 10, ry + 3)
+                love.graphics.setColor(ItemsData.itemColor(item))
+                love.graphics.print(ItemFactory.formatName(item), colX + 10, ry + 3)
                 love.graphics.setColor(0.75, 0.82, 0.9, 1)
                 love.graphics.print(ItemFactory.describeItem(item), colX + 10, ry + 18)
 

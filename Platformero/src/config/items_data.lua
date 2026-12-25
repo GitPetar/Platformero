@@ -1,15 +1,55 @@
--- Data tables for rarities (exponent 0.5 curve), elements, weapons (with mass & penetration),
--- weight-classed armor (Armor Rating = TotalMass * ArmorQuality), tech, grappling hooks, and loaners.
+-- Data tables for elements, weapons (with mass & penetration), weight-classed armor
+-- (decoupled ArmorQuality + Mass), tech, grappling hooks, and loaners.
+-- NO discrete rarity tiers: gear is ranked strictly by continuous Power Rating,
+-- with higher-power drops occurring naturally less often via a Pareto heavy tail.
 local ItemsData = {}
 
--- Rarity multipliers follow the exponent 0.5 progression curve (rarity ^ 0.5).
-ItemsData.RARITIES = {
-    { name = "Common",    color = { 0.78, 0.82, 0.86 }, mult = 1.00 }, -- 1^0.5
-    { name = "Uncommon",  color = { 0.30, 0.88, 0.48 }, mult = 1.41 }, -- 2^0.5
-    { name = "Rare",      color = { 0.24, 0.72, 1.00 }, mult = 1.73 }, -- 3^0.5
-    { name = "Epic",      color = { 0.76, 0.42, 1.00 }, mult = 2.00 }, -- 4^0.5
-    { name = "Legendary", color = { 1.00, 0.76, 0.18 }, mult = 2.24 }, -- 5^0.5
+local POWER_COLOR_STOPS = {
+    { scale = 0.85, color = { 0.68, 0.72, 0.78 } }, -- Loaner / worn industrial steel
+    { scale = 1.00, color = { 0.82, 0.86, 0.90 } }, -- Baseline standard issue
+    { scale = 1.40, color = { 0.30, 0.88, 0.48 } }, -- Field-upgraded emerald
+    { scale = 1.90, color = { 0.24, 0.76, 1.00 } }, -- High-output cyan
+    { scale = 2.60, color = { 0.78, 0.42, 1.00 } }, -- Overclocked violet
+    { scale = 3.50, color = { 1.00, 0.78, 0.20 } }, -- Radiant solar gold
 }
+
+-- Smooth continuous color readout derived from an item's Power scale (no discrete rarity tiers).
+function ItemsData.colorForPowerScale(powerScale)
+    local s = powerScale or 1.0
+    if s <= POWER_COLOR_STOPS[1].scale then
+        return POWER_COLOR_STOPS[1].color
+    end
+    for i = 1, #POWER_COLOR_STOPS - 1 do
+        local a = POWER_COLOR_STOPS[i]
+        local b = POWER_COLOR_STOPS[i + 1]
+        if s <= b.scale then
+            local t = (s - a.scale) / (b.scale - a.scale)
+            return {
+                a.color[1] + (b.color[1] - a.color[1]) * t,
+                a.color[2] + (b.color[2] - a.color[2]) * t,
+                a.color[3] + (b.color[3] - a.color[3]) * t,
+            }
+        end
+    end
+    return POWER_COLOR_STOPS[#POWER_COLOR_STOPS].color
+end
+
+-- Safe color helper that works on both new Power-ranked items and legacy saved items.
+function ItemsData.itemColor(item)
+    if not item then
+        return { 0.55, 0.60, 0.68 }
+    end
+    if item.powerScale then
+        return ItemsData.colorForPowerScale(item.powerScale)
+    end
+    if item.power then
+        return ItemsData.colorForPowerScale(math.sqrt(math.max(0.1, item.power)))
+    end
+    if item.value and item.value > 0 then
+        return ItemsData.colorForPowerScale(math.sqrt(item.value / 65))
+    end
+    return POWER_COLOR_STOPS[2].color
+end
 
 ItemsData.ELEMENTS = {
     { id = "kinetic", name = "Kinetic", color = { 0.88, 0.92, 0.96 } },

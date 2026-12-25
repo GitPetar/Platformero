@@ -1,5 +1,37 @@
 # TODO
 
+## Completed (v0.16.0)
+- [x] Uncoupled creature & weapon PNGs and built pure mathematical 2-bone IK `src/assets/skeleton_rig.lua` + vector `src/entities/skeleton_renderer.lua` (Player, Hub NPCs, Raiders, Guardians, Stalkers, Drones, Sovereign Architect Boss, all weapon archetypes).
+- [x] Implemented `2^(1/10)` Gear Levels (`[Lv.X]` UI badges everywhere), `ArmorMass = ARMOR_SLOT_MASS * Random(1, 5) * P_item^0.25`, and `EnergyCostPerShot = WEAPON_BASE_ENERGY_DRAW * P_item^0.25 * Random(1, 5) / FiringRate`.
+- [x] Implemented Token-Leveled Enemy Scaling (`vit/str/bat/acc` random tokens, gearless naked `mass`/`dmg`, enemy `acc` crits, `Q/Pen ~ P^0.5`, normalized `EnemyPower = RewardBudget = 25` at Lv.1).
+- [x] Built declarative `src/config/loot_tables.lua` and unified 5-Step Pareto Loot Pipeline (`AVERAGE_PARETO_DISTRIBUTION_BONUS = 2.0`, max-affordable-level gear forging, `100%` Loot planet-power chests, `50%` sticker charge).
+
+## Next Up / Future Ideas
+- [ ] **Per-Bone Sprite Skin Overlays**: Attach curated PNG skin/armor/uniform layers onto the locked `skeleton_rig.lua` bone transforms (all 62 files preserved in `assets/`).
+- [ ] **Multi-Slot Armor Expansion**: Mirror *Epic Adventure System*'s chest/legs/helm/boots/arms/shoulders slot weights using `ARMOR_SLOT_MASS` shares.
+
+## Completed (v0.15.0)
+- [x] Decoupled `Battery (bat)` so it strictly scales `maxEnergy` and `energyRegen` (`2^(bat/10)`), never bullet speed or per-shot damage.
+- [x] Tied ALL weapons (ranged & melee) and alt-abilities strictly to their energy cost (`DAMAGE_PER_ENERGY = 2.0`), with legacy save migration.
+- [x] Set `RECOIL_MOMENTUM_SCALE = 1.0` and added `Physics.resolvePairCollision` so weapon recoil and entity collisions obey exact 1:1 conservation of momentum.
+- [x] Fixed enemy collision resistance: forwarded real projectile `(vx, vy)` knockback direction, launched light enemies on high-speed ram, and tuned `COLLISION_ENERGY_TO_DAMAGE = 0.0000016`.
+- [x] Increased `PROJECTILE_AIR_DRAG` to `0.0012` for visible aerodynamic slowdown over distance.
+- [x] Removed pre-roll rounding in `firePrimary`/`rollCrit`, routed Volt chain lightning through `EnemyAI.damageEnemy` mitigation + `50%–150%` roll, and added unit tests covering all of the above.
+
+## Completed (v0.14.0)
+- [x] Resolved all 9 `XXX` markers in `formulas.md` and synced every constant digit-for-digit with `src/config/constants.lua`.
+- [x] Nonlinear `PieceQuality = 15 * (Value / 65)^0.5` matching `Value ~ Power ~ Quality^2`.
+- [x] Removed all hard velocity caps (`PROJECTILE_MAX_SPEED`, `MAX_HORIZONTAL_SPEED`, `MAX_FALL_SPEED`), speed/jump floors (`ARMOR_MIN_SPEED_RATIO`, `PLAYER_MIN_JUMP_SPEED`, `massRatio` `1.40`, grapple CD `0.22`), and safe speeds (`COLLISION_SAFE_*`).
+- [x] Added pure quadratic projectile drag + `10 px` continuous swept ray/segment anti-tunneling collision (with piercing `hitIds`).
+- [x] Replaced discrete rarity tiers (`Common..Legendary`) with continuous unbounded Pareto Power ranking (`GEAR_DROP_TAIL_EXPONENT = 2.0`) and smooth color interpolation.
+- [x] Added symmetric `0.5 * rate` pre-shot windup + `0.5 * rate` post-shot recovery attack animation & charge/kickback weapon visuals.
+- [x] Fixed recoil across all weapons & alts (Newton's Third Law `pellets * m * v * SCALE`, moved firing before `Physics.step`, `recoilLockTimer` + Strength/crouch bracing) and replaced `blink` teleport with physics dash impulse.
+- [x] Added Crouch (`[S]` / `down`: `52 -> 30 px` hitbox, `-34 -> -20 px` shoulder, ceiling clearance, `2.5×` bracing, `p_crouch.png` & `p_crouch_attack.png`, HUD state).
+- [x] Deleted stale `physics_body.lua` / `physics_collision.lua`, added mandatory post-prompt doc-sync rule to root & project `AGENTS.md`, and expanded `--test`.
+
+## Next Up / Proposed
+- [ ] **Uniform Modular Humanoids (Shared Skeleton + Layered Skins)**: Implement `src/assets/humanoid_rig.lua` + `src/entities/humanoid_renderer.lua` so Player, Raiders, Guardians, and Hub NPCs share 1 articulated 6-bone rig (`backArm`, `backLeg`, `torso`, `head`, `frontLeg`, `frontArm`) with swappable skin/hair/armor/uniform layers (awaiting user sign-off on art direction).
+
 ## Completed (v0.13.0)
 - [x] Switched collision Penetration to mass scaling (`Constants.COLLISION_PEN_PER_KG = BASE_PENETRATION / PLAYER_MASS`, `Physics.collisionPenetrationFromMass`): wall/floor/ceiling hits scale with self mass; creature-to-creature rams scale with opposing creature mass.
 - [x] Added high-Quality wall-slam protection (`Q = 100,000` never bypassed) and heavy-vs-light rammer Penetration tests to `--test`.

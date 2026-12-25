@@ -42,7 +42,7 @@ end
 -- Generates a shop inventory bounded strictly by `budget` (sticker pixels).
 function VendorStock.generateStock(seed, threatLevel, budgetOverride)
     local threat = math.max(1, math.min(5, threatLevel or 1))
-    local budget = budgetOverride or math.floor(Constants.VENDOR_BASE_BUDGET * math.pow(threat, Constants.PROGRESSION_EXPONENT) + 0.5)
+    local budget = budgetOverride or math.floor(Constants.VENDOR_BASE_BUDGET * math.pow(threat, 1.0) + 0.5)
     local remaining = budget
     local rng = Random.new(seed or 404)
     local counts = { weapon = 0, armor = 0, grapple = 0, tech = 0 }
@@ -83,11 +83,11 @@ function VendorStock.generateStock(seed, threatLevel, budgetOverride)
             counts[chosen.id] = counts[chosen.id] + 1
             remaining = remaining - sticker
         else
-            -- One retry at rarity 1 so tight remainders can still stock an affordable piece
-            local fallback = chosen.id == "weapon" and ItemFactory.makeWeapon(itemSeed + 1, 1, 1, false)
-                or (chosen.id == "armor" and ItemFactory.makeArmor(itemSeed + 1, 1, 1)
-                or (chosen.id == "grapple" and ItemFactory.makeGrappleHook(itemSeed + 1, 1, 1, false)
-                or ItemFactory.makeTech(itemSeed + 1, 1, 1)))
+            -- One retry at baseline power 1.0 so tight remainders can still stock an affordable piece
+            local fallback = chosen.id == "weapon" and ItemFactory.makeWeapon(itemSeed + 1, 1, 1.0, false)
+                or (chosen.id == "armor" and ItemFactory.makeArmor(itemSeed + 1, 1, 1.0)
+                or (chosen.id == "grapple" and ItemFactory.makeGrappleHook(itemSeed + 1, 1, 1.0, false)
+                or ItemFactory.makeTech(itemSeed + 1, 1, 1.0)))
             local fbSticker = math.max(1, fallback.value or 60)
             if fbSticker <= remaining then
                 items[#items + 1] = fallback

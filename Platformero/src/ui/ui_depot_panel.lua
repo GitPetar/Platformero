@@ -90,8 +90,8 @@ function UIDepotPanel.drawVendorStock(session, x, y, width, currentThreat)
         love.graphics.setColor(0.12, 0.16, 0.24, 0.95)
         love.graphics.rectangle("fill", x, ry, width, 36, 4, 4)
 
-        love.graphics.setColor(ItemsData.RARITIES[item.rarity].color)
-        love.graphics.print(item.name, x + 8, ry + 3)
+        love.graphics.setColor(ItemsData.itemColor(item))
+        love.graphics.print(ItemFactory.formatName(item), x + 8, ry + 3)
         love.graphics.setColor(0.76, 0.84, 0.92, 1)
         love.graphics.print(ItemFactory.describeItem(item), x + 8, ry + 19)
 
