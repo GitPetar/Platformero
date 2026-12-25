@@ -15,22 +15,21 @@ All formulas are driven by named constants—**zero magic numbers**, **zero hard
 
 | Constant | Value | Role |
 | ----- | ----- | ----- |
-| `PLAYER_BASE_HP` | `100` | Base player & equal-tier creature HP |
-| `PLAYER_BASE_ENERGY` | `100` | Base suit energy capacity at `bat = 0` |
-| `PLAYER_BASE_ENERGY_REGEN` | `28 EN/s` | Base suit energy regen/sec at `bat = 0` (scales by `2^(bat/10)`) |
+| `HP_BASE` | `100` | Base creature HP |
+| `ENERGY_BASE` | `100` | Base suit energy capacity at `bat = 0` |
+| `ENERGY_REGEN_PER_SECOND_BASE` | `BASE_ENERGY / 1/6` | Base suit energy regen/sec at `bat = 0` (scales by `2^(bat/10)`) |
 | `DAMAGE_PER_ENERGY` | `2.0` | Strict energy-to-damage proportionality (`1 EN` spent = `2.0` raw shot energy) |
-| `TARGET_HITS_TO_KILL` | `3` | Average hits to kill when all attributes, Pen & Armor Quality are equal |
-| `TARGET_HIT_INTERVAL` | `1.0 s` | Average seconds per hit (`3 hits × 1.0 s = 3.0 s` equal fight) |
+| `AVERAGE_FIGHT_DURATION` | `3` | Average hits to kill when all attributes, Pen & Armor Quality are equal |
+| `BASE_ATTACK_INTERVAL` | `1.0 s` | Average seconds per hit |
 | `DAMAGE_ROLL_MIN` / `MAX` | `0.50` / `1.50` | Post-mitigation damage roll bounds (mean `= 1.00`) |
-| `BATTERY_BASE_POWER` | `2 * 100 / (3 * 1.0) = 66.67` | Baseline weapon Energy/sec so equal-tier 50% share yields 3-hit kills |
-| `WEAPON_BASE_ENERGY_PER_SEC` | `66.67 / 2.0 = 33.33 EN/s` | Baseline Suit Energy draw per second for standard weapons |
-| `RAW_LEVEL1_POWER` | `66.67 * 200 = 13,333.33` | Unnormalized Level-1 creature `DPS × EHP` reference |
-| `LEVEL1_POWER_ANCHOR` | `25.0` | Normalized Level-1 `EnemyPower = RewardBudget` (`4` kills → `100 XP`) |
-| `GEAR_LEVEL_POWER_STEP` | `2^(1/10) ≈ 1.07177` | Exact `2^(1/10)` power multiplier per Gear Level (`P_item(L) = 2^((L - 1) / 10)`) |
-| `GEAR_STAT_EXPONENT` | `0.25` | Single-axis gear scaling for `ArmorMass` & `WeaponEnergyCost/Damage` (`P_item^0.25`) |
+| `WEAPON_BASE_ENERGY_SPENT_PER_SEC` | `BASE_ENERGY / AVERAGE_FIGHT_DURATION` | Baseline Suit Energy draw per second for standard weapons |
+| `WEAPON_BASE_ENERGY_SPENT_PER_SHOT` | `WEAPON_BASE_ENERGY_SPENT_PER_SEC * BASE_ATTACK_INTERVAL` |
+| `POWER_STEP` | `2^(1/5) ≈ 1.07177` | Average power multiplier per Level |
+| `GEAR_LEVEL_POWER_STEP` | `POWER_STEP^0.5` | Exact `2^(1/10)` power multiplier per Gear Level (`P_item(L) = 2^((L - 1) / 10)`) |
+| `GEAR_LEVEL_MASS_EXPONENT` | `0.25` | Gear scaling for `ArmorMass` (`P_item^0.25`) |
+| `GEAR_LEVEL_ENERGY_COST_EXPONENT` | `0.25` | Gear scaling for `WeaponEnergyCost` (`P_item^0.25`) |
 | `GEAR_RANDOM_ROLL_MIN` / `MAX` / `MEAN` | `1.0` / `5.0` / `3.0` | `Random(1, 5)` roll for Armor weight & Weapon energy draw |
-| `ARMOR_SLOT_MASS` | `12.5 kg` | Full-body armor base slot mass (`12.5–62.5 kg` at Lv.1, mean `37.5 kg`) |
-| `WEAPON_BASE_ENERGY_DRAW` | `33.33 / 3.0 = 11.11 EN/s` | Per-roll baseline energy draw so mean `3.0` preserves `66.67 DPS` |
+| `ARMOR_MASS_BASE` | `CREATURE_MASS_BASE * GEAR_POWER_STEP` | Full-body armor base mass |
 | `LOOT_PARETO_ALPHA` | `2.0` | 5-Step Pareto Loot tail exponent (`AVERAGE_PARETO_DISTRIBUTION_BONUS = 2.0`) |
 | `LOOT_UNIFORM_ROLL_MAX` | `2.0 / 2.0 = 1.0` | Uniform roll ceiling `[0, 200% / AVG_PARETO]` so `E[U * Pareto] = 1.00` |
 | `CHEST_SUPPLY` / `VAULT` / `BOSS_POWER_MULT` | `1.5` / `3.2` / `6.0` | Chest reward budget multipliers relative to Planet Power |
