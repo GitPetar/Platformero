@@ -1,7 +1,9 @@
--- Data tables for elements, weapons (with mass & penetration), weight-classed armor
--- (decoupled ArmorQuality + Mass), tech, grappling hooks, and loaners.
--- NO discrete rarity tiers: gear is ranked strictly by continuous Power Rating,
--- with higher-power drops occurring naturally less often via a Pareto heavy tail.
+-- Data tables for elements, weapons (Gun + Laser Gun), weight-classed armor
+-- (decoupled ArmorQuality + Mass), force-limited grappling hooks, and loaners.
+-- NO discrete rarity tiers: gear is ranked strictly by continuous Power Rating.
+-- Thrusters/Tech, Melee weapons, and Special/Alt weapon attacks removed for now.
+local Constants = require("src.config.constants")
+
 local ItemsData = {}
 
 local POWER_COLOR_STOPS = {
@@ -46,7 +48,7 @@ function ItemsData.itemColor(item)
         return ItemsData.colorForPowerScale(math.sqrt(math.max(0.1, item.power)))
     end
     if item.value and item.value > 0 then
-        return ItemsData.colorForPowerScale(math.sqrt(item.value / 65))
+        return ItemsData.colorForPowerScale(math.sqrt(item.value / Constants.GEAR_BASE_VALUE))
     end
     return POWER_COLOR_STOPS[2].color
 end
@@ -63,35 +65,42 @@ ItemsData.PREFIXES = {
     "Hyper", "Aegis", "Apex", "Solar", "Quantum",
 }
 
--- Each weapon defines projectile mass (projMass) and Armor Penetration (pen).
--- Higher projMass increases knockback share M_p / (M_p + M_t); higher pen punches through high AR.
+-- Two core weapon archetypes (zero melee, zero alt attacks):
+--   1. Gun       (ballistic): affected by gravity, lower drag, heavier slug -> long-range energy retention + knockback.
+--   2. Laser Gun (energy):    zero gravity, higher drag + linear dissipation, low mass -> flat trajectory + close/mid precision.
 ItemsData.RANGED_TYPES = {
-    { sub = "pistol",   name = "Pistol",          bulk = 1, dmg = 14, pen = 18, projMass = 1.5,  rate = 0.24, energy = 5,  speed = 760,  pellets = 1, spread = 0.04, pierce = false, blast = 0 },
-    { sub = "rifle",    name = "Pulse Rifle",     bulk = 2, dmg = 18, pen = 22, projMass = 2.0,  rate = 0.15, energy = 7,  speed = 820,  pellets = 1, spread = 0.05, pierce = false, blast = 0 },
-    { sub = "scatter",  name = "Scattergun",      bulk = 2, dmg = 11, pen = 14, projMass = 3.2,  rate = 0.58, energy = 16, speed = 640,  pellets = 5, spread = 0.24, pierce = false, blast = 0 },
-    { sub = "railgun",  name = "Railgun",         bulk = 3, dmg = 52, pen = 42, projMass = 3.5,  rate = 0.82, energy = 24, speed = 1150, pellets = 1, spread = 0.01, pierce = true,  blast = 0 },
-    { sub = "launcher", name = "Plasma Launcher", bulk = 3, dmg = 44, pen = 24, projMass = 14.0, rate = 0.76, energy = 22, speed = 500,  pellets = 1, spread = 0.03, pierce = false, blast = 68 },
-}
-
-ItemsData.RANGED_ALTS = {
-    { id = "grenade", name = "Frag Lob",        energy = 26, cd = 2.6, desc = "Arcing explosive grenade" },
-    { id = "burst",   name = "Overdrive Burst", energy = 24, cd = 2.2, desc = "Rapid 4-shot high-speed volley" },
-    { id = "emp",     name = "EMP Nova",        energy = 28, cd = 3.2, desc = "Radial shock + cryo slow" },
-    { id = "recoil",  name = "Phase Recoil",    energy = 20, cd = 1.9, desc = "Heavy slug + backward dash" },
-}
-
-ItemsData.MELEE_TYPES = {
-    { sub = "blade",  name = "Vibro-Blade",    bulk = 1, dmg = 22, pen = 26, projMass = 4.0,  rate = 0.25, reach = 56, arc = 1.6,  knock = 150 },
-    { sub = "sword",  name = "Broadsword",     bulk = 2, dmg = 36, pen = 24, projMass = 8.0,  rate = 0.44, reach = 74, arc = 2.3,  knock = 240 },
-    { sub = "spear",  name = "Energy Spear",   bulk = 2, dmg = 32, pen = 34, projMass = 6.0,  rate = 0.36, reach = 96, arc = 0.75, knock = 190 },
-    { sub = "hammer", name = "Gravity Hammer", bulk = 3, dmg = 58, pen = 18, projMass = 26.0, rate = 0.68, reach = 78, arc = 2.0,  knock = 380 },
-}
-
-ItemsData.MELEE_ALTS = {
-    { id = "parry",     name = "Aegis Parry",    energy = 15, cd = 2.0, desc = "0.6s shield reflecting shots" },
-    { id = "blink",     name = "Blink Strike",   energy = 22, cd = 2.4, desc = "Dash-cleave toward cursor" },
-    { id = "slam",      name = "Shockwave Slam", energy = 24, cd = 2.8, desc = "Radial AoE blast + knockback" },
-    { id = "whirlwind", name = "Whirlwind",      energy = 20, cd = 2.2, desc = "360-deg spinning double hit" },
+    {
+        sub = "gun",
+        name = "Gun",
+        projectileType = "ballistic",
+        bulk = 2,
+        pen = Constants.BASE_NAKED_PENETRATION,
+        projMass = Constants.GUN_BULLET_MASS,
+        rate = 1.0,
+        pellets = 1,
+        spread = 0.03,
+        pierce = false,
+        blast = 0,
+        gravityScale = 1.0,
+        drag = Constants.PROJECTILE_AIR_DRAG,
+        linearDrag = 0,
+    },
+    {
+        sub = "laser",
+        name = "Laser Gun",
+        projectileType = "energy",
+        bulk = 2,
+        pen = Constants.BASE_NAKED_PENETRATION,
+        projMass = Constants.ENERGY_BULLET_MASS,
+        rate = 1.0,
+        pellets = 1,
+        spread = 0.015,
+        pierce = false,
+        blast = 0,
+        gravityScale = 0.0,
+        drag = Constants.ENERGY_BULLET_AIR_DRAG,
+        linearDrag = 0,
+    },
 }
 
 -- Weight-classed armor profiles:
@@ -103,7 +112,7 @@ ItemsData.ARMOR_PROFILES = {
         id = "light",
         weightClass = "Light",
         names = { "Recon Rig", "Scout Weave" },
-        mass = 15,         -- Total 90 kg -> nimble, modest AR
+        mass = 15,
         bulk = 1,
         baseValue = 65,
         baseHP = 12,
@@ -113,7 +122,7 @@ ItemsData.ARMOR_PROFILES = {
         id = "medium",
         weightClass = "Medium",
         names = { "Vanguard Plate", "Nebula Exo-Suit" },
-        mass = 35,         -- Total 110 kg -> balanced mobility & AR
+        mass = 35,
         bulk = 2,
         baseValue = 80,
         baseHP = 22,
@@ -123,7 +132,7 @@ ItemsData.ARMOR_PROFILES = {
         id = "heavy",
         weightClass = "Heavy",
         names = { "Aegis Carapace", "Titan Frame" },
-        mass = 75,         -- Total 150 kg (2x base mass) -> fortress AR, rewards Strength!
+        mass = 75,
         bulk = 3,
         baseValue = 95,
         baseHP = 34,
@@ -131,14 +140,8 @@ ItemsData.ARMOR_PROFILES = {
     },
 }
 
-ItemsData.TECH_LIST = {
-    { id = "doublejump", name = "Thruster Pack",   desc = "Adds mid-air Double Jump [Space]" },
-    { id = "dash",       name = "Blink Dash Unit", desc = "Invulnerable pulse dash [Shift]" },
-    { id = "hover",      name = "Grav-Hover Jets", desc = "Hold [Space] in air to hover" },
-    { id = "magboots",   name = "Mag-Boost Boots", desc = "+18% speed, jump boost & Dash [Shift]" },
-}
-
--- Grappling hook archetypes (equip in the dedicated Grapple slot, fire with [F] or Middle Click)
+-- Force-limited grappling hook archetypes (pullForce in Newtons -> a_winch = pullForce / body.mass).
+-- For reference, a naked 75 kg player weighs 75 * 1140 = 85,500 N; a 150 kg armored player weighs 171,000 N.
 ItemsData.GRAPPLE_TYPES = {
     {
         id = "cable",
@@ -146,6 +149,7 @@ ItemsData.GRAPPLE_TYPES = {
         bulk = 1,
         range = 260,
         pullSpeed = 460,
+        pullForce = 250000,
         launchSpeed = 950,
         cooldown = 0.55,
         color = { 0.82, 0.88, 0.95 },
@@ -155,7 +159,8 @@ ItemsData.GRAPPLE_TYPES = {
         name = "Heavy Winch Hook",
         bulk = 2,
         range = 240,
-        pullSpeed = 560,
+        pullSpeed = 520,
+        pullForce = 360000,
         launchSpeed = 920,
         cooldown = 0.68,
         color = { 0.96, 0.72, 0.24 },
@@ -166,6 +171,7 @@ ItemsData.GRAPPLE_TYPES = {
         bulk = 1,
         range = 350,
         pullSpeed = 430,
+        pullForce = 225000,
         launchSpeed = 1020,
         cooldown = 0.50,
         color = { 0.36, 0.94, 0.72 },
@@ -175,7 +181,8 @@ ItemsData.GRAPPLE_TYPES = {
         name = "Mag-Grapple Rig",
         bulk = 1,
         range = 310,
-        pullSpeed = 520,
+        pullSpeed = 500,
+        pullForce = 300000,
         launchSpeed = 1140,
         cooldown = 0.38,
         color = { 0.34, 0.86, 1.00 },
@@ -184,10 +191,9 @@ ItemsData.GRAPPLE_TYPES = {
 
 -- Loaner armory catalog (charged to Pixels or Debt; returned to armory on death)
 ItemsData.LOANER_CATALOG = {
-    { slotType = "weapon",  kind = "ranged", sub = "pistol",  name = "Loaner Sidearm",    rent = 20 },
-    { slotType = "weapon",  kind = "melee",  sub = "sword",   name = "Loaner Broadsword", rent = 35 },
-    { slotType = "weapon",  kind = "ranged", sub = "scatter", name = "Loaner Scattergun", rent = 50 },
-    { slotType = "grapple", kind = "cable",  sub = "cable",   name = "Loaner Cable Hook", rent = 25 },
+    { slotType = "weapon",  kind = "ranged", sub = "gun",   name = "Loaner Gun",        rent = 20 },
+    { slotType = "weapon",  kind = "ranged", sub = "laser", name = "Loaner Laser Gun",  rent = 35 },
+    { slotType = "grapple", kind = "cable",  sub = "cable", name = "Loaner Cable Hook", rent = 25 },
 }
 
 return ItemsData

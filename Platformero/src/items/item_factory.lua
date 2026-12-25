@@ -9,6 +9,7 @@
 --   ShotEnergy = EnergyCostPerShot * DAMAGE_PER_ENERGY
 --   ArmorQuality = ARMOR_BASE_QUALITY_BONUS * (StickerValue / GEAR_BASE_VALUE)^0.5
 --   WeaponPenetration = template.pen * P_item
+--   GrapplePullForce = template.pullForce * P_item^0.25
 -- =============================================================================
 
 local Constants = require("src.config.constants")
@@ -24,7 +25,6 @@ local SLOT_BASE_STICKER = {
     weapon  = Constants.GEAR_BASE_VALUE,
     armor   = Constants.GEAR_BASE_VALUE,
     grapple = 70,
-    tech    = 80,
 }
 
 function ItemFactory.baseStickerForSlot(slotType)
@@ -42,7 +42,7 @@ function ItemFactory.levelFromPower(itemPower)
     return math.max(1, math.floor(1 + 10 * (math.log(p) / LOG2) + 1e-9))
 end
 
--- Returns P_item^0.25 used by ArmorMass and Weapon EnergyCost/Damage.
+-- Returns P_item^0.25 used by ArmorMass, Weapon EnergyCost/Damage, and Grapple PullForce.
 function ItemFactory.statScaleFromPower(itemPower)
     return math.pow(math.max(0.1, itemPower or 1.0), Constants.GEAR_STAT_EXPONENT)
 end
@@ -68,7 +68,6 @@ function ItemFactory.highestLevelForBudget(maxStickerValue, baseSticker)
     end
     local pMax = math.sqrt(budget / base)
     local level = ItemFactory.levelFromPower(pMax)
-    -- Verify exact rounded sticker fits strictly within maxStickerValue
     while level > 1 and ItemFactory.stickerValueForLevel(level, base) > budget do
         level = level - 1
     end
@@ -127,19 +126,34 @@ local function rollUniform1To5(rng)
     return Constants.GEAR_RANDOM_ROLL_MIN + rng:next() * (Constants.GEAR_RANDOM_ROLL_MAX - Constants.GEAR_RANDOM_ROLL_MIN)
 end
 
+-- Generates a ranged weapon (Gun or Laser Gun). No melee weapons or alt attacks.
 function ItemFactory.makeWeapon(seed, basePower, minPowerBonus, isLoaner, forcedKind, forcedSub, forcedLevel, forcedDrawRoll)
     local rng = Random.new(seed)
     local level, itemPower = resolveLevelAndPower(rng, basePower, minPowerBonus, isLoaner, forcedLevel)
     local pQuarter = ItemFactory.statScaleFromPower(itemPower)
     local drawRoll = forcedDrawRoll or (isLoaner and 2.5 or rollUniform1To5(rng))
-    local kind = forcedKind or (rng:next() < 0.55 and "ranged" or "melee")
     local element = rng:pick(ItemsData.ELEMENTS)
     local prefix = isLoaner and "Loaner" or rng:pick(ItemsData.PREFIXES)
+    local template = findTemplateByField(ItemsData.RANGED_TYPES, "sub", forcedSub) or rng:pick(ItemsData.RANGED_TYPES)
 
-    local weapon = {
+    local pellets = math.max(1, template.pellets or 1)
+    local firingRate = 1.0 / template.rate
+    -- Exact user formulas:
+    --   Starter gun spends BASE_BATTERY / 3 = 33.333... per shot at rate = 1.0s (exact float!)
+    --   Weapon Penetration = 2^(level/10) * BASE_NAKED_PENETRATION - BASE_NAKED_PENETRATION
+    local levelScale = math.pow(2, level / 10)
+    local energyCost = (Constants.BASE_BATTERY / Constants.AVERAGE_FIGHT_DURATION) * template.rate
+    local energyPerShot = energyCost * Constants.DAMAGE_PER_ENERGY
+    local energyPerProj = energyPerShot / pellets
+    local weaponPen = levelScale * Constants.BASE_NAKED_PENETRATION - Constants.BASE_NAKED_PENETRATION
+
+    return {
         id = ItemIds.next(),
         slotType = "weapon",
-        kind = kind,
+        kind = "ranged",
+        sub = template.sub,
+        projectileType = template.projectileType,
+        name = prefix .. " " .. element.name .. " " .. template.name,
         level = level,
         power = itemPower,
         powerScale = itemPower,
@@ -148,63 +162,25 @@ function ItemFactory.makeWeapon(seed, basePower, minPowerBonus, isLoaner, forced
         element = element.id,
         elemName = element.name,
         elemColor = element.color,
+        bulk = template.bulk,
+        firingRate = firingRate,
+        rate = template.rate,
+        energy = energyCost,
+        energyPerShot = energyPerShot,
+        energyPerProj = energyPerProj,
+        damage = energyPerProj,
+        penetration = weaponPen,
+        projMass = template.projMass,
+        gravityScale = template.gravityScale,
+        drag = template.drag,
+        linearDrag = template.linearDrag or 0,
+        pellets = pellets,
+        spread = template.spread,
+        pierce = template.pierce,
+        blast = template.blast or 0,
         isLoaner = isLoaner and true or false,
+        value = isLoaner and 0 or ItemFactory.stickerValueForLevel(level, ItemFactory.baseStickerForSlot("weapon")),
     }
-
-    if kind == "ranged" then
-        local template = findTemplateByField(ItemsData.RANGED_TYPES, "sub", forcedSub) or rng:pick(ItemsData.RANGED_TYPES)
-        local altAbility = rng:pick(ItemsData.RANGED_ALTS)
-        weapon.sub = template.sub
-        weapon.name = prefix .. " " .. element.name .. " " .. template.name
-        weapon.bulk = template.bulk
-        local pellets = math.max(1, template.pellets or 1)
-        local firingRate = 1.0 / template.rate
-        -- EnergyCostPerShot = WEAPON_BASE_ENERGY_DRAW * P_item^0.25 * Random(1, 5) / FiringRate
-        weapon.firingRate = firingRate
-        weapon.rate = template.rate
-        weapon.energy = math.max(1, math.floor((Constants.WEAPON_BASE_ENERGY_DRAW * pQuarter * drawRoll) / firingRate + 0.5))
-        weapon.energyPerShot = weapon.energy * Constants.DAMAGE_PER_ENERGY
-        weapon.energyPerProj = weapon.energyPerShot / pellets
-        weapon.damage = math.max(1, math.floor(weapon.energyPerProj + 0.5))
-        weapon.penetration = math.max(1, math.floor(template.pen * itemPower * (isLoaner and 0.90 or 1.0) + 0.5))
-        weapon.projMass = template.projMass
-        weapon.speed = template.speed
-        weapon.pellets = template.pellets
-        weapon.spread = template.spread
-        weapon.pierce = template.pierce
-        weapon.blast = template.blast
-        weapon.altId = altAbility.id
-        weapon.altName = altAbility.name
-        weapon.altEnergy = math.max(1, math.floor(altAbility.energy * pQuarter * (drawRoll / Constants.GEAR_RANDOM_ROLL_MEAN) + 0.5))
-        weapon.altCd = altAbility.cd
-        weapon.altDesc = altAbility.desc
-    else
-        local template = findTemplateByField(ItemsData.MELEE_TYPES, "sub", forcedSub) or rng:pick(ItemsData.MELEE_TYPES)
-        local altAbility = rng:pick(ItemsData.MELEE_ALTS)
-        weapon.sub = template.sub
-        weapon.name = prefix .. " " .. element.name .. " " .. template.name
-        weapon.bulk = template.bulk
-        local firingRate = 1.0 / template.rate
-        weapon.firingRate = firingRate
-        weapon.rate = template.rate
-        weapon.energy = math.max(1, math.floor((Constants.WEAPON_BASE_ENERGY_DRAW * pQuarter * drawRoll) / firingRate + 0.5))
-        weapon.energyPerShot = weapon.energy * Constants.DAMAGE_PER_ENERGY
-        weapon.energyPerProj = weapon.energyPerShot
-        weapon.damage = math.max(1, math.floor(weapon.energyPerShot + 0.5))
-        weapon.penetration = math.max(1, math.floor(template.pen * itemPower * (isLoaner and 0.90 or 1.0) + 0.5))
-        weapon.projMass = template.projMass
-        weapon.reach = math.floor(template.reach * math.pow(itemPower, 0.25) + 0.5)
-        weapon.arc = template.arc
-        weapon.knock = template.knock
-        weapon.altId = altAbility.id
-        weapon.altName = altAbility.name
-        weapon.altEnergy = math.max(1, math.floor(altAbility.energy * pQuarter * (drawRoll / Constants.GEAR_RANDOM_ROLL_MEAN) + 0.5))
-        weapon.altCd = altAbility.cd
-        weapon.altDesc = altAbility.desc
-    end
-
-    weapon.value = isLoaner and 0 or ItemFactory.stickerValueForLevel(level, ItemFactory.baseStickerForSlot("weapon"))
-    return weapon
 end
 
 function ItemFactory.makeArmor(seed, basePower, minPowerBonus, forcedWeightId, forcedLevel, forcedWeightRoll)
@@ -230,9 +206,13 @@ function ItemFactory.makeArmor(seed, basePower, minPowerBonus, forcedWeightId, f
     local profile = findTemplateByField(ItemsData.ARMOR_PROFILES, "id", weightId) or ItemsData.ARMOR_PROFILES[1]
     local armorName = rng:pick(profile.names)
 
-    local armorMass = math.max(1, math.floor(Constants.ARMOR_SLOT_MASS * weightRoll * pQuarter + 0.5))
+    -- Exact user formulas:
+    --   Armor_Quality = 2^(level/10) * BASE_NAKED_ARMOR - BASE_NAKED_ARMOR
+    --   Armor_Mass    = 2^(level/10) * BASE_CREATURE_MASS - BASE_CREATURE_MASS
+    local levelScale = math.pow(2, level / 10)
+    local armorMass = levelScale * Constants.BASE_CREATURE_MASS - Constants.BASE_CREATURE_MASS
+    local armorQuality = levelScale * Constants.BASE_NAKED_ARMOR - Constants.BASE_NAKED_ARMOR
     local value = ItemFactory.stickerValueForLevel(level, ItemFactory.baseStickerForSlot("armor"))
-    local armorQuality = ItemFactory.armorQualityFromValue(value)
 
     return {
         id = ItemIds.next(),
@@ -248,41 +228,23 @@ function ItemFactory.makeArmor(seed, basePower, minPowerBonus, forcedWeightId, f
         bulk = profile.bulk,
         mass = armorMass,
         armorQuality = armorQuality,
-        maxHP = math.floor((12 + weightRoll * 4.5) * pQuarter + 0.5),
-        maxEnergy = math.floor((22 - weightRoll * 2.2) * pQuarter + 0.5),
+        maxHP = 0,
+        maxEnergy = 0,
         value = value,
-    }
-end
-
-function ItemFactory.makeTech(seed, basePower, minPowerBonus, forcedLevel)
-    local rng = Random.new(seed)
-    local level, itemPower = resolveLevelAndPower(rng, basePower, minPowerBonus, false, forcedLevel)
-    local template = rng:pick(ItemsData.TECH_LIST)
-
-    return {
-        id = ItemIds.next(),
-        slotType = "tech",
-        techId = template.id,
-        name = template.name,
-        desc = template.desc,
-        level = level,
-        power = itemPower,
-        powerScale = itemPower,
-        threat = math.max(1, math.floor(basePower or 1)),
-        bulk = 1,
-        value = ItemFactory.stickerValueForLevel(level, ItemFactory.baseStickerForSlot("tech")),
     }
 end
 
 function ItemFactory.makeGrappleHook(seed, basePower, minPowerBonus, isLoaner, forcedId, forcedLevel)
     local rng = Random.new(seed)
     local level, itemPower = resolveLevelAndPower(rng, basePower, minPowerBonus, isLoaner, forcedLevel)
+    local pQuarter = ItemFactory.statScaleFromPower(itemPower)
     local template = findTemplateByField(ItemsData.GRAPPLE_TYPES, "id", forcedId) or rng:pick(ItemsData.GRAPPLE_TYPES)
     local prefix = isLoaner and "Loaner " or ""
 
-    -- Smooth uncapped power-law scaling (cooldown approaches 0 asymptotically, never capped/negative).
+    -- Smooth uncapped power-law scaling; pullForce scales with P_item^0.25 (matching ArmorMass growth)
     local range = math.floor(template.range * math.pow(itemPower, 0.35) + 0.5)
-    local pullSpeed = math.floor(template.pullSpeed * math.pow(itemPower, 0.40) + 0.5)
+    local pullSpeed = math.floor(template.pullSpeed * math.pow(itemPower, 0.30) + 0.5)
+    local pullForce = math.floor((template.pullForce or Constants.GRAPPLE_BASE_PULL_FORCE) * pQuarter + 0.5)
     local launchSpeed = math.floor(template.launchSpeed * math.pow(itemPower, 0.35) + 0.5)
     local cooldown = math.floor((template.cooldown / math.sqrt(itemPower)) * 100 + 0.5) / 100
 
@@ -298,6 +260,7 @@ function ItemFactory.makeGrappleHook(seed, basePower, minPowerBonus, isLoaner, f
         bulk = template.bulk,
         range = range,
         pullSpeed = pullSpeed,
+        pullForce = pullForce,
         launchSpeed = launchSpeed,
         cooldown = cooldown,
         color = template.color,
@@ -314,11 +277,9 @@ function ItemFactory.makeGearAtMaxBudget(seed, category, maxStickerValue)
         return nil
     end
     if slot == "weapon" then
-        return ItemFactory.makeWeapon(seed, 1, 1.0, false, nil, nil, level)
+        return ItemFactory.makeWeapon(seed, 1, 1.0, false, "ranged", nil, level)
     elseif slot == "armor" then
         return ItemFactory.makeArmor(seed, 1, 1.0, nil, level)
-    elseif slot == "tech" then
-        return ItemFactory.makeTech(seed, 1, 1.0, level)
     else
         return ItemFactory.makeGrappleHook(seed, 1, 1.0, false, nil, level)
     end
@@ -328,10 +289,8 @@ function ItemFactory.rollRandomGear(seed, basePower, minPowerBonus)
     local roll = math.random()
     if roll < 0.56 then
         return ItemFactory.makeWeapon(seed, basePower, minPowerBonus)
-    elseif roll < 0.74 then
+    elseif roll < 0.84 then
         return ItemFactory.makeArmor(seed, basePower, minPowerBonus)
-    elseif roll < 0.88 then
-        return ItemFactory.makeTech(seed, basePower, minPowerBonus)
     else
         return ItemFactory.makeGrappleHook(seed, basePower, minPowerBonus)
     end
@@ -351,8 +310,9 @@ function ItemFactory.describeItem(item)
     local lvlLabel = "LV " .. level
     if item.slotType == "weapon" then
         local pen = item.penetration or Constants.BASE_PENETRATION
+        local modeTag = (item.projectileType == "energy" or item.sub == "laser") and "LASER (0G)" or "BALLISTIC"
         local energyLabel = "EN:" .. tostring(item.energy or 0)
-        return string.format("%s | DMG %d | PEN %d | %s | RMB:%s", lvlLabel, item.damage, pen, energyLabel, item.altName)
+        return string.format("%s | %s | DMG %d | PEN %d | %s", lvlLabel, modeTag, item.damage, pen, energyLabel)
     elseif item.slotType == "armor" then
         local mass = item.mass or 25
         local pieceQuality = ItemFactory.armorQualityFromValue(item.value or Constants.GEAR_BASE_VALUE)
@@ -363,10 +323,9 @@ function ItemFactory.describeItem(item)
         local spdPct = math.floor(math.sqrt(Constants.PLAYER_MASS / totalMass) * 100 + 0.5)
         local classLabel = item.weightClass or "Standard"
         return string.format("%s | %s +%dkg | +Q %.1f | MIT %d%% | %d%% SPD", lvlLabel, classLabel, mass, pieceQuality, mitPct, spdPct)
-    elseif item.slotType == "tech" then
-        return string.format("%s | %s | Bulk %d", lvlLabel, item.desc, item.bulk)
     elseif item.slotType == "grapple" then
-        return string.format("%s | Range %dpx | Pull %d | CD %.2fs", lvlLabel, item.range, item.pullSpeed, item.cooldown)
+        local forceKN = math.floor(((item.pullForce or Constants.GRAPPLE_BASE_PULL_FORCE) / 1000) + 0.5)
+        return string.format("%s | Range %dpx | Force %dkN | CD %.2fs", lvlLabel, item.range, forceKN, item.cooldown)
     end
     return ""
 end

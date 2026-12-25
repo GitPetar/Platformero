@@ -22,7 +22,7 @@ function GameState.new(seed)
         statPoints = 0,
         -- Symmetric 2x2 Power Attributes (each point multiplies its dimension by 2^(1/10)):
         -- EHP: vit (HP), str (Move/Jump Energy -> Armor Mass)
-        -- DPS: bat (Battery -> Shot Energy), acc (Accuracy -> Crit Rating)
+        -- DPS: bat (Max EN & Regen), acc (Accuracy -> Crit Rating)
         stats = { vit = 0, str = 0, bat = 0, acc = 0 },
         maxWeaponSlots = 1,
         maxBackpackBulk = 14,
@@ -39,15 +39,14 @@ function GameState.new(seed)
             },
         },
         weaponSlots = {
-            [1] = ItemFactory.makeWeapon(seed + 11, 1, 1, false, "ranged", "pistol", 1, 3.0),
+            [1] = ItemFactory.makeWeapon(seed + 11, 1, 1, false, "ranged", "gun", 1, 3.0),
         },
         equipped = {
             armor = ItemFactory.makeArmor(seed + 22, 1, 1, "light", 1, 1.4),
-            tech = ItemFactory.makeTech(seed + 33, 1, 1, 1),
             grapple = ItemFactory.makeGrappleHook(seed + 55, 1, 1, false, "cable", 1),
         },
         backpack = {
-            { kind = "item", item = ItemFactory.makeWeapon(seed + 44, 1, 1, false, "melee", "sword", 1, 3.0) },
+            { kind = "item", item = ItemFactory.makeWeapon(seed + 44, 1, 1, false, "ranged", "laser", 1, 3.0) },
         },
         impound = {},
         vendorStocks = {},
@@ -61,7 +60,7 @@ function GameState.new(seed)
     }
 end
 
--- Ensures loaded saves have all expected fields, migrated v0.8.0 stats, and synced item IDs.
+-- Ensures loaded saves have all expected fields, migrated v0.17.0 items, and synced item IDs.
 function GameState.normalizeLoaded(state)
     state.equipped = state.equipped or {}
     state.weaponSlots = state.weaponSlots or {}
@@ -78,6 +77,9 @@ function GameState.normalizeLoaded(state)
     state.stats.bat = state.stats.bat ~= nil and state.stats.bat or ((state.stats.pwr or 0) + (state.stats.cap or 0))
     state.stats.acc = state.stats.acc ~= nil and state.stats.acc or 0
 
+    -- Remove deprecated thruster/tech slot cleanly on load
+    state.equipped.tech = nil
+
     Keybinds.ensure(state)
     if state.grappleMigrated == nil then
         state.grappleMigrated = true
@@ -87,7 +89,10 @@ function GameState.normalizeLoaded(state)
     end
 
     local function migrateItem(item)
-        if not item then return end
+        if not item then return nil end
+        if item.slotType == "tech" then
+            return nil
+        end
         ItemIds.syncAtLeast(item.id)
         if not item.power then
             item.power = item.value and item.value > 0 and math.max(1.0, math.sqrt(item.value / Constants.GEAR_BASE_VALUE)) or 1.0
@@ -100,7 +105,37 @@ function GameState.normalizeLoaded(state)
         end
         if item.slotType == "armor" and item.value and item.value > 0 then
             item.armorQuality = ItemFactory.armorQualityFromValue(item.value)
+        elseif item.slotType == "grapple" then
+            if not item.pullForce then
+                local pQuarter = ItemFactory.statScaleFromPower(item.power)
+                item.pullForce = math.floor(Constants.GRAPPLE_BASE_PULL_FORCE * pQuarter + 0.5)
+            end
         elseif item.slotType == "weapon" then
+            if item.kind == "melee" then
+                return nil
+            end
+            item.kind = "ranged"
+            item.altId = nil
+            item.altName = nil
+            item.altEnergy = nil
+            item.altCd = nil
+            item.altDesc = nil
+            if item.sub ~= "gun" and item.sub ~= "laser" then
+                item.sub = "gun"
+            end
+            if item.sub == "laser" then
+                item.projectileType = "energy"
+                item.gravityScale = 0.0
+                item.drag = Constants.ENERGY_BULLET_AIR_DRAG
+                item.linearDrag = 0
+                item.projMass = item.projMass or Constants.ENERGY_BULLET_MASS
+            else
+                item.projectileType = "ballistic"
+                item.gravityScale = 1.0
+                item.drag = Constants.PROJECTILE_AIR_DRAG
+                item.linearDrag = 0
+                item.projMass = item.projMass or Constants.GUN_BULLET_MASS
+            end
             local targetShotE = item.energyPerShot or (Constants.BATTERY_BASE_POWER * (item.rate or 0.5) * (item.powerScale or 1.0))
             item.energy = math.max(1, math.floor(targetShotE / Constants.DAMAGE_PER_ENERGY + 0.5))
             item.energyPerShot = item.energy * Constants.DAMAGE_PER_ENERGY
@@ -108,22 +143,38 @@ function GameState.normalizeLoaded(state)
             item.energyPerProj = item.energyPerShot / pellets
             item.damage = math.max(1, math.floor(item.energyPerProj + 0.5))
         end
+        return item
     end
 
     for i = 1, 3 do
-        migrateItem(state.weaponSlots[i])
+        state.weaponSlots[i] = migrateItem(state.weaponSlots[i])
     end
-    for _, slotName in ipairs({ "armor", "tech", "grapple" }) do
-        migrateItem(state.equipped[slotName])
+    if not state.weaponSlots[1] then
+        state.weaponSlots[1] = ItemFactory.makeWeapon((state.seed or 1) + 11, 1, 1, false, "ranged", "gun", 1, 3.0)
     end
-    for _, entry in ipairs(state.backpack) do
+    for _, slotName in ipairs({ "armor", "grapple" }) do
+        state.equipped[slotName] = migrateItem(state.equipped[slotName])
+    end
+    for i = #state.backpack, 1, -1 do
+        local entry = state.backpack[i]
         if entry.kind == "item" then
-            migrateItem(entry.item)
+            local migrated = migrateItem(entry.item)
+            if not migrated then
+                table.remove(state.backpack, i)
+            else
+                entry.item = migrated
+            end
         end
     end
-    for _, entry in ipairs(state.impound) do
+    for i = #state.impound, 1, -1 do
+        local entry = state.impound[i]
         if entry and entry.item then
-            migrateItem(entry.item)
+            local migrated = migrateItem(entry.item)
+            if not migrated then
+                table.remove(state.impound, i)
+            else
+                entry.item = migrated
+            end
         end
     end
     return state

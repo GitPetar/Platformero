@@ -184,13 +184,14 @@ function Physics.integrateForces(body, dt, gravityOverride)
     body.fx = 0
     body.fy = 0
 
-    -- 2. Aerodynamic drag: implicit denominator guarantees stability at any speed
-    --    and produces a natural physical terminal velocity with zero hard clamps.
+    -- 2. Mass-scaled aerodynamic drag: F_drag = k1*v + k2*v^2 => a_drag = F_drag / m.
+    --    At PLAYER_MASS (75 kg) dragMassScale == 1.0; heavier bodies carry greater inertia.
     local dragCoeff = body.drag
     local linearDrag = body.linearDrag
     if dragCoeff > 0 or linearDrag > 0 then
         local speed = math.sqrt(body.vx * body.vx + body.vy * body.vy)
-        local damping = 1 / (1 + (linearDrag + dragCoeff * speed) * safeDt)
+        local dragMassScale = Constants.PLAYER_MASS * invMass
+        local damping = 1 / (1 + (linearDrag + dragCoeff * speed) * dragMassScale * safeDt)
         body.vx = body.vx * damping
         body.vy = body.vy * damping
     end
@@ -217,16 +218,17 @@ local function solveTetherConstraint(body, dt)
     local dist = math.sqrt(outX * outX + outY * outY)
 
     local reelSpeed = safeNum(tether.reelSpeed, 0)
+    local pullForce = math.max(0, safeNum(tether.pullForce, Constants.GRAPPLE_BASE_PULL_FORCE))
     local minLen = tether.minLength or Constants.GRAPPLE_MIN_ROPE_LENGTH
     local maxLen = tether.maxLength or 350
+    local invMass = 1 / body.mass
 
-    -- Adjust rope length from winch input (W reels in, S lets out).
-    if reelSpeed > 0 then
-        -- Tighten any slack immediately when reeling in so pull feels crisp.
-        local baseLen = math.min(tether.length, dist)
-        tether.length = math.max(minLen, baseLen - reelSpeed * dt)
-    elseif reelSpeed < 0 then
+    -- Letting out slack (S) extends rope length; reeling in (W) takes up slack cleanly
+    -- without shortening tether.length ahead of actual physical pull distance.
+    if reelSpeed < 0 then
         tether.length = math.min(maxLen, tether.length - reelSpeed * dt)
+    elseif reelSpeed > 0 and dist < tether.length then
+        tether.length = math.max(minLen, dist)
     end
 
     if dist < 0.001 then
@@ -237,50 +239,55 @@ local function solveTetherConstraint(body, dt)
     local nx = outX / dist
     local ny = outY / dist
 
-    -- Apply optional tangential swing pump force along perpendicular to rope.
+    -- Apply optional tangential swing pump force along perpendicular to rope (F = m * a).
     local pumpForce = safeNum(tether.tangentialForce, 0)
     if pumpForce ~= 0 then
         local tx, ty = ny, -nx
         if tx < 0 then tx, ty = -tx, -ty end
-        local invMass = 1 / body.mass
         body.vx = body.vx + (tx * pumpForce * invMass) * dt
         body.vy = body.vy + (ty * pumpForce * invMass) * dt
         tether.tangentialForce = 0
     end
 
-    -- Solve taut rope / winch constraint purely via velocity projection.
-    local isReelingIn = reelSpeed > 0 and dist > minLen
-    if dist >= tether.length - 1.0 or isReelingIn then
+    -- Force-limited Newtonian winch motor: a_winch = pullForce / body.mass, capped at -reelSpeed.
+    -- Heavier bodies accelerate slower and cannot vertically hoist if body.mass * g > pullForce.
+    local isReelingIn = reelSpeed > 0 and dist > minLen and pullForce > 0
+    if isReelingIn then
+        local radialVel = body.vx * nx + body.vy * ny
+        if radialVel > -reelSpeed then
+            local maxDelta = (pullForce * invMass) * dt
+            local needed = (-reelSpeed) - radialVel -- negative (inward)
+            local delta = math.max(needed, -maxDelta)
+            body.vx = body.vx + nx * delta
+            body.vy = body.vy + ny * delta
+        end
+    end
+
+    -- Passive non-stretching steel cable constraint (purely geometric; never pulls inward by itself).
+    if dist >= tether.length - 1.0 then
         tether.isTaut = true
 
         local radialVel = body.vx * nx + body.vy * ny -- >0 moving away, <0 moving toward anchor
         local stretch = math.max(0, dist - tether.length)
-
-        -- Desired radial velocity: negative when winch is reeling in, plus Baumgarte stretch recovery.
-        local targetRadial = isReelingIn and (-reelSpeed) or 0
-        local correctionVel = math.min(260, stretch * 10)
-        local desiredRadial = targetRadial - correctionVel
+        local correctionVel = math.min(Constants.GRAPPLE_MAX_CORRECTION_SPEED, stretch * Constants.GRAPPLE_STRETCH_CORRECTION_RATE)
+        local desiredRadial = -correctionVel
 
         if radialVel > desiredRadial then
             local deltaRadial = desiredRadial - radialVel
-            -- Winch motor accelerates smoothly into pull; passive taut rope snaps outward velocity cleanly.
-            if isReelingIn and radialVel <= 0 then
-                local motorBlend = math.min(1, dt * 22)
-                deltaRadial = deltaRadial * motorBlend
-            end
             body.vx = body.vx + nx * deltaRadial
             body.vy = body.vy + ny * deltaRadial
         end
 
-        -- Gentle rope swing damping so heavy swings carry natural momentum.
+        -- Mass-scaled rope air damping (heavier swings conserve more momentum).
         local ropeDamp = tether.damping or Constants.GRAPPLE_SWING_DAMPING
         if ropeDamp > 0 then
-            local factor = 1 / (1 + ropeDamp * dt)
+            local effDamp = ropeDamp * (Constants.PLAYER_MASS * invMass)
+            local factor = 1 / (1 + effDamp * dt)
             body.vx = body.vx * factor
             body.vy = body.vy * factor
         end
     else
-        tether.isTaut = false
+        tether.isTaut = isReelingIn
     end
 end
 

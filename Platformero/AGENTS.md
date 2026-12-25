@@ -97,3 +97,5 @@ Every file has one clear job and short, plain-English functions:
 - Preserve all 62 art & audio files in `assets/`.
 - Do not add mining or base-building mechanics.
 - Preserve `64x64` humanoid frames and `32x32` tiles.
+
+- **v0.18.0 Invariant:** ALL movement (walking, jumping, falling, drag, grapple winch/swing, enemy movement/jumps/flight, knockback, hazard repulsion) MUST take `mass` into account with zero magic numbers. Only `gun` (ballistic) and `laser` (energy, 0G, higher drag, 50 px/s despawn) weapons exist; thrusters/tech, melee, and alt-fire are removed for now.

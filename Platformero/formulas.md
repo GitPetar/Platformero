@@ -1,3 +1,10 @@
+## v0.18.0 Addendum — Unified OOP Creature Hierarchy & 1:1 Kinetic Energy Scale
+- **Single Kinetic Energy Conversion**: `KINETIC_ENERGY_TO_DAMAGE = 0.0000016` ($K = 1 / 0.0000016 = 625{,}000	ext{ kg}\cdot	ext{px}^2/	ext{s}^2$ per damage). Bullets, wall slams, falls, creature rams, and knockback all use the exact same conversion constant.
+- **Pure Quadratic Bullet Drag**: Both Gun (`drag = 0.0012`, `grav = 1140`) and Laser Gun (`drag = 0.0032`, `grav = 0`) use `linearDrag = 0` and despawn on hit or at `speed <= 50 px/s`.
+- **OOP `Creature` Hierarchy (`src/entities/creature.lua`)**:
+  - `GearedCreature` (Player, Raider, Vault Guardian, Sovereign Architect): `shotEnergy = weapon.energy * DAMAGE_PER_ENERGY`; `bat` scales `maxEnergy` & `energyRegen` only.
+  - `GearlessCreature` (Stalker, Drone): `nakedMass = baseMass * P_item(L)^0.25`, `nakedQuality = BASE_ARMOR_QUALITY + ARMOR_BASE_QUALITY_BONUS * qWeight * P_item(L)`, `naturalPen = BASE_PENETRATION * penWeight * P_item(L)`, `shotEnergy = baseAttackEnergy * DAMAGE_PER_ENERGY * 2^(bat/10)`.
+
 # Starstrider — Canonical Formula & Invariant Specification (v0.16.0)
 
 This document is the **single mathematical source of truth** for **Starstrider // Corporate Frontier**. Every combat, physics, progression, and economy calculation in the codebase must match these equations and constants digit-for-digit. Use Section 8 (**Drift-Check Audit Checklist**) to verify that future changes have not strayed from the design pillars.
@@ -320,3 +327,17 @@ Both **enemies** and **planet-power chests** (`src/config/loot_tables.lua`, `src
 * [x] **Symmetric `0.5 * rate` Windup + `0.5 * rate` Recovery**: Slow firearms telegraph visibly while preserving exact `DPS = energyPerShot / rate`.
 * [x] **Newton's Third Law Recoil & Crouch**: All projectile weapons/alts recoil symmetrically; crouching lowers hitbox (`52 -> 30 px`) and braces recoil (`2.5×`).
 * [x] **Knockback ↔ Wall-Slam Energy Conservation**: Uncapped `knockbackSpeedFromEnergy` roundtrips identically into wall-slam raw damage.
+
+---
+
+## v0.17.0 Addendum — Universal Newtonian Physics & Ballistic vs. Energy Projectiles
+
+- **Force-Limited Grapple Winch:** $a_{\text{winch}} = \frac{F_{\text{pull}}}{m_{\text{body}}}$ (capped at `reelSpeed`), with $F_{\text{pull}} = F_{\text{base}} \cdot P_{\text{item}}^{0.25}$ (`140 kN` Cable, `195 kN` Heavy Winch, `128 kN` Longline, `165 kN` Mag-Grapple). Vertical hoisting requires $F_{\text{pull}} > m_{\text{body}} g$.
+- **Mass-Scaled Aerodynamic Drag:** $d_{\text{eff}} = (k_1 + k_2 v) \cdot \frac{M_{\text{player}}}{m_{\text{body}}}$ so heavier bodies carry greater inertia ($a_d \propto 1/m$).
+- **Enemy Motor & Jump:** `motorMassRatio` $= \frac{m_{\text{base}} \sqrt{\text{strMult}}}{m_{\text{total}}}$, $v_{\text{jump}} = \sqrt{\frac{2 E_{\text{jump}}}{m_{\text{total}}}}$.
+- **Symmetric Inelastic Knockback ($x + y = 1$):** Both `EnemyAI.damageEnemy` and `PlayerCombat.damagePlayer` split incoming energy into direct damage $x = \frac{M_t}{M_p + M_t}$ and knockback energy $E_{\text{kb}} = y E$ converted via `Physics.knockbackSpeedFromEnergy(E_kb, M_t)` along the incoming velocity vector.
+- **Galilean Projectile Velocity:** $\vec{v}_{\text{proj}} = \vec{v}_{\text{muzzle}} + 1.0 \cdot \vec{v}_{\text{shooter}}$.
+- **Ballistic Gun vs. Laser Gun:**
+  - **Gun:** $g = 1140\text{ px/s}^2$, $k_2 = 0.0012$, $k_1 = 0$, $m_p = 2.5$.
+  - **Laser Gun:** $g = 0$, $k_2 = 0.0032$, $k_1 = 1.80$, $m_p = 0.45$.
+  - **Natural Despawn:** Hit (wall/creature) or $|\vec{v}| \le 50\text{ px/s}$ (`PROJECTILE_MIN_SPEED`).

@@ -1,3 +1,49 @@
+## v0.19.0 — Exact Float Vitals, Continuous Battery Regen & Exact AR = (Q/(Pen+Q)) * Mass * 0.01
+- **Core Constants (`src/config/constants.lua`)**: `BASE_HP = 100`, `BASE_BATTERY = 100` (exact floats internally, displayed as integers on HUD), `AVERAGE_FIGHT_DURATION = 3`, `BASE_BATTERY_REGEN_PER_SEC = 1/6` (continuous, never pauses while shooting), `BASE_CREATURE_MASS = 100`, `BASE_NAKED_ARMOR = 1`, `BASE_NAKED_PENETRATION = 1`, `ARMOR_RATING_PER_KG_MULTIPLIER = 0.01`.
+- **Exact Armor Rating & Mitigation (`src/entities/creature.lua`)**:
+  - `AR = (Total_Armor_Quality / (Penetration + Total_Armor_Quality)) * Total_Armor_Mass * ARMOR_RATING_PER_KG_MULTIPLIER`
+  - `Damage(final) = Damage / AR`
+- **Exact Level-Scaled Gear (`src/items/item_factory.lua`, `src/config/items_data.lua`)**:
+  - Starter Gun: spends `BASE_BATTERY / 3` (`33.333...`) energy per shot at `1.0s` rate; `Weapon_Penetration = 2^(level/10) * BASE_NAKED_PENETRATION - BASE_NAKED_PENETRATION`.
+  - Armor: `Armor_Quality = 2^(level/10) * BASE_NAKED_ARMOR - BASE_NAKED_ARMOR`, `Armor_Mass = 2^(level/10) * BASE_CREATURE_MASS - BASE_CREATURE_MASS`.
+
+## v0.18.1 — Playtest Tuning: Zero Gun DoT, Equal Lv.1 Power, 3-Second TTK, Playable Bullet Speed & Snappy Grapple
+- **Removed Gun DoT (`src/entities/enemy_ai.lua`)**: Stripped plasma burn DoT and burn tick loop completely; elemental types only tint impact visuals.
+- **Equal Lv.1 Enemy Power & Restored 3-Second TTK (`constants.lua`, `item_factory.lua`, `enemy_spawner.lua`)**:
+  - Set `PLAYER_BASE_ENERGY_REGEN = 33.33 EN/s` (`66.67` sustained DPS), `BASE_ARMOR_QUALITY = 8`, `ARMOR_BASE_QUALITY_BONUS = 8`, and removed free `armor.maxHP` so Vitality owns HP.
+  - Calibrated **Player, Raider, Stalker, and Drone** to the exact same Lv.1 `Power ≈ 25.0` anchor and `~2.8–3.4s` Time-To-Kill.
+- **Playable Bullet Speeds + 1:1 Bullet = Collision Damage + Safe Normal Jumps (`constants.lua`, `world_simulator.lua`, `enemy_ai.lua`)**:
+  - Set unified `KINETIC_ENERGY_TO_DAMAGE = 0.000008` (`1 Damage = 125,000 kg·px²/s²`), `GUN_BULLET_MASS = 4.0`, `ENERGY_BULLET_MASS = 1.6` → Gun fires at **~1,000 px/s**, Laser Gun at **~1,370 px/s**, and smashing a 50 kg enemy into a wall at 300 px/s deals **18 raw damage** (1:1 Joule-for-Joule with bullets).
+  - Floor landings absorb up to `creature.jumpVel * 1.15` (legs absorb their own jump velocity → 0 damage on normal jumps), while wall slams, ceiling slams, and creature rams keep `safeSpeed = 0` for full kinetic damage.
+- **Snappier Force-Limited Grappling Hook (`constants.lua`, `items_data.lua`)**: Raised `GRAPPLE_BASE_PULL_FORCE` from `140 kN` to `250 kN` (Heavy Winch `360 kN`, Longline `225 kN`, Mag-Grapple `300 kN`) and `GRAPPLE_SWING_FORCE` to `75 kN` — snappy heroic pull at 93 kg while still strictly obeying mass.
+
+## v0.18.0 — Unified OOP Creature Hierarchy, Pure Quadratic Drag & 1:1 Kinetic Energy Parity
+- **Unified OOP `Creature` Hierarchy (`src/entities/creature.lua`)**:
+  - Created a single metatable-based OOP class hierarchy shared by **all** creatures (Player, Raiders, Stalkers, Drones, Vault Guardians, and The Sovereign Architect), eliminating all duplicated stat, mitigation, crit, energy, and knockback formulas.
+  - **`Creature` (Base Class)**: owns `attributeMultiplier`, `damageShare`, `critChance`, `critDamageMultiplier`, `rollPostMitigation`, `rollCrit`, `recalculateStats`, `tickEnergy`, `spendEnergy`, `takeDamage` (unified inelastic $x+y=1$ split + knockback), and `takeCollisionDamage`.
+  - **`GearedCreature` (Player, Raider, Vault Guardian, Sovereign Architect)**: equips real level-matched `ItemFactory` weapons (Gun / Laser Gun) and armor; `bat` strictly scales `maxEnergy` and `energyRegen` (never inflates gun damage), and all enemy ranged attacks spend from their own `energy` pool.
+  - **`GearlessCreature` (Stalker, Drone)**: no guns or armor; naked `mass` (`baseMass * P_item^0.25`), naked `armorQuality`, and natural `penetration` scale cleanly with `level`, while natural shooting/attack power scales directly with Battery (`2^(bat/10)`).
+- **Enemy Normalization & Multi-Pellet Energy Conservation (`enemy_spawner.lua`, `enemy_ai.lua`)**:
+  - Removed free `innateScale` double-dipping and stacked `batMult * pQuarter` damage inflation; Level 1 Raiders now match Level 1 Players (~14–16 shot dmg instead of 70).
+  - Multi-pellet enemy volleys (Vault Guardian 3-shot, Boss 3–5 shot & 12-bolt ring) now divide total `shotEnergy` evenly across pellets and spend from `enemy:spendEnergy()`.
+- **Pure Quadratic Drag & Unified 1:1 Kinetic Energy Scale (`constants.lua`, `projectiles.lua`, `physics.lua`)**:
+  - Removed `ENERGY_BULLET_LINEAR_DRAG` so **all** projectiles (Gun and Laser Gun) obey pure Newtonian quadratic drag only (`linearDrag = 0`).
+  - Unified `KINETIC_ENERGY_TO_DAMAGE = 0.0000016` (`PROJECTILE_KE_SPEED_SCALE = 1 / KINETIC_ENERGY_TO_DAMAGE = 625,000` and `COLLISION_ENERGY_TO_DAMAGE = KINETIC_ENERGY_TO_DAMAGE`) so bullet damage, wall slams, falls, creature rams, and knockback all use the exact same Joule-to-Damage conversion (1:1 Joule-for-Joule).
+
+## [v0.17.0] — 2026-12-25
+### Added & Changed
+- **Universal Newtonian Physics Across ALL Movement (Zero Magic Numbers):**
+  - **Force-Limited Grappling Hook Winch (`src/world/physics.lua`, `src/player/grappling_hook.lua`, `src/config/items_data.lua`):** Replaced the infinite-force kinematic `reelSpeed` override and magic `dt * 22` blend with a real `pullForce` (Newtons, scaled by `P_item^0.25`; e.g., `140 kN` Cable Hook, `195 kN` Heavy Winch Hook) applying `a_winch = pullForce / body.mass` capped at `pullSpeed`. Heavy armor (`m * g > pullForce`) can no longer vertically hoist against gravity on a weak cable hook. Removed flat magic `-95 px/s` jump-release boost in favor of pure mass-scaled `player.jumpVel * GRAPPLE_RELEASE_JUMP_FACTOR`, and scaled rope damping by `PLAYER_MASS / body.mass`.
+  - **Mass-Scaled Aerodynamic Drag (`src/world/physics.lua`):** `Physics.integrateForces` now scales linear and quadratic air drag deceleration by `PLAYER_MASS / body.mass` (`a_drag = F_drag / m`), giving heavy armor realistic inertia and higher terminal velocity while preserving `75 kg` baseline feel.
+  - **Mass-Scaled Enemy Movement & Jumps (`src/entities/enemy_spawner.lua`, `src/entities/enemy_ai.lua`):** Replaced all hardcoded enemy jump (`-370`), ground/air/boss acceleration (`900`/`360`/`650`), friction (`460`), and flying thrust (`520`/`460`) magic numbers with named `Constants` scaled by `motorMassRatio = (baseMass * sqrt(strMult)) / mass` and energy-derived `enemy.jumpVel = sqrt(2 * jumpEnergy / mass)`.
+  - **Symmetric Inelastic Player Knockback & Galilean Velocity Inheritance (`src/player/player_combat.lua`, `src/entities/projectiles.lua`, `src/entities/world_simulator.lua`):** `PlayerCombat.damagePlayer` now mirrors `EnemyAI.damageEnemy` with exact inelastic mass-ratio splitting (`x + y = 1`) and `Physics.knockbackSpeedFromEnergy(E_kb, player.mass)` along the incoming velocity vector (zero hardcoded `13500`/`20500` impulses or fake `-0.68` upward pops). Player projectiles inherit `1.0x` shooter velocity (`PROJECTILE_INHERIT_VELOCITY = 1.0`). Hazard repulsion scales with `HAZARD_REPULSION_ENERGY` and `player.mass`.
+- **Item Cleanup — Gun vs. Laser Gun Only:**
+  - Removed **Thrusters / Tech** (`TECH_LIST`, double-jump, hover, dash, magboots), **Melee Weapons** (`MELEE_TYPES`), and **Special / Alt Weapon Attacks** (`RANGED_ALTS`, `MELEE_ALTS`, `fireAltAbility`) to focus on core ranged physics (legacy saves migrate cleanly on load).
+  - Kept two distinct ranged archetypes in `ItemsData.RANGED_TYPES`:
+    - **Gun (`ballistic`):** Affected by gravity (`GRAVITY_PER_SECOND`), lower drag (`PROJECTILE_AIR_DRAG = 0.0012`), heavier slug (`GUN_BULLET_MASS = 2.5`) for long-range energy retention and strong knockback/recoil.
+    - **Laser Gun (`energy`):** Unaffected by gravity (`grav = 0`), compensated by higher quadratic drag (`ENERGY_BULLET_AIR_DRAG = 0.0032`) + atmospheric linear dissipation (`ENERGY_BULLET_LINEAR_DRAG = 1.80`) and low projectile mass (`ENERGY_BULLET_MASS = 0.45`) for flat close/mid-range precision, low recoil, and energy-scaled beam brightness.
+  - Both bullet types despawn strictly on hit or when speed drops to `<= PROJECTILE_MIN_SPEED` (`50 px/s`) instead of disappearing on an arbitrary short timer.
+
 # Changelog
 
 ## v0.16.0 — 2026-12-25

@@ -53,9 +53,6 @@ function PlayerRenderer.draw(player, gameState, assets, screenX, screenY, aimAng
         recoveryFrac = math.max(0, math.min(1, player.recoveryTimer / player.recoveryTotal))
     end
     local meleeFrac = 0
-    if (player.meleeAnimTimer or 0) > 0 then
-        meleeFrac = 1 - math.max(0, math.min(1, player.meleeAnimTimer / 0.32))
-    end
 
     local pose = SkeletonRig.solveHumanoid({
         x = screenX,
@@ -97,20 +94,7 @@ function PlayerRenderer.draw(player, gameState, assets, screenX, screenY, aimAng
         love.graphics.printf(string.format("SWAP %.1fs", player.swapTimer), screenX - 44, screenY - 90, 88, "center")
     end
 
-    local sOffY = player.crouching and Constants.PLAYER_CROUCH_SHOULDER_Y or Constants.PLAYER_STANDING_SHOULDER_Y
-    if player.parryTimer > 0 then
-        love.graphics.setColor(0.30, 0.92, 1.0, 0.25)
-        love.graphics.arc("fill", screenX, screenY + sOffY + 4, 40, aimAngle - 1.0, aimAngle + 1.0)
-        love.graphics.setLineWidth(3)
-        love.graphics.setColor(0.45, 0.98, 1.0, 0.88)
-        love.graphics.arc("line", screenX, screenY + sOffY + 4, 40, aimAngle - 1.0, aimAngle + 1.0)
-        love.graphics.setLineWidth(1)
-    end
 
-    if player.slashTimer > 0 then
-        love.graphics.setColor(player.slashCol[1], player.slashCol[2], player.slashCol[3], player.slashTimer * 4.2)
-        love.graphics.arc("fill", screenX, screenY + sOffY + 4, player.slashReach, player.slashAngle - player.slashArc * 0.5, player.slashAngle + player.slashArc * 0.5)
-    end
     love.graphics.setColor(1, 1, 1, 1)
 end
 

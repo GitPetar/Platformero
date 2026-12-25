@@ -9,26 +9,45 @@ Constants.WORLD_WIDTH_PIXELS = Constants.WORLD_WIDTH_TILES * Constants.TILE_SIZE
 Constants.WORLD_HEIGHT_PIXELS = Constants.WORLD_HEIGHT_TILES * Constants.TILE_SIZE
 Constants.WORLD_HALF_WIDTH_PIXELS = Constants.WORLD_WIDTH_PIXELS * 0.5
 
--- Core Combat Pacing & Balance Anchors (Zero Magic Numbers)
-Constants.PLAYER_BASE_HP = 100                -- Base player & equal-tier creature HP
-Constants.PLAYER_BASE_ENERGY = 100            -- Base suit energy capacity at bat = 0
-Constants.PLAYER_BASE_ENERGY_REGEN = 28       -- Base suit energy regen/sec at bat = 0 (scales by 2^(bat/10))
-Constants.DAMAGE_PER_ENERGY = 2.0             -- Conservation of Suit Energy: 1 EN spent = 2.0 shot energy output
-Constants.TARGET_HITS_TO_KILL = 3             -- Average hits to kill when all attributes, Pen & AR are equal
-Constants.TARGET_HIT_INTERVAL = 1.0           -- Average seconds per hit (3 hits * 1.0s = 3.0s equal fight)
+-- Core Combat Pacing & Balance Anchors (v0.19.0 — Exact User-Defined Formulas)
+Constants.BASE_HP = 100                       -- Base humanoid HP (stored as float, displayed as integer)
+Constants.BASE_BATTERY = 100                  -- Base humanoid Battery (stored as float, displayed as integer)
+Constants.AVERAGE_FIGHT_DURATION = 3          -- Target equal-tier fight duration (seconds)
+Constants.BASE_BATTERY_REGEN_PER_SEC = 1 / 6  -- BatteryRegen = maxBattery * BASE_BATTERY_REGEN_PER_SEC (continuous, never pauses)
+Constants.BASE_CREATURE_MASS = 100            -- Base humanoid mass (kg)
+Constants.BASE_NAKED_ARMOR = 1                -- Base naked Armor Quality
+Constants.BASE_NAKED_PENETRATION = 1          -- Base naked Penetration
+Constants.ARMOR_RATING_PER_KG_MULTIPLIER = 0.01 -- AR = (TotalQ / (Pen + TotalQ)) * TotalMass * 0.01
+
+-- Compatibility aliases & derived baselines
+Constants.PLAYER_BASE_HP = Constants.BASE_HP
+Constants.PLAYER_BASE_ENERGY = Constants.BASE_BATTERY
+Constants.PLAYER_BASE_ENERGY_REGEN = Constants.BASE_BATTERY * Constants.BASE_BATTERY_REGEN_PER_SEC
+Constants.DAMAGE_PER_ENERGY = 0.5             -- 1 battery -> 0.5 raw damage -> / AR(0.50) = 1.0 post-mitigation dmg/battery (3s kill!)
+Constants.TARGET_HITS_TO_KILL = Constants.AVERAGE_FIGHT_DURATION
+Constants.TARGET_HIT_INTERVAL = 1.0           -- Starter gun: 1 shot/sec, spending BASE_BATTERY / 3 per shot
 Constants.DAMAGE_ROLL_MIN = 0.50              -- Post-mitigation damage roll floor (50%)
 Constants.DAMAGE_ROLL_MAX = 1.50              -- Post-mitigation damage roll ceiling (150%, mean = 100%)
 
--- Equal-tier baseline Battery Power (Energy/sec):
--- With equal Pen & AR (50% damage share), pre-mitigation DPS = 2 * BaseHP / (TargetHits * TargetInterval)
-Constants.BATTERY_BASE_POWER = (2 * Constants.PLAYER_BASE_HP) / (Constants.TARGET_HITS_TO_KILL * Constants.TARGET_HIT_INTERVAL)
-Constants.WEAPON_BASE_ENERGY_PER_SEC = Constants.BATTERY_BASE_POWER / Constants.DAMAGE_PER_ENERGY
-Constants.RAW_LEVEL1_POWER = Constants.BATTERY_BASE_POWER * (Constants.PLAYER_BASE_HP / 0.50)
+Constants.BATTERY_BASE_POWER = (Constants.BASE_BATTERY / Constants.AVERAGE_FIGHT_DURATION) * Constants.DAMAGE_PER_ENERGY
+Constants.WEAPON_BASE_ENERGY_PER_SEC = Constants.BASE_BATTERY / Constants.AVERAGE_FIGHT_DURATION
+-- Lv.1 geared reference: AR = 0.5 * 100 * 2^0.1 * 0.01 = 0.535887, EHP = 100 * 0.535887 = 53.5887, DPS = (100/3)*0.5 = 16.6667
+Constants.RAW_LEVEL1_POWER = Constants.BATTERY_BASE_POWER * (Constants.BASE_HP * (0.5 * math.pow(2, 0.1)))
 Constants.LEVEL1_POWER_ANCHOR = 25.0          -- Normalized Level-1 EnemyPower (= RewardBudget, 4 kills -> 100 XP)
 
--- Projectile Kinetic Energy Physics (Pure quadratic drag, uncapped speed + swept ray collision)
-Constants.PROJECTILE_KE_SPEED_SCALE = 25000   -- Converts Energy/Mass into playable px/s launch speeds
-Constants.PROJECTILE_AIR_DRAG = 0.0012        -- Uniform quadratic air drag (visible deceleration over range)
+-- Unified Kinetic Energy <-> Damage Conversion (SINGLE universal constant for bullets, collisions & knockback!)
+--   1 Damage = 125,000 kg*px^2/s^2  <=>  KINETIC_ENERGY_TO_DAMAGE = 0.000008
+Constants.KINETIC_ENERGY_TO_DAMAGE = 0.000008
+Constants.PROJECTILE_KE_SPEED_SCALE = 1.0 / Constants.KINETIC_ENERGY_TO_DAMAGE -- 125,000 (exact inverse; 1:1 Joule-for-Joule)
+Constants.PROJECTILE_AIR_DRAG = 0.0012        -- Regular ballistic bullet pure quadratic air drag (affected by gravity)
+Constants.ENERGY_BULLET_AIR_DRAG = 0.0032     -- Higher pure quadratic drag for zero-gravity energy/laser bullets
+Constants.PROJECTILE_MIN_SPEED = 50           -- Negligible speed (px/s) at which bullets dissipate naturally
+Constants.PROJECTILE_MAX_LIFE = 30.0          -- Safety ceiling (s) so stalled bullets can never leak memory
+Constants.PROJECTILE_INHERIT_VELOCITY = 1.0   -- Full Galilean shooter velocity addition (zero magic fractions)
+Constants.GUN_BULLET_MASS = 4.0               -- Ballistic slug mass -> ~1,000 px/s visible muzzle speed & punchy knockback
+Constants.ENERGY_BULLET_MASS = 1.6            -- Energy bolt mass -> ~1,480 px/s snappy bolt & lighter knockback
+Constants.ENEMY_PROJ_MASS = 2.0               -- Standard enemy projectile mass for symmetric inelastic knockback
+Constants.ENEMY_PROJ_SPEED = 350              -- Standard enemy projectile launch speed (px/s)
 
 -- Galaxy Distance Scaling & Enemy Power Randomization
 Constants.HUB_DISTANCE_POWER_SCALE = 0.045    -- Enemy Power rises with LY distance from Central Hub (0, 0)
@@ -47,10 +66,10 @@ Constants.GEAR_RANDOM_ROLL_MAX = 5.0
 Constants.GEAR_RANDOM_ROLL_MEAN = 3.0
 Constants.ARMOR_SLOT_MASS = 12.5              -- Full-body armor base slot mass (12.5..62.5 kg at Lv.1, mean 37.5 kg)
 Constants.WEAPON_BASE_ENERGY_DRAW = Constants.WEAPON_BASE_ENERGY_PER_SEC / Constants.GEAR_RANDOM_ROLL_MEAN
-Constants.BASE_ARMOR_QUALITY = 20             -- Naked creature Armor Quality (same unit scale as Penetration)
-Constants.BASE_PENETRATION = 20               -- Naked creature baseline Penetration: QualityShare = Pen / (Pen + Quality)
+Constants.BASE_ARMOR_QUALITY = Constants.BASE_NAKED_ARMOR
+Constants.BASE_PENETRATION = Constants.BASE_NAKED_PENETRATION
 Constants.GEAR_BASE_VALUE = 65                -- Reference sticker value of a Lv.1 (P_item = 1.0) weapon/armor
-Constants.ARMOR_BASE_QUALITY_BONUS = 15       -- PieceQuality at GEAR_BASE_VALUE; scales as (Value / GEAR_BASE_VALUE)^0.5
+Constants.ARMOR_BASE_QUALITY_BONUS = 8        -- PieceQuality at GEAR_BASE_VALUE; scales as (Value / GEAR_BASE_VALUE)^0.5
 Constants.GEAR_DROP_TAIL_EXPONENT = 2.0       -- Pareto tail alpha: P(Bonus >= b) = b^-alpha
 Constants.LOOT_PARETO_ALPHA = 2.0             -- 5-Step Pareto Loot Roll alpha
 Constants.AVERAGE_PARETO_DISTRIBUTION_BONUS = Constants.LOOT_PARETO_ALPHA / (Constants.LOOT_PARETO_ALPHA - 1.0) -- = 2.0
@@ -59,11 +78,11 @@ Constants.CHEST_SUPPLY_POWER_MULT = 1.5       -- Supply chest reward budget vs P
 Constants.CHEST_VAULT_POWER_MULT = 3.2        -- Vault chest reward budget vs Planet Power
 Constants.CHEST_BOSS_POWER_MULT = 6.0         -- Boss cache reward budget vs Planet Power
 
--- Core 2D physics (heavy & weighty Newtonian feel, zero hard velocity caps)
+-- Core 2D Newtonian Physics (ALL movement & drag scale with mass; zero hard velocity caps)
 Constants.GRAVITY_PER_SECOND = 1140
-Constants.PLAYER_MASS = 75                    -- Base kg (TotalMass = 75 + armorMass)
-Constants.PLAYER_AIR_DRAG = 0.00050           -- Quadratic air drag coefficient (yields natural terminal velocity)
-Constants.PLAYER_LINEAR_DRAG = 0.30           -- Gentle linear air resistance near rest
+Constants.PLAYER_MASS = Constants.BASE_CREATURE_MASS -- Base humanoid mass (100 kg)
+Constants.PLAYER_AIR_DRAG = 0.00050           -- Quadratic air drag at PLAYER_MASS (scales inversely by PLAYER_MASS / body.mass)
+Constants.PLAYER_LINEAR_DRAG = 0.30           -- Linear air resistance at PLAYER_MASS (scales inversely by PLAYER_MASS / body.mass)
 Constants.PLAYER_GROUND_ACCEL = 1180          -- Weighty run acceleration (scaled by BaseMass * sqrt(strMult) / TotalMass)
 Constants.PLAYER_GROUND_FRICTION = 1080       -- Weighty stopping/bracing inertia (scaled by BaseMass * sqrt(strMult) / TotalMass)
 Constants.PLAYER_AIR_ACCEL = 540              -- Mid-air steering (conserves slingshot speed!)
@@ -74,9 +93,22 @@ Constants.ENEMY_KNOCKBACK_STUN = 0.28         -- Enemies fly back and bounce off
 Constants.WALL_SLAM_MIN_SPEED = 205           -- Impact speed threshold for wall-slam FX
 Constants.HEAVY_LANDING_SPEED = 360           -- Fall speed that triggers landing dust + camera thud
 
+-- Enemy Newtonian Movement Constants (all scaled by mass; zero hardcoded magic numbers)
+Constants.ENEMY_GROUND_ACCEL = 900            -- Baseline ground acceleration at enemy baseMass
+Constants.ENEMY_AIR_ACCEL = 360               -- Baseline air steering acceleration at enemy baseMass
+Constants.ENEMY_GROUND_FRICTION = 460         -- Baseline ground friction at enemy baseMass
+Constants.ENEMY_BOSS_ACCEL = 650              -- Baseline boss acceleration at boss baseMass
+Constants.ENEMY_FLY_ACCEL_X = 520             -- Baseline horizontal hover thrust at drone baseMass
+Constants.ENEMY_FLY_ACCEL_Y = 460             -- Baseline vertical hover thrust at drone baseMass
+Constants.ENEMY_FLY_MAX_VY = 140              -- Target vertical hover climb speed (px/s)
+Constants.ENEMY_FLY_Y_GAIN = 2.5              -- Proportional altitude tracking gain (1/s)
+Constants.ENEMY_BASE_JUMP_SPEED = 370         -- Baseline enemy jump speed at PLAYER_MASS
+Constants.ENEMY_BASE_JUMP_ENERGY = 0.5 * Constants.PLAYER_MASS * Constants.ENEMY_BASE_JUMP_SPEED * Constants.ENEMY_BASE_JUMP_SPEED
+Constants.HAZARD_REPULSION_ENERGY = 7.0       -- Upward kinetic repulsion energy on hazard contact (mass-scaled)
+
 -- Unified Kinetic Collision Damage (zero safe speed; cushioned solely by % maxHP threshold)
 Constants.TILE_WALL_MASS = 1000000            -- Solid wall/floor/ceiling tile mass (kg) -> M_wall/(M_body+M_wall) ≈ 1.0
-Constants.COLLISION_ENERGY_TO_DAMAGE = 0.0000016 -- Kinetic energy (0.5 * m * v^2) -> raw collision damage (and back for knockback)
+Constants.COLLISION_ENERGY_TO_DAMAGE = Constants.KINETIC_ENERGY_TO_DAMAGE -- Identical to projectile energy scale (1:1 Joule-for-Joule)
 Constants.COLLISION_MIN_HP_RATIO = 0.05       -- Ignore collision damage if post-mitigation damage < 5% of target maxHP
 Constants.COLLISION_PENETRATION = 20          -- Fallback collision penetration (matches BASE_PENETRATION)
 Constants.COLLISION_PEN_PER_KG = Constants.BASE_PENETRATION / Constants.PLAYER_MASS -- Mass-scaled collision Pen (20/75 per kg)
@@ -96,23 +128,21 @@ Constants.PLAYER_RECOIL_GROUND_LOCK = 0.10    -- Brief motor-yield window after 
 Constants.RECOIL_MOMENTUM_SCALE = 1.0         -- Exact 1:1 Newton's Third Law recoil momentum (pellets * m_p * v_0)
 Constants.WEAPON_WINDUP_FRACTION = 0.50       -- Pre-shot attack animation fraction of weapon.rate (0.5 before shot)
 Constants.WEAPON_RECOVERY_FRACTION = 0.50     -- Post-shot recovery animation fraction of weapon.rate (0.5 after shot)
-Constants.MAGBOOTS_SPEED_MULTIPLIER = 1.18
-Constants.MAGBOOTS_JUMP_MULTIPLIER = 1.12
-Constants.PLAYER_DASH_SPEED = 520             -- Unencumbered dash speed (scales by sqrt(BaseMass * strMult / TotalMass))
-Constants.PLAYER_DASH_DURATION = 0.16
-Constants.PLAYER_DASH_COOLDOWN = 1.00
 Constants.COYOTE_TIME_SECONDS = 0.10
 Constants.CATWALK_DROP_DURATION = 0.24
 Constants.WEAPON_SWAP_DURATION = 1.50
 
--- Real Pendulum Grappling Hook physics
+-- Real Newtonian Pendulum & Force-Limited Winch Grappling Hook Physics
 Constants.GRAPPLE_SUBSTEPS = 6
 Constants.GRAPPLE_RETRACT_SPEED = 1450
 Constants.GRAPPLE_MIN_ROPE_LENGTH = 28        -- Shortest reel-in length (px)
-Constants.GRAPPLE_SWING_FORCE = 46000         -- Tangential pump force (N) when pressing A/D on rope
-Constants.GRAPPLE_REEL_OUT_RATIO = 0.65       -- Speed of rappelling down when holding S
-Constants.GRAPPLE_RELEASE_JUMP_FACTOR = 0.92  -- Upward boost added to slingshot velocity on Space
-Constants.GRAPPLE_SWING_DAMPING = 0.10        -- Subtle rope air damping so heavy swings carry momentum
+Constants.GRAPPLE_BASE_PULL_FORCE = 250000    -- Default winch force (N); snappy lift at 93 kg, still fails if m*g > 250 kN!
+Constants.GRAPPLE_SWING_FORCE = 75000         -- Tangential pump force (N) when pressing A/D on rope (a = F / body.mass)
+Constants.GRAPPLE_REEL_OUT_RATIO = 0.65       -- Speed ratio of rappelling down when holding S
+Constants.GRAPPLE_RELEASE_JUMP_FACTOR = 0.92  -- Mass-scaled jump-off factor on Space (-player.jumpVel * factor)
+Constants.GRAPPLE_SWING_DAMPING = 0.10        -- Rope air damping at PLAYER_MASS (scales by PLAYER_MASS / body.mass)
+Constants.GRAPPLE_STRETCH_CORRECTION_RATE = 10 -- Baumgarte passive cable stretch recovery gain (1/s)
+Constants.GRAPPLE_MAX_CORRECTION_SPEED = 260  -- Passive cable stretch recovery velocity cap (px/s)
 
 -- Economy & fuel pricing
 Constants.GLOBAL_CASH_MULTIPLIER = 1

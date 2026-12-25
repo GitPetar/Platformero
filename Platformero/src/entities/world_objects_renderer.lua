@@ -356,22 +356,27 @@ local function drawProjectilesAndEffects(ctx, assets, cameraX, cameraY, screenWi
             local col = proj.color or { 1, 1, 1 }
             local r = proj.r or 4
             local speed = math.sqrt((proj.vx or 0) ^ 2 + (proj.vy or 0) ^ 2)
+            local energyRatio = 1.0
+            if proj.projectileType == "energy" and proj.launchSpeed and proj.launchSpeed > 0 then
+                local ratio = speed / proj.launchSpeed
+                energyRatio = math.max(0.22, math.min(1.0, ratio * ratio))
+            end
 
             if speed > 80 then
-                local tailLen = math.min(24, speed * 0.025)
+                local tailLen = math.min(28, speed * (proj.projectileType == "energy" and 0.032 or 0.025))
                 local tailX = sx - (proj.vx / speed) * tailLen
                 local tailY = sy - (proj.vy / speed) * tailLen
-                love.graphics.setLineWidth(r * 1.3)
-                love.graphics.setColor(col[1], col[2], col[3], 0.45)
+                love.graphics.setLineWidth(r * (proj.projectileType == "energy" and 1.1 or 1.3))
+                love.graphics.setColor(col[1], col[2], col[3], 0.45 * energyRatio)
                 love.graphics.line(sx, sy, tailX, tailY)
                 love.graphics.setLineWidth(1)
             end
 
-            love.graphics.setColor(col[1], col[2], col[3], 0.35)
+            love.graphics.setColor(col[1], col[2], col[3], 0.35 * energyRatio)
             love.graphics.circle("fill", sx, sy, r * 1.9)
-            love.graphics.setColor(col[1], col[2], col[3], 1)
+            love.graphics.setColor(col[1], col[2], col[3], energyRatio)
             love.graphics.circle("fill", sx, sy, r)
-            love.graphics.setColor(1, 1, 1, 0.85)
+            love.graphics.setColor(1, 1, 1, 0.85 * energyRatio)
             love.graphics.circle("fill", sx, sy, math.max(1.5, r * 0.45))
         end
     end

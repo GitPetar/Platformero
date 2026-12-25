@@ -44,7 +44,7 @@ function PlayerDeath.handleDeath(gameState, player, onDeathCallback, assets)
         gameState.weaponSlots[slotIndex] = nil
     end
 
-    for _, slotName in ipairs({ "armor", "tech", "grapple" }) do
+    for _, slotName in ipairs({ "armor", "grapple" }) do
         impoundItem(gameState.equipped[slotName])
         gameState.equipped[slotName] = nil
     end

@@ -27,7 +27,6 @@ local STAT_ROWS = {
 
 local EQUIP_SLOTS = {
     { key = "armor",   label = "ARMOR" },
-    { key = "tech",    label = "TECH" },
     { key = "grapple", label = "GRAPPLE [F]" },
 }
 

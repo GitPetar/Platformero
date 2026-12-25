@@ -53,8 +53,6 @@ function WorldSimulator.update(ctx, gameState, player, dt, input, assets)
         PlayerCombat.updateAttackAnimation(ctx, gameState, player, dt, input.aimAngle, assets, EnemyAI.damageEnemy)
         if input.fire and (player.windupTimer or 0) <= 0 and player.attackCd <= 0 then
             PlayerCombat.beginPrimaryAttack(ctx, gameState, player, weapon, input.aimAngle, assets)
-        elseif input.alt then
-            PlayerCombat.fireAltAbility(ctx, gameState, player, weapon, input.aimAngle, assets, EnemyAI.damageEnemy)
         end
     else
         player.windupTimer = 0
@@ -67,7 +65,6 @@ function WorldSimulator.update(ctx, gameState, player, dt, input, assets)
 
     -- 6. ONE unified physics step: gravity + drag + tether/winch + substepped collision.
     local contact = Physics.step(world, player, dt, {
-        skipForces = player.dashTimer > 0,
         dropThroughPlatforms = player.dropTimer > 0,
     })
 
@@ -90,7 +87,8 @@ function WorldSimulator.update(ctx, gameState, player, dt, input, assets)
     -- Unified kinetic collision damage against solid tiles (zero safe speed; cushioned solely by % maxHP).
     if not world.isHub then
         if contact.landed and contact.impactVy > 0 then
-            local rawFall = Physics.computeImpactDamage(player.mass, Constants.TILE_WALL_MASS, contact.impactVy, 0, contact.floorRestitution)
+            local safeLand = (player.jumpVel or Constants.PLAYER_BASE_JUMP_SPEED) * 1.15
+            local rawFall = Physics.computeImpactDamage(player.mass, Constants.TILE_WALL_MASS, contact.impactVy, safeLand, contact.floorRestitution)
             PlayerCombat.applyCollisionDamage(ctx, gameState, player, rawFall, "FALL", assets)
         end
         if contact.hitWall and math.abs(contact.impactVx) > 0 then
@@ -107,8 +105,11 @@ function WorldSimulator.update(ctx, gameState, player, dt, input, assets)
     end
 
     if contact.touchedHazard then
-        PlayerCombat.damagePlayer(ctx, gameState, player, 12 + world.node.threat * 4, assets, -player.facing, 16000)
-        player.vy = -340
+        PlayerCombat.damagePlayer(ctx, gameState, player, 12 + world.node.threat * 4, assets, 0, 0, Constants.BASE_PENETRATION, 0)
+        local pMass = Physics.getMass(player)
+        local repulseSpeed = Physics.knockbackSpeedFromEnergy(Constants.HAZARD_REPULSION_ENERGY, pMass)
+        Physics.applyImpulse(player, -player.facing * repulseSpeed * 0.45 * pMass, -repulseSpeed * pMass)
+        player.onGround = false
     end
 
     -- Stop simulating if the player just died and warped back to Hospital.

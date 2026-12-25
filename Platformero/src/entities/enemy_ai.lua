@@ -1,8 +1,9 @@
 -- =============================================================================
--- ENEMY AI & DAMAGE (v0.8.0)
--- Applies inelastic mass-ratio Damage/Knockback split, Penetration vs Enemy AR
--- pure % mitigation, Accuracy Crit popups, bonus WALL SLAM impact damage,
--- elemental status effects, and unified Physics.step() movement.
+-- ENEMY AI & COMBAT (v0.18.0 — UNIFIED OOP CREATURE COMBAT)
+-- Delegates energy regeneration, energy spending, mitigation, crits, inelastic
+-- damage/knockback, and collision damage directly to Creature methods.
+-- Multi-pellet enemy volleys divide total shotEnergy across pellets so spread
+-- patterns never silently multiply enemy DPS.
 -- =============================================================================
 
 local Constants = require("src.config.constants")
@@ -11,38 +12,26 @@ local LootBudget = require("src.items.loot_budget")
 local WorldGrid = require("src.world.world_grid")
 local Physics = require("src.world.physics")
 local Effects = require("src.entities.effects")
+local CreatureMod = require("src.entities.creature")
 local PlayerStats = require("src.player.player_stats")
 local PlayerCombat = require("src.player.player_combat")
 
+local Creature = CreatureMod.Creature
+
 local EnemyAI = {}
 
-local function applyElementalEffect(ctx, gameState, player, enemy, damage, element, assets, penetration)
+local function elementalPopupColor(element)
     if element == "plasma" then
-        enemy.burnTimer = 3.0
-        enemy.burnDps = math.max(enemy.burnDps or 0, damage * 0.22)
-        return { 1.0, 0.50, 0.20 }
+        return { 1.0, 0.55, 0.25 }
     elseif element == "cryo" then
-        enemy.slowTimer = 3.0
         return { 0.35, 0.88, 1.0 }
     elseif element == "volt" then
-        local voltColor = { 0.98, 0.95, 0.28 }
-        for _, other in ipairs(ctx.enemies) do
-            if other ~= enemy and other.hp > 0 then
-                local dx = WorldGrid.shortestHorizontalDistance(other.x, enemy.x)
-                local dy = other.y - enemy.y
-                if dx * dx + dy * dy < 150 * 150 then
-                    -- Route through normal mitigation + 50%..150% roll (element = nil prevents infinite chaining)
-                    EnemyAI.damageEnemy(ctx, gameState, player, other, damage * 0.45, 0, 0, nil, assets, penetration, 0, false)
-                    break
-                end
-            end
-        end
-        return voltColor
+        return { 0.98, 0.95, 0.28 }
     end
     return { 1, 0.95, 0.8 }
 end
 
-local function dropEnemyLoot(ctx, gameState, enemy)
+local function handleEnemyDeath(ctx, gameState, player, enemy, assets)
     local threat = ctx.world.node.threat
     local payout = LootBudget.settleKill(enemy, threat)
 
@@ -63,95 +52,50 @@ local function dropEnemyLoot(ctx, gameState, enemy)
     elseif enemy.isBoss then
         if ctx.onToast then ctx.onToast("Vault Guardian defeated! Boss Cache unlocked.") end
     end
-    return payout.xp
+
+    PlayerStats.grantExperience(gameState, player, payout.xp or enemy.xp or 20, ctx, assets)
+    Effects.spawnParticles(ctx, enemy.x, enemy.y - enemy.h * 0.5, { 1.0, 0.55, 0.22 }, enemy.isBoss and 30 or 14, enemy.isBoss and 280 or 190)
+    Effects.spawnSpriteFx(ctx, "fxExplode", enemy.x, enemy.y - enemy.h * 0.5, enemy.isBoss and 0.52 or 0.36, enemy.isBoss and 2.6 or 1.55)
+    if ctx.onShake then ctx.onShake(enemy.isBoss and 8.5 or 3.5, enemy.isBoss and 0.24 or 0.10) end
+    AssetLoader.playSound(assets, "explosion")
 end
 
+-- Routes enemy damage + inelastic knockback through Creature:takeDamage().
 function EnemyAI.damageEnemy(ctx, gameState, player, enemy, damage, knockX, knockY, element, assets, penetration, projMass, isCrit)
-    if enemy.hp <= 0 then return end
+    local finalDamage = enemy:takeDamage(damage, penetration, knockX, knockY, projMass)
+    if finalDamage <= 0 then return end
 
-    -- 1. Inelastic mass-ratio energy split (x + y = 1):
-    --    x = M_t / (M_p + M_t) -> direct Damage; y = M_p / (M_p + M_t) -> Knockback energy E_kb.
-    local targetMass = Physics.getMass(enemy)
-    local impactMass = math.max(0, projMass or 0)
-    local damageFraction = impactMass > 0 and (targetMass / (impactMass + targetMass)) or 1.0
-    local knockbackFraction = 1.0 - damageFraction
-    local knockbackEnergy = math.max(0, damage or 0) * knockbackFraction
-
-    -- 2. Decoupled Pure % Mitigation + Post-Mitigation 50%..150% Damage Roll
-    local enemyQuality = enemy.armorQuality or Constants.BASE_ARMOR_QUALITY
-    local effPen = penetration or Constants.BASE_PENETRATION
-    local penShare = PlayerStats.damageShare(effPen, enemyQuality, targetMass, enemy.baseMass or targetMass)
-    local finalDamage = PlayerCombat.rollPostMitigation(damage * damageFraction * penShare)
-
-    enemy.hp = enemy.hp - finalDamage
-    enemy.hitFlash = 0.12
-
-    -- 3. Energy-conserving knockback velocity derived directly from E_kb = y * E:
-    --    Wall slam converts ~ (1 - e^2) * E_kb back into raw collision damage!
-    if ((knockX and knockX ~= 0) or (knockY and knockY ~= 0)) and knockbackEnergy > 0 then
-        local kx, ky = knockX or 0, knockY or 0
-        local kLen = math.sqrt(kx * kx + ky * ky)
-        if kLen > 0 then
-            local kbSpeed = Physics.knockbackSpeedFromEnergy(knockbackEnergy, targetMass)
-            Physics.applyImpulse(enemy, (kx / kLen) * kbSpeed * targetMass, (ky / kLen) * kbSpeed * targetMass)
-            if not enemy.isOmega then
-                enemy.knockbackTimer = math.max(enemy.knockbackTimer or 0, Constants.ENEMY_KNOCKBACK_STUN)
-            end
-        end
-    end
-
-    local textColor = applyElementalEffect(ctx, gameState, player, enemy, finalDamage, element, assets, effPen)
-    local label = isCrit and (tostring(finalDamage) .. " CRIT!") or tostring(finalDamage)
+    local textColor = elementalPopupColor(element)
+    local shown = math.floor(finalDamage + 0.5)
+    local label = isCrit and (tostring(shown) .. " CRIT!") or tostring(shown)
     local labelColor = isCrit and { 1.0, 0.90, 0.22 } or textColor
     Effects.spawnText(ctx, enemy.x + (math.random() - 0.5) * 14, enemy.y - enemy.h - 4, label, labelColor)
     Effects.spawnParticles(ctx, enemy.x, enemy.y - enemy.h * 0.5, labelColor, isCrit and 10 or 6, isCrit and 190 or 150)
     AssetLoader.playSound(assets, "hit")
 
     if enemy.hp <= 0 then
-        local earnedXp = dropEnemyLoot(ctx, gameState, enemy)
-        PlayerStats.grantExperience(gameState, player, earnedXp or enemy.xp or 20, ctx, assets)
-        Effects.spawnParticles(ctx, enemy.x, enemy.y - enemy.h * 0.5, { 1.0, 0.55, 0.22 }, enemy.isBoss and 30 or 14, enemy.isBoss and 280 or 190)
-        Effects.spawnSpriteFx(ctx, "fxExplode", enemy.x, enemy.y - enemy.h * 0.5, enemy.isBoss and 0.52 or 0.36, enemy.isBoss and 2.6 or 1.55)
-        if ctx.onShake then ctx.onShake(enemy.isBoss and 8.5 or 3.5, enemy.isBoss and 0.24 or 0.10) end
-        AssetLoader.playSound(assets, "explosion")
+        handleEnemyDeath(ctx, gameState, player, enemy, assets)
     end
 end
 
--- Applies unified kinetic collision damage to an enemy, ignoring < 1% maxHP.
--- Wall/surface Penetration scales with enemy mass; creature rams use opposing creature mass.
+-- Routes enemy kinetic collision damage through Creature:takeCollisionDamage().
 local function applyEnemyCollisionDamage(ctx, gameState, player, enemy, rawDamage, label, assets, incomingPenetration)
-    if enemy.hp <= 0 or (rawDamage or 0) <= 0 then
+    local finalDamage = enemy:takeCollisionDamage(rawDamage, incomingPenetration)
+    if finalDamage <= 0 then
         return 0
     end
-    local targetMass = Physics.getMass(enemy)
-    local enemyQuality = enemy.armorQuality or Constants.BASE_ARMOR_QUALITY
-    local effectivePen = incomingPenetration or Physics.collisionPenetrationFromMass(targetMass)
-    local mitigated = rawDamage * PlayerStats.damageShare(effectivePen, enemyQuality, targetMass, enemy.baseMass or targetMass)
-    if not Physics.shouldApplyCollisionDamage(mitigated, enemy.maxHP) then
-        return 0
-    end
-
-    local finalDamage = math.max(1, math.floor(mitigated + 0.5))
-    enemy.hp = enemy.hp - finalDamage
-    enemy.hitFlash = 0.12
     Effects.spawnParticles(ctx, enemy.x, enemy.y - enemy.h * 0.5, { 1.0, 0.82, 0.32 }, 10, 180)
-    Effects.spawnText(ctx, enemy.x, enemy.y - enemy.h - 18, label .. " -" .. finalDamage, { 1.0, 0.78, 0.25 })
+    Effects.spawnText(ctx, enemy.x, enemy.y - enemy.h - 18, label .. " -" .. math.floor(finalDamage + 0.5), { 1.0, 0.78, 0.25 })
     if ctx.onShake then ctx.onShake(4.2, 0.11) end
     AssetLoader.playSound(assets, "hit")
 
     if enemy.hp <= 0 then
-        local earnedXp = dropEnemyLoot(ctx, gameState, enemy)
-        PlayerStats.grantExperience(gameState, player, earnedXp or enemy.xp or 20, ctx, assets)
-        Effects.spawnParticles(ctx, enemy.x, enemy.y - enemy.h * 0.5, { 1.0, 0.55, 0.22 }, enemy.isBoss and 30 or 14, enemy.isBoss and 280 or 190)
-        Effects.spawnSpriteFx(ctx, "fxExplode", enemy.x, enemy.y - enemy.h * 0.5, enemy.isBoss and 0.52 or 0.36, enemy.isBoss and 2.6 or 1.55)
-        if ctx.onShake then ctx.onShake(enemy.isBoss and 8.5 or 3.5, enemy.isBoss and 0.24 or 0.10) end
-        AssetLoader.playSound(assets, "explosion")
+        handleEnemyDeath(ctx, gameState, player, enemy, assets)
     end
     return finalDamage
 end
 
--- Unified tile collision damage (Wall Slam, Fall/Ground Slam, Ceiling Slam) using TILE_WALL_MASS.
--- Zero safe speed: all impacts compute kinetic damage; sub-%maxHP scuffs are ignored.
+-- Unified tile collision damage (Wall Slam, Fall/Ground Slam, Ceiling Slam).
 local function handleTileCollisionDamage(ctx, gameState, player, enemy, contact, assets)
     if enemy.hp <= 0 then return end
     local enemyMass = Physics.getMass(enemy)
@@ -160,7 +104,8 @@ local function handleTileCollisionDamage(ctx, gameState, player, enemy, contact,
         applyEnemyCollisionDamage(ctx, gameState, player, enemy, raw, "WALL SLAM!", assets)
     end
     if enemy.hp > 0 and contact.landed and contact.impactVy > 0 then
-        local raw = Physics.computeImpactDamage(enemyMass, Constants.TILE_WALL_MASS, contact.impactVy, 0, contact.floorRestitution)
+        local safeLand = (enemy.jumpVel or Constants.PLAYER_BASE_JUMP_SPEED) * 1.15
+        local raw = Physics.computeImpactDamage(enemyMass, Constants.TILE_WALL_MASS, contact.impactVy, safeLand, contact.floorRestitution)
         applyEnemyCollisionDamage(ctx, gameState, player, enemy, raw, "FALL!", assets)
     end
     if enemy.hp > 0 and contact.hitCeiling and (contact.ceilingImpactVy or 0) > 0 then
@@ -169,16 +114,78 @@ local function handleTileCollisionDamage(ctx, gameState, player, enemy, contact,
     end
 end
 
+-- Unified ranged attack firing for ALL enemies (Geared & Gearless).
+-- Spends from enemy:spendEnergy(), divides total shotEnergy evenly across pellets
+-- so multi-shot patterns never multiply DPS, and derives bullet physics from the
+-- enemy's equipped weapon (or energy defaults for Gearless Drones).
+local function fireEnemyVolley(ctx, enemy, muzzleX, muzzleY, aimAngle, pellets, spreadStep, colorOverride, isRing)
+    local count = math.max(1, pellets or 1)
+    local energyCost = enemy.attackEnergyCost or 8
+    if not enemy:spendEnergy(energyCost, 0) then
+        return false
+    end
+
+    local weapon = enemy.weapon
+    local isEnergy = weapon and (weapon.projectileType == "energy" or weapon.sub == "laser") or (not enemy.hasGear)
+    local projMass = (weapon and weapon.projMass) or (isEnergy and Constants.ENERGY_BULLET_MASS or Constants.GUN_BULLET_MASS)
+    local gravScale = (weapon and weapon.gravityScale ~= nil) and weapon.gravityScale or (isEnergy and 0.0 or 1.0)
+    local projGrav = Constants.GRAVITY_PER_SECOND * gravScale
+    local projDrag = (weapon and weapon.drag) or (isEnergy and Constants.ENERGY_BULLET_AIR_DRAG or Constants.PROJECTILE_AIR_DRAG)
+    local projLinearDrag = 0
+
+    local totalShotEnergy = enemy.shotEnergy or enemy.dmg or 16
+    local projEnergy = totalShotEnergy / count
+    local launchSpeed = Physics.projectileSpeedFromEnergy(projEnergy, projMass)
+    local inherit = Constants.PROJECTILE_INHERIT_VELOCITY
+    local baseColor = colorOverride or (weapon and weapon.elemColor) or { 1.0, 0.35, 0.25 }
+
+    for k = 1, count do
+        local shotAngle
+        if isRing then
+            shotAngle = ((k - 1) / count) * math.pi * 2
+        else
+            shotAngle = aimAngle + (k - (count + 1) * 0.5) * (spreadStep or 0.16)
+        end
+        local shotDmg, isCrit = Creature.rollCrit(projEnergy, enemy.critRating)
+        local vx = math.cos(shotAngle) * launchSpeed + (enemy.vx or 0) * inherit
+        local vy = math.sin(shotAngle) * launchSpeed + (enemy.vy or 0) * inherit
+        ctx.projectiles[#ctx.projectiles + 1] = {
+            x = muzzleX,
+            y = muzzleY,
+            vx = vx,
+            vy = vy,
+            launchSpeed = math.sqrt(vx * vx + vy * vy),
+            fromPlayer = false,
+            projectileType = isEnergy and "energy" or "ballistic",
+            dmg = shotDmg,
+            isCrit = isCrit,
+            kineticSpeedDamage = true,
+            pen = enemy.penetration or Constants.BASE_PENETRATION,
+            projMass = projMass,
+            grav = projGrav,
+            drag = projDrag,
+            linearDrag = projLinearDrag,
+            minSpeed = Constants.PROJECTILE_MIN_SPEED,
+            color = isCrit and { 1.0, 0.94, 0.30 } or baseColor,
+            life = Constants.PROJECTILE_MAX_LIFE,
+            r = isCrit and 6 or (enemy.isOmega and 7 or 4.5),
+        }
+    end
+    return true
+end
+
 local function updateFlyingEnemy(ctx, gameState, enemy, player, dx, dy, dist, slowMult, dt, assets)
     if (enemy.knockbackTimer or 0) <= 0 then
+        local motorRatio = enemy.motorMassRatio or ((enemy.baseMass or Constants.PLAYER_MASS) / Physics.getMass(enemy))
         local targetDirX = dist > 180 and (dx > 0 and 1 or -1) or (dist < 110 and (dx > 0 and -1 or 1) or 0)
         local targetVx = targetDirX * enemy.speed * slowMult
-        Physics.accelerateTowardsX(enemy, targetVx, 520, dt)
+        Physics.accelerateTowardsX(enemy, targetVx, Constants.ENEMY_FLY_ACCEL_X * motorRatio, dt)
 
         local desiredY = player.y - 105 + math.sin(enemy.animTime) * 22
-        local targetVy = math.max(-140, math.min(140, (desiredY - enemy.y) * 2.5))
+        local maxVy = Constants.ENEMY_FLY_MAX_VY * math.sqrt(motorRatio)
+        local targetVy = math.max(-maxVy, math.min(maxVy, (desiredY - enemy.y) * Constants.ENEMY_FLY_Y_GAIN))
         local vyDiff = targetVy - enemy.vy
-        local maxVyStep = 460 * dt
+        local maxVyStep = Constants.ENEMY_FLY_ACCEL_Y * motorRatio * dt
         if math.abs(vyDiff) <= maxVyStep then
             enemy.vy = targetVy
         else
@@ -192,31 +199,21 @@ local function updateFlyingEnemy(ctx, gameState, enemy, player, dx, dy, dist, sl
     enemy.shootCd = enemy.shootCd - dt
     enemy.aimAngle = math.atan2(dy, dx)
     if enemy.shootCd <= 0 and dist < 520 then
-        enemy.shootCd = 2.0
-        enemy.shootAnimTimer = 0.24
-        local angle = enemy.aimAngle
-        local shotDmg, isCrit = PlayerCombat.rollCrit(enemy.dmg, enemy.critRating)
-        ctx.projectiles[#ctx.projectiles + 1] = {
-            x = enemy.x,
-            y = enemy.y - 12,
-            vx = math.cos(angle) * 340,
-            vy = math.sin(angle) * 340,
-            fromPlayer = false,
-            dmg = shotDmg,
-            isCrit = isCrit,
-            pen = enemy.penetration or Constants.BASE_PENETRATION,
-            color = isCrit and { 1.0, 0.92, 0.28 } or { 1, 0.35, 0.25 },
-            life = 2.2,
-            r = isCrit and 6 or 5,
-        }
+        if fireEnemyVolley(ctx, enemy, enemy.x, enemy.y - 12, enemy.aimAngle, 1, 0, { 1.0, 0.35, 0.25 }, false) then
+            enemy.shootCd = math.max(enemy.attackInterval or 1.1, 1.45)
+            enemy.shootAnimTimer = 0.24
+        else
+            enemy.shootCd = 0.25
+        end
     end
 end
 
 local function updateOmegaBoss(ctx, enemy, dx, dy, dist, slowMult, dt, assets)
     enemy.phase = enemy.hp < enemy.maxHP * 0.35 and 3 or (enemy.hp < enemy.maxHP * 0.70 and 2 or 1)
     enemy.facing = dx >= 0 and 1 or -1
+    local motorRatio = enemy.motorMassRatio or ((enemy.baseMass or Constants.PLAYER_MASS) / Physics.getMass(enemy))
     local targetVx = (math.abs(dx) > 130 and enemy.facing or 0) * enemy.speed * (0.9 + enemy.phase * 0.12) * slowMult
-    Physics.accelerateTowardsX(enemy, targetVx, 650, dt)
+    Physics.accelerateTowardsX(enemy, targetVx, Constants.ENEMY_BOSS_ACCEL * motorRatio, dt)
     Physics.step(ctx.world, enemy, dt)
 
     enemy.shootCd = enemy.shootCd - dt
@@ -224,51 +221,23 @@ local function updateOmegaBoss(ctx, enemy, dx, dy, dist, slowMult, dt, assets)
     enemy.aimAngle = math.atan2(dy, dx)
 
     if enemy.shootCd <= 0 and dist < 700 then
-        enemy.shootCd = enemy.phase == 3 and 0.95 or (enemy.phase == 2 and 1.3 or 1.7)
-        enemy.shootAnimTimer = 0.28
-        local angle = enemy.aimAngle
         local shotCount = enemy.phase == 1 and 3 or 5
-        local shotSpeed = 360 + enemy.phase * 40
-        for k = 1, shotCount do
-            local spreadAngle = angle + (k - (shotCount + 1) * 0.5) * 0.16
-            local shotDmg, isCrit = PlayerCombat.rollCrit(enemy.dmg, enemy.critRating)
-            ctx.projectiles[#ctx.projectiles + 1] = {
-                x = enemy.x,
-                y = enemy.y - 56,
-                vx = math.cos(spreadAngle) * shotSpeed,
-                vy = math.sin(spreadAngle) * shotSpeed,
-                fromPlayer = false,
-                dmg = shotDmg,
-                isCrit = isCrit,
-                pen = enemy.penetration or Constants.BASE_PENETRATION,
-                color = isCrit and { 1.0, 0.92, 0.30 } or { 1.0, 0.25, 0.92 },
-                life = 2.6,
-                r = isCrit and 8 or 7,
-            }
+        if fireEnemyVolley(ctx, enemy, enemy.x, enemy.y - 56, enemy.aimAngle, shotCount, 0.16, { 1.0, 0.25, 0.92 }, false) then
+            enemy.shootCd = enemy.phase == 3 and 0.95 or (enemy.phase == 2 and 1.3 or 1.65)
+            enemy.shootAnimTimer = 0.28
+        else
+            enemy.shootCd = 0.25
         end
     end
 
     if enemy.slamCd <= 0 and dist < 520 then
-        enemy.slamCd = enemy.phase == 3 and 2.8 or 4.2
-        for k = 0, 11 do
-            local ringAngle = (k / 12) * math.pi * 2
-            local ringDmg, isCrit = PlayerCombat.rollCrit(enemy.dmg * 0.8, enemy.critRating)
-            ctx.projectiles[#ctx.projectiles + 1] = {
-                x = enemy.x,
-                y = enemy.y - 52,
-                vx = math.cos(ringAngle) * 260,
-                vy = math.sin(ringAngle) * 260,
-                fromPlayer = false,
-                dmg = ringDmg,
-                isCrit = isCrit,
-                pen = enemy.penetration or Constants.BASE_PENETRATION,
-                color = isCrit and { 1.0, 0.95, 0.35 } or { 1.0, 0.65, 0.15 },
-                life = 2.2,
-                r = 6,
-            }
+        if fireEnemyVolley(ctx, enemy, enemy.x, enemy.y - 52, 0, 12, 0, { 1.0, 0.65, 0.15 }, true) then
+            enemy.slamCd = enemy.phase == 3 and 2.8 or 4.2
+            if ctx.onShake then ctx.onShake(6.5, 0.18) end
+            AssetLoader.playSound(assets, "explosion")
+        else
+            enemy.slamCd = 0.35
         end
-        if ctx.onShake then ctx.onShake(6.5, 0.18) end
-        AssetLoader.playSound(assets, "explosion")
     end
 end
 
@@ -285,7 +254,7 @@ local function updateGroundEnemy(ctx, gameState, player, enemy, dx, dy, dist, sl
                 targetVx = enemy.facing * enemy.speed * slowMult
             end
             if enemy.onGround and (enemy.kind == "stalker" and dist < 170 or (dy < -48 and math.abs(dx) < 160)) then
-                enemy.vy = -370
+                enemy.vy = -(enemy.jumpVel or Constants.PLAYER_BASE_JUMP_SPEED)
                 enemy.onGround = false
             end
         else
@@ -299,10 +268,12 @@ local function updateGroundEnemy(ctx, gameState, player, enemy, dx, dy, dist, sl
             targetVx = enemy.patrolDir * enemy.speed * 0.45 * slowMult
         end
 
-        local accel = enemy.onGround and 900 or 360
+        local motorRatio = enemy.motorMassRatio or ((enemy.baseMass or Constants.PLAYER_MASS) / Physics.getMass(enemy))
+        local accel = (enemy.onGround and Constants.ENEMY_GROUND_ACCEL or Constants.ENEMY_AIR_ACCEL) * motorRatio
         Physics.accelerateTowardsX(enemy, targetVx, accel, dt)
     elseif enemy.onGround then
-        Physics.applyGroundFriction(enemy, 460, dt)
+        local motorRatio = enemy.motorMassRatio or ((enemy.baseMass or Constants.PLAYER_MASS) / Physics.getMass(enemy))
+        Physics.applyGroundFriction(enemy, Constants.ENEMY_GROUND_FRICTION * motorRatio, dt)
     end
 
     local contact = Physics.step(ctx.world, enemy, dt)
@@ -312,26 +283,13 @@ local function updateGroundEnemy(ctx, gameState, player, enemy, dx, dy, dist, sl
         enemy.aimAngle = math.atan2(dy, dx)
         enemy.shootCd = enemy.shootCd - dt
         if enemy.shootCd <= 0 then
-            enemy.shootCd = enemy.kind == "guardian" and 1.25 or 1.85
-            enemy.shootAnimTimer = 0.26
-            local angle = enemy.aimAngle
             local pellets = enemy.kind == "guardian" and 3 or 1
-            for k = 1, pellets do
-                local spreadAngle = angle + (k - (pellets + 1) * 0.5) * 0.18
-                local shotDmg, isCrit = PlayerCombat.rollCrit(enemy.dmg, enemy.critRating)
-                ctx.projectiles[#ctx.projectiles + 1] = {
-                    x = enemy.x,
-                    y = enemy.y - 32,
-                    vx = math.cos(spreadAngle) * 350,
-                    vy = math.sin(spreadAngle) * 350,
-                    fromPlayer = false,
-                    dmg = shotDmg,
-                    isCrit = isCrit,
-                    pen = enemy.penetration or Constants.BASE_PENETRATION,
-                    color = isCrit and { 1.0, 0.94, 0.30 } or (enemy.kind == "guardian" and { 1, 0.72, 0.2 } or { 1, 0.3, 0.25 }),
-                    life = 2.0,
-                    r = isCrit and 6 or 5,
-                }
+            local color = enemy.kind == "guardian" and { 1.0, 0.72, 0.2 } or { 1.0, 0.3, 0.25 }
+            if fireEnemyVolley(ctx, enemy, enemy.x, enemy.y - 32, enemy.aimAngle, pellets, 0.18, color, false) then
+                enemy.shootCd = enemy.kind == "guardian" and 1.25 or 1.35
+                enemy.shootAnimTimer = 0.26
+            else
+                enemy.shootCd = 0.25
             end
         end
     end
@@ -346,13 +304,10 @@ function EnemyAI.updateAll(ctx, gameState, player, dt, assets)
             enemy.hitFlash = math.max(0, enemy.hitFlash - dt)
             enemy.knockbackTimer = math.max(0, (enemy.knockbackTimer or 0) - dt)
             enemy.shootAnimTimer = math.max(0, (enemy.shootAnimTimer or 0) - dt)
+            enemy:tickEnergy(dt)
 
-            if enemy.burnTimer > 0 then
-                enemy.burnTimer = enemy.burnTimer - dt
-                if math.floor((enemy.burnTimer + dt) * 2) ~= math.floor(enemy.burnTimer * 2) then
-                    EnemyAI.damageEnemy(ctx, gameState, player, enemy, math.max(2, math.floor(enemy.burnDps)), 0, 0, nil, assets, Constants.BASE_PENETRATION * 2, 0, false)
-                end
-            end
+            enemy.burnTimer = 0
+            enemy.burnDps = 0
 
             local slowMult = 1
             if enemy.slowTimer > 0 then
@@ -386,7 +341,6 @@ function EnemyAI.updateAll(ctx, gameState, player, dt, assets)
                         local pairE = Physics.combineRestitution(player.restitution or 0.2, enemy.restitution or 0.3)
                         local nx, ny = -dx, -dy
                         if nx == 0 and ny == 0 then nx = (relVx >= 0 and 1 or -1) end
-                        -- 1:1 momentum conservation launches light enemies away on high-speed ram!
                         local impulseMag, closingSpeed = Physics.resolvePairCollision(player, enemy, nx, ny, pairE)
                         if impulseMag > 0 and not enemy.isOmega then
                             enemy.knockbackTimer = math.max(enemy.knockbackTimer or 0, Constants.ENEMY_KNOCKBACK_STUN)
@@ -401,10 +355,9 @@ function EnemyAI.updateAll(ctx, gameState, player, dt, assets)
                         PlayerCombat.applyCollisionDamage(ctx, gameState, player, playerRaw, "IMPACT", assets, Physics.collisionPenetrationFromMass(eMass))
                     end
                     if enemy.hp > 0 and not enemyRammed then
-                        local knockDirX = dx >= 0 and 1 or -1
-                        local contactImpulse = enemy.isOmega and 32000 or (enemy.isBoss and 25000 or 20500)
-                        local hitDmg = PlayerCombat.rollCrit(enemy.dmg, enemy.critRating)
-                        PlayerCombat.damagePlayer(ctx, gameState, player, hitDmg, assets, knockDirX, contactImpulse, enemy.penetration)
+                        local hitDmg = Creature.rollCrit(enemy.shotEnergy or enemy.dmg, enemy.critRating)
+                        local knockX = dx >= 0 and 1 or -1
+                        PlayerCombat.damagePlayer(ctx, gameState, player, hitDmg, assets, knockX, 0, enemy.penetration, Physics.getMass(enemy))
                     end
                 end
             end

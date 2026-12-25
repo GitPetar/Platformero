@@ -87,3 +87,10 @@
 - [ ] Planet-specific gravity modifiers (`gravityOverride` directly supported by unified `Physics.step()`).
 - [ ] Destructible physics crates & explosive barrels in planet caverns and vaults.
 - [ ] Optional grapple hook upgradeable winch perks (pulling lightweight enemies or loot canisters using the same `body.tether` constraint!).
+
+## Completed in v0.18.0
+- [x] Force-limited mass-scaled grappling hook winch & release jump
+- [x] Mass-scaled aerodynamic drag & enemy movement/jump physics
+- [x] Symmetric inelastic player knockback & 1.0x Galilean bullet inheritance
+- [x] Removed thrusters/tech, melee weapons, and alt/special weapon attacks
+- [x] Implemented Gun (ballistic) vs. Laser Gun (0G, higher drag, 50 px/s despawn)

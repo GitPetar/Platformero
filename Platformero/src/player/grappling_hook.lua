@@ -46,7 +46,8 @@ function GrapplingHook.release(player, giveJumpBoost, assets)
 
     -- Slingshot release on Jump: keep ALL horizontal & upward momentum, plus a jump kick.
     if wasLatched and giveJumpBoost then
-        player.vy = math.min(player.vy - 95, -player.jumpVel * Constants.GRAPPLE_RELEASE_JUMP_FACTOR)
+        -- Mass-scaled jump-off derived strictly from player.jumpVel (zero flat magic impulse).
+        player.vy = math.min(player.vy, -player.jumpVel * Constants.GRAPPLE_RELEASE_JUMP_FACTOR)
         player.jumpsUsed = 1
         AssetLoader.playSound(assets, "jump")
     end
@@ -143,6 +144,7 @@ local function updateShooting(ctx, player, hookItem, dt, assets)
                 minLength = Constants.GRAPPLE_MIN_ROPE_LENGTH,
                 maxLength = hookItem.range,
                 reelSpeed = 0,
+                pullForce = hookItem.pullForce or Constants.GRAPPLE_BASE_PULL_FORCE,
                 tangentialForce = 0,
                 damping = Constants.GRAPPLE_SWING_DAMPING,
                 isTaut = true,
@@ -202,6 +204,7 @@ local function updateLatchedControls(player, hookItem, input, assets)
     end
 
     -- 3. Feed winch & swing pump controls into the unified Physics tether constraint
+    tether.pullForce = hookItem.pullForce or Constants.GRAPPLE_BASE_PULL_FORCE
     if input.up then
         tether.reelSpeed = hookItem.pullSpeed
     elseif input.down then

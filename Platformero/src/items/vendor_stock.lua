@@ -13,10 +13,9 @@ local Inventory = require("src.items.inventory")
 local VendorStock = {}
 
 local CATEGORIES = {
-    { id = "weapon",  weight = 4, cap = 3 },
+    { id = "weapon",  weight = 5, cap = 4 },
     { id = "armor",   weight = 3, cap = 3 },
     { id = "grapple", weight = 2, cap = 2 },
-    { id = "tech",    weight = 1, cap = 1 },
 }
 
 local function hashKey(str)
@@ -32,10 +31,8 @@ local function rollItemForCategory(catId, seed, threat)
         return ItemFactory.makeWeapon(seed, threat, nil, false)
     elseif catId == "armor" then
         return ItemFactory.makeArmor(seed, threat, nil)
-    elseif catId == "grapple" then
-        return ItemFactory.makeGrappleHook(seed, threat, nil, false)
     else
-        return ItemFactory.makeTech(seed, threat, nil)
+        return ItemFactory.makeGrappleHook(seed, threat, nil, false)
     end
 end
 
@@ -45,11 +42,10 @@ function VendorStock.generateStock(seed, threatLevel, budgetOverride)
     local budget = budgetOverride or math.floor(Constants.VENDOR_BASE_BUDGET * math.pow(threat, 1.0) + 0.5)
     local remaining = budget
     local rng = Random.new(seed or 404)
-    local counts = { weapon = 0, armor = 0, grapple = 0, tech = 0 }
+    local counts = { weapon = 0, armor = 0, grapple = 0 }
     local items = {}
 
     for _ = 1, 24 do
-        -- Build eligible categories under cap
         local totalWeight = 0
         local eligible = {}
         for _, cat in ipairs(CATEGORIES) do
@@ -62,7 +58,6 @@ function VendorStock.generateStock(seed, threatLevel, budgetOverride)
             break
         end
 
-        -- Weighted draw
         local pickRoll = rng:next() * totalWeight
         local chosen = eligible[#eligible]
         local acc = 0
@@ -83,18 +78,16 @@ function VendorStock.generateStock(seed, threatLevel, budgetOverride)
             counts[chosen.id] = counts[chosen.id] + 1
             remaining = remaining - sticker
         else
-            -- One retry at baseline power 1.0 so tight remainders can still stock an affordable piece
             local fallback = chosen.id == "weapon" and ItemFactory.makeWeapon(itemSeed + 1, 1, 1.0, false)
                 or (chosen.id == "armor" and ItemFactory.makeArmor(itemSeed + 1, 1, 1.0)
-                or (chosen.id == "grapple" and ItemFactory.makeGrappleHook(itemSeed + 1, 1, 1.0, false)
-                or ItemFactory.makeTech(itemSeed + 1, 1, 1.0)))
+                or ItemFactory.makeGrappleHook(itemSeed + 1, 1, 1.0, false))
             local fbSticker = math.max(1, fallback.value or 60)
             if fbSticker <= remaining then
                 items[#items + 1] = fallback
                 counts[chosen.id] = counts[chosen.id] + 1
                 remaining = remaining - fbSticker
             else
-                counts[chosen.id] = chosen.cap -- Mark category unpayable for this remainder
+                counts[chosen.id] = chosen.cap
             end
         end
     end

@@ -21,8 +21,8 @@ end
 local function isTwoHandedWeapon(weapon)
     if not weapon then return false end
     local sub = weapon.sub
-    return sub == "rifle" or sub == "scatter" or sub == "railgun"
-        or sub == "launcher" or sub == "spear" or sub == "hammer"
+    return sub == "gun" or sub == "laser" or sub == "rifle" or sub == "scatter" or sub == "railgun"
+        or sub == "launcher"
 end
 
 -- Analytical 2-bone IK solver (law of cosines).
@@ -220,9 +220,9 @@ function SkeletonRig.solveWeaponBones(weapon, socket, scale)
     local elemCol = (weapon and weapon.elemColor) or { 0.35, 0.90, 1.0 }
 
     if kind == "ranged" then
-        local barrelLen = (sub == "railgun" and 28 or (sub == "pistol" and 13 or (sub == "launcher" and 22 or 20))) * s
+        local barrelLen = (sub == "laser" and 26 or (sub == "railgun" and 28 or (sub == "pistol" and 13 or 20))) * s
         local stockLen = (sub == "pistol") and 0 or (8 * s)
-        local thick = (sub == "launcher" and 5.5 or (sub == "scatter" and 4.4 or (sub == "pistol" and 3.0 or 3.6))) * s
+        local thick = (sub == "laser" and 3.4 or (sub == "launcher" and 5.5 or 3.8)) * s
         return {
             kind = "ranged",
             sub = sub,

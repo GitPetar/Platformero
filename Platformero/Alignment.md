@@ -43,3 +43,5 @@ A brisk, legible 2D sci-fi action-platformer & frontier-economy roguelite built 
 - **Superposition Star Map, 3-Tier Fuel Logistics & Corporate Economy**: Deterministic on-demand galaxy with `Crude`, `Refined`, and `Antimatter` fuel canisters; dying warps you to Hospital Hub, bills `150 px` (shortfall becomes `5% / 60s` Corporate Debt), and impounds non-loaner gear.
 - **Zero Mining / Zero Base-Building**: Focus stays 100% on exploration, combat, vertical traversal, loot progression, and defeating **The Sovereign Architect** at `(68, 51)`.
 - **Neanderthal-Readable Codebase**: Small single-responsibility files under `src/`, plain-English names, centralized constants, and zero duplicated physics or UI code.
+
+- **v0.18.0 Alignment:** Enforced universal Newtonian mass scaling across grapple winch (`pullForce / mass`), aerodynamic drag (`PLAYER_MASS / mass`), enemy movement/jumps, symmetric inelastic player knockback, and Galilean bullet velocity (`1.0x`). Simplified item pool to Gun + Laser Gun, Armor, and force-limited Grappling Hooks.

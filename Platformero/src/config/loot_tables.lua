@@ -74,10 +74,9 @@ LootTables.CHEST_PROFILES = {
 }
 
 LootTables.GEAR_CATEGORY_WEIGHTS = {
-    { id = "weapon",  weight = 52 },
-    { id = "armor",   weight = 22 },
-    { id = "tech",    weight = 13 },
-    { id = "grapple", weight = 13 },
+    { id = "weapon",  weight = 56 },
+    { id = "armor",   weight = 28 },
+    { id = "grapple", weight = 16 },
 }
 
 function LootTables.forEnemy(enemy)

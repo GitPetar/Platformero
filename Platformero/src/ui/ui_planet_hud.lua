@@ -28,7 +28,7 @@ local function drawVitalsBox(state, player)
     love.graphics.setColor(0.94, 0.26, 0.28, 1)
     love.graphics.rectangle("fill", 26, 26, 200 * math.max(0, player.hp / player.maxHP), 16, 3, 3)
     love.graphics.setColor(1, 1, 1, 1)
-    love.graphics.print(string.format("HP %d/%d", math.ceil(player.hp), player.maxHP), 32, 27)
+    love.graphics.print(string.format("HP %d/%d", math.ceil(player.hp), math.floor(player.maxHP + 0.5)), 32, 27)
 
     -- Energy bar
     love.graphics.setColor(0.06, 0.16, 0.26, 1)
@@ -36,7 +36,7 @@ local function drawVitalsBox(state, player)
     love.graphics.setColor(0.24, 0.82, 1.0, 1)
     love.graphics.rectangle("fill", 26, 48, 200 * math.max(0, player.energy / player.maxEnergy), 14, 3, 3)
     love.graphics.setColor(1, 1, 1, 1)
-    love.graphics.print(string.format("EN %d/%d", math.floor(player.energy), player.maxEnergy), 32, 48)
+    love.graphics.print(string.format("EN %d/%d", math.floor(player.energy + 0.5), math.floor(player.maxEnergy + 0.5)), 32, 48)
 
     -- Level, Pixels, Stims, Debt, XP
     love.graphics.setColor(0.95, 0.88, 0.42, 1)
@@ -126,8 +126,8 @@ local function drawWeaponAndGrappleHotbar(state, player, screenWidth, screenHeig
             love.graphics.setColor(ItemsData.itemColor(weapon))
             love.graphics.print(string.format("[%d] %s", slot, ItemFactory.formatName(weapon)), bx + 8, barY + 6)
             love.graphics.setColor(0.78, 0.86, 0.94, 1)
-            local cdText = player.altCd > 0 and string.format("(%.1fs)", player.altCd) or "[RDY]"
-            love.graphics.print(string.format("RMB: %s %s", weapon.altName, cdText), bx + 8, barY + 28)
+            local modeText = (weapon.projectileType == "energy" or weapon.sub == "laser") and "LASER 0G" or "BALLISTIC"
+            love.graphics.print(string.format("%s | DMG %d | EN %d", modeText, weapon.damage or 0, weapon.energy or 0), bx + 8, barY + 28)
         else
             love.graphics.setColor(0.55, 0.60, 0.68, 1)
             love.graphics.print("[" .. slot .. "] EMPTY", bx + 8, barY + 18)
