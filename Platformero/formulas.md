@@ -16,19 +16,19 @@ All formulas are driven by named constants—**zero magic numbers**, **zero hard
 | Constant | Value | Role |
 | ----- | ----- | ----- |
 | `HP_BASE` | `100` | Base creature HP |
-| `ENERGY_BASE` | `100` | Base suit energy capacity at `bat = 0` |
-| `ENERGY_REGEN_PER_SECOND_BASE` | `BASE_ENERGY / 1/6` | Base suit energy regen/sec at `bat = 0` (scales by `2^(bat/10)`) |
-| `DAMAGE_PER_ENERGY` | `2.0` | Strict energy-to-damage proportionality (`1 EN` spent = `2.0` raw shot energy) |
+| `BATTERY_BASE` | `100` | Base suit battery capacity at `bat = 0` |
+| `BATTERY_REGEN_PER_SECOND_BASE` | `BASE_BATTERY / 1/6` | Base suit battery regen/sec at `bat = 0` (scales by `2^(bat/10)`) |
+| `DAMAGE_PER_BATTERY` | `2.0` | Strict battery-to-damage proportionality (`1 EN` spent = `2.0` raw shot battery) |
 | `AVERAGE_FIGHT_DURATION` | `3` | Average hits to kill when all attributes, Pen & Armor Quality are equal |
 | `BASE_ATTACK_INTERVAL` | `1.0 s` | Average seconds per hit |
 | `DAMAGE_ROLL_MIN` / `MAX` | `0.50` / `1.50` | Post-mitigation damage roll bounds (mean `= 1.00`) |
-| `WEAPON_BASE_ENERGY_SPENT_PER_SEC` | `BASE_ENERGY / AVERAGE_FIGHT_DURATION` | Baseline Suit Energy draw per second for standard weapons |
-| `WEAPON_BASE_ENERGY_SPENT_PER_SHOT` | `WEAPON_BASE_ENERGY_SPENT_PER_SEC * BASE_ATTACK_INTERVAL` |
+| `WEAPON_BASE_BATTERY_SPENT_PER_SEC` | `BASE_BATTERY / AVERAGE_FIGHT_DURATION` | Baseline Suit battery draw per second for standard weapons |
+| `WEAPON_BASE_BATTERY_SPENT_PER_SHOT` | `WEAPON_BASE_BATTERY_SPENT_PER_SEC * BASE_ATTACK_INTERVAL` |
 | `POWER_STEP` | `2^(1/5) ≈ 1.07177` | Average power multiplier per Level |
 | `GEAR_LEVEL_POWER_STEP` | `POWER_STEP^0.5` | Exact `2^(1/10)` power multiplier per Gear Level (`P_item(L) = 2^((L - 1) / 10)`) |
 | `GEAR_LEVEL_MASS_EXPONENT` | `0.25` | Gear scaling for `ArmorMass` (`P_item^0.25`) |
-| `GEAR_LEVEL_ENERGY_COST_EXPONENT` | `0.25` | Gear scaling for `WeaponEnergyCost` (`P_item^0.25`) |
-| `GEAR_RANDOM_ROLL_MIN` / `MAX` / `MEAN` | `1.0` / `5.0` / `3.0` | `Random(1, 5)` roll for Armor weight & Weapon energy draw |
+| `GEAR_LEVEL_BATTERY_COST_EXPONENT` | `0.25` | Gear scaling for `WeaponBatteryCost` (`P_item^0.25`) |
+| `GEAR_RANDOM_ROLL_MIN` / `MAX` / `MEAN` | `1.0` / `5.0` / `3.0` | `Random(1, 5)` roll for Armor weight & Weapon battery draw |
 | `ARMOR_MASS_BASE` | `CREATURE_MASS_BASE * GEAR_POWER_STEP` | Full-body armor base mass |
 | `LOOT_PARETO_ALPHA` | `2.0` | 5-Step Pareto Loot tail exponent (`AVERAGE_PARETO_DISTRIBUTION_BONUS = 2.0`) |
 | `LOOT_UNIFORM_ROLL_MAX` | `2.0 / 2.0 = 1.0` | Uniform roll ceiling `[0, 200% / AVG_PARETO]` so `E[U * Pareto] = 1.00` |
