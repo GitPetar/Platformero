@@ -1,12 +1,14 @@
 -- =============================================================================
 -- LOOT, CHESTS & VISUAL EFFECTS UPDATE
 -- Opens chests, simulates bouncy physics loot drops and particles via the
--- unified Physics engine, and auto-collects Pixels and Health Stims.
+-- unified Physics engine, and auto-collects Pixels, Health Stims, and Jump Fuel
+-- (instantly piped into the Ship Fuel Tank if there is space).
 -- =============================================================================
 
-local Constants = require("src.config.constants")
+local Fuels = require("src.config.fuels")
 local AssetLoader = require("src.assets.asset_loader")
 local LootBudget = require("src.items.loot_budget")
+local ShipFuel = require("src.galaxy.ship_fuel")
 local EnemySpawner = require("src.entities.enemy_spawner")
 local WorldGrid = require("src.world.world_grid")
 local Physics = require("src.world.physics")
@@ -41,7 +43,7 @@ function LootAndChests.updateLootDrops(ctx, gameState, player, dt, assets)
     local world = ctx.world
     for index = #ctx.loot, 1, -1 do
         local drop = ctx.loot[index]
-        drop.bob = drop.bob + dt * 4
+        drop.bob = (drop.bob or 0) + dt * 4
         drop.w = drop.w or 14
         drop.h = drop.h or 14
         drop.mass = drop.mass or 6
@@ -49,13 +51,16 @@ function LootAndChests.updateLootDrops(ctx, gameState, player, dt, assets)
         drop.linearDrag = drop.linearDrag or 0.35
         drop.gravityScale = drop.gravityScale or 0.75
         drop.restitution = drop.restitution or 0.48
+        if drop.fullNoticeCd and drop.fullNoticeCd > 0 then
+            drop.fullNoticeCd = math.max(0, drop.fullNoticeCd - dt)
+        end
 
         if drop.onGround then
             Physics.applyGroundFriction(drop, 420, dt)
         end
         Physics.step(world, drop, dt)
 
-        -- Auto-pickup Pixels and Health Stims when walking over them.
+        -- Instant auto-pickup for Pixels, Health Stims, and Ship Fuel on walk-over.
         local dx = WorldGrid.shortestHorizontalDistance(drop.x, player.x)
         local dy = drop.y - (player.y - 16)
         if math.abs(dx) < 34 and math.abs(dy) < 42 then
@@ -71,6 +76,26 @@ function LootAndChests.updateLootDrops(ctx, gameState, player, dt, assets)
                 Effects.spawnSpriteFx(ctx, "fxPickup", drop.x, drop.y - 8, 0.28, 1.3)
                 AssetLoader.playSound(assets, "cash")
                 table.remove(ctx.loot, index)
+            elseif drop.payload.kind == "fuel" then
+                local amt = math.max(0, drop.payload.amount or 0)
+                local added = ShipFuel.addFuel(gameState.ship, amt)
+                if added > 0.01 then
+                    local label = (math.abs(added - math.floor(added + 0.5)) < 0.05)
+                        and string.format("+%d LY Fuel", math.floor(added + 0.5))
+                        or string.format("+%.1f LY Fuel", added)
+                    Effects.spawnText(ctx, player.x, player.y - 54, label, Fuels.COLOR)
+                    Effects.spawnSpriteFx(ctx, "fxPickup", drop.x, drop.y - 8, 0.28, 1.3)
+                    AssetLoader.playSound(assets, "cash")
+                    local leftover = amt - added
+                    if leftover > 0.1 then
+                        drop.payload.amount = leftover
+                    else
+                        table.remove(ctx.loot, index)
+                    end
+                elseif (drop.fullNoticeCd or 0) <= 0 then
+                    Effects.spawnText(ctx, player.x, player.y - 54, "Ship Fuel Tank Full", { 0.95, 0.72, 0.35 })
+                    drop.fullNoticeCd = 1.6
+                end
             end
         end
     end

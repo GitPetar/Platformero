@@ -1,17 +1,18 @@
 -- =============================================================================
--- ENEMY SPAWNER (v0.18.0 — UNIFIED OOP CREATURE SPAWNER)
--- Every enemy is instantiated from the SAME OOP hierarchy as the Player:
---   - GearedCreature (Raider, Vault Guardian, Sovereign Architect):
---       Equips real level-matched ItemFactory weapons (Gun / Laser Gun) & armor.
---       Battery scales maxEnergy & energyRegen (never inflates gun damage).
---   - GearlessCreature (Stalker, Drone):
---       No gun/armor; naked mass, naked ArmorQuality, and natural Penetration
---       scale cleanly with level, while natural attack/shooting power scales
---       directly with Battery (2^(bat / 10)).
--- Zero double-dipping, zero parallel formulas, exact 1:1 Player parity at Lv.1.
+-- ENEMY SPAWNER (v0.20.0 — SPREADSHEET-DRIVEN EQUAL-POWER CREATURE SPAWNER)
+-- Equal-Power Creature Rule:
+--   - All creatures of the same level draw from the EXACT same base constants
+--     (HP_BASE, MASS_BASE, CHARGE_BASE, CHARGE_REGEN_BASE, WEAPON_CHARGE_PER_SEC,
+--     TARGET_HIT_INTERVAL, WALK_SPEED_BASE, JUMP_SPEED_BASE).
+--   - Zero hardcoded species stats or magic numbers in code.
+--   - Every creature is defined in the `Creatures` sheet of Platformero_Constants.xlsx
+--     (exported to src/config/creatures.lua via build.bat) with explicit,
+--     justified multipliers. Adding a new row to the spreadsheet makes the new
+--     creature spawn, fight, render, and drop loot in-game automatically.
 -- =============================================================================
 
 local Constants = require("src.config.constants")
+local Creatures = require("src.config.creatures")
 local Random = require("src.core.random")
 local LootTables = require("src.config.loot_tables")
 local LootBudget = require("src.items.loot_budget")
@@ -31,12 +32,12 @@ function EnemySpawner.hubDistanceScale(node)
     local nx = (node and node.x) or 0
     local ny = (node and node.y) or 0
     local distFromHub = math.sqrt(nx * nx + ny * ny)
-    return 1.0 + distFromHub * Constants.HUB_DISTANCE_POWER_SCALE
+    return 1.0 + distFromHub * Constants.HUB_DISTANCE_RATING_SCALE
 end
 
 -- Planet baseline Reward Power used by Chests (exact same curve as planet enemies).
 function EnemySpawner.planetRewardPower(node)
-    return Constants.LEVEL1_POWER_ANCHOR * EnemySpawner.hubDistanceScale(node)
+    return Constants.LEVEL1_COMBAT_RATING_ANCHOR * EnemySpawner.hubDistanceScale(node)
 end
 
 local function levelFromTargetPower(targetPowerMult)
@@ -65,160 +66,121 @@ local function finalizeCreature(enemy, weapon, armor)
     return enemy
 end
 
+local function resolveWeaponSub(weaponPref, rng)
+    if weaponPref == "gun" or weaponPref == "laser" then
+        return weaponPref
+    end
+    return rng:next() < 0.65 and "gun" or "laser"
+end
+
+-- Spawns any creature purely from its spreadsheet definition (`def` in Creatures).
+local function spawnFromDefinition(def, x, y, level, stats, rng, opts)
+    opts = opts or {}
+    local itemSeed = rng:int(1, 9999999)
+    local isFlying = (def.aiBehavior == "flying_ranged")
+    local isBoss = (def.role == "guardian" or def.role == "omega")
+    local isOmega = (def.role == "omega")
+
+    local baseMass = Constants.MASS_BASE * (def.massMult or 1.0)
+    local baseHP = Constants.HP_BASE * (def.hpMult or 1.0)
+    local baseEnergy = Constants.CHARGE_BASE * (def.chargeMult or 1.0)
+    local baseEnergyRegen = Constants.CHARGE_REGEN_BASE * (def.chargeMult or 1.0)
+    local baseWalkSpeed = Constants.WALK_SPEED_BASE * (def.walkSpeedMult or 1.0)
+    local baseJumpSpeed = Constants.JUMP_SPEED_BASE * (def.jumpSpeedMult or 1.0)
+    local baseAttackEnergy = Constants.WEAPON_CHARGE_PER_SEC * (def.attackMult or 1.0)
+    local baseAttackInterval = Constants.TARGET_HIT_INTERVAL
+
+    local weapon, armor = nil, nil
+    local enemy
+    if def.creatureClass == "geared" then
+        local weaponSub = resolveWeaponSub(def.weaponPref, rng)
+        weapon = ItemFactory.makeWeapon(itemSeed, 1, 1.0, false, "ranged", weaponSub, level)
+        armor = ItemFactory.makeArmor(itemSeed + 17, 1, 1.0, isBoss and "heavy" or nil, level)
+        enemy = GearedCreature.new({
+            x = x, y = y, w = def.w or 24, h = def.h or 52,
+            facing = isBoss and -1 or (rng:next() < 0.5 and 1 or -1),
+            level = level, stats = stats,
+            weapon = weapon, armor = armor,
+            baseMass = baseMass,
+            baseHP = baseHP,
+            baseEnergy = baseEnergy,
+            baseEnergyRegen = baseEnergyRegen,
+            baseWalkSpeed = baseWalkSpeed,
+            baseJumpSpeed = baseJumpSpeed,
+            drag = Constants.BODY_QUADRATIC_DRAG,
+            linearDrag = Constants.BODY_STOKES_DRAG,
+            gravityScale = isFlying and 0.0 or 1.0,
+            restitution = Constants.BODY_RESTITUTION,
+        })
+    else
+        enemy = GearlessCreature.new({
+            x = x, y = y, w = def.w or 30, h = def.h or 28,
+            facing = isBoss and -1 or (rng:next() < 0.5 and 1 or -1),
+            level = level, stats = stats,
+            baseMass = baseMass,
+            baseHP = baseHP,
+            baseEnergy = baseEnergy,
+            baseEnergyRegen = baseEnergyRegen,
+            baseWalkSpeed = baseWalkSpeed,
+            baseJumpSpeed = baseJumpSpeed,
+            baseAttackEnergy = baseAttackEnergy,
+            baseAttackInterval = baseAttackInterval,
+            drag = Constants.BODY_QUADRATIC_DRAG,
+            linearDrag = Constants.BODY_STOKES_DRAG,
+            gravityScale = isFlying and 0.0 or 1.0,
+            restitution = Constants.BODY_RESTITUTION,
+        })
+    end
+
+    enemy.kind = def.id
+    enemy.def = def
+    enemy.name = def.displayName or def.id
+    enemy.visualRig = def.visualRig or def.id
+    enemy.aiBehavior = def.aiBehavior or "ranged_kite"
+    enemy.weaponPref = def.weaponPref or "none"
+    enemy.flying = isFlying
+    enemy.pellets = math.max(1, def.pellets or 1)
+    enemy.baseShootCd = def.shootCd or 0
+    enemy.tint = def.tint
+    enemy.isBoss = isBoss
+    enemy.isOmega = isOmega
+
+    if isFlying then
+        enemy.baseY = y - 44
+    end
+    if isOmega then
+        enemy.phase = 1
+        enemy.slamCd = 4.2
+    end
+
+    enemy.aiTimer = isBoss and 0 or (rng:next() * 1.5)
+    enemy.shootCd = (enemy.baseShootCd > 0) and (isBoss and enemy.baseShootCd or (0.6 + rng:next() * 0.7)) or 0
+    enemy.shootAnimTimer = 0
+    enemy.aimAngle = isBoss and math.pi or 0
+    enemy.patrolDir = rng:next() < 0.5 and 1 or -1
+    enemy.animTime = isBoss and 0 or (rng:next() * 10)
+    enemy.variant = rng:int(0, 1)
+    enemy.powerRoll = opts.powerVariance or 1.0
+    return finalizeCreature(enemy, weapon, armor)
+end
+
 local function makeStandardEnemy(marker, distanceScale, rng)
-    local powerVariance = Constants.ENEMY_POWER_VARIANCE_MIN
-        + rng:next() * (Constants.ENEMY_POWER_VARIANCE_MAX - Constants.ENEMY_POWER_VARIANCE_MIN)
+    local powerVariance = Constants.ENEMY_RATING_VARIANCE_MIN
+        + rng:next() * (Constants.ENEMY_RATING_VARIANCE_MAX - Constants.ENEMY_RATING_VARIANCE_MIN)
     local targetPowerMult = distanceScale * powerVariance
     local level = levelFromTargetPower(targetPowerMult)
     local stats = distributeTokens(level, rng)
-    local itemSeed = rng:int(1, 9999999)
-
-    if marker.kind == "raider" then
-        local weaponSub = rng:next() < 0.65 and "gun" or "laser"
-        local weapon = ItemFactory.makeWeapon(itemSeed, 1, 1.0, false, "ranged", weaponSub, level, 2.5)
-        local armor = ItemFactory.makeArmor(itemSeed + 17, 1, 1.0, nil, level, 1.8)
-        local enemy = GearedCreature.new({
-            x = marker.x, y = marker.y, w = 24, h = 52,
-            facing = rng:next() < 0.5 and 1 or -1,
-            level = level, stats = stats,
-            weapon = weapon, armor = armor,
-            baseMass = Constants.PLAYER_MASS,
-            baseHP = Constants.PLAYER_BASE_HP,
-            baseEnergy = Constants.PLAYER_BASE_ENERGY,
-            baseEnergyRegen = Constants.PLAYER_BASE_ENERGY_REGEN,
-            baseWalkSpeed = 148,
-            baseJumpSpeed = 460,
-            drag = 0.0005, linearDrag = 0.35, gravityScale = 1.0, restitution = 0.16,
-        })
-        enemy.kind = "raider"
-        enemy.aiTimer = rng:next() * 1.5
-        enemy.shootCd = 0.6 + rng:next() * 0.7
-        enemy.shootAnimTimer = 0
-        enemy.aimAngle = 0
-        enemy.patrolDir = rng:next() < 0.5 and 1 or -1
-        enemy.animTime = rng:next() * 10
-        enemy.variant = rng:int(0, 1)
-        enemy.powerRoll = powerVariance
-        return finalizeCreature(enemy, weapon, armor)
-
-    elseif marker.kind == "stalker" then
-        -- Lighter (65 kg), nimble predator calibrated to exact Lv.1 Power = 25.0
-        local enemy = GearlessCreature.new({
-            x = marker.x, y = marker.y, w = 34, h = 28,
-            facing = rng:next() < 0.5 and 1 or -1,
-            level = level, stats = stats,
-            baseMass = 65,
-            baseHP = 130,
-            baseEnergy = Constants.BASE_BATTERY,
-            baseWalkSpeed = 172,
-            baseJumpSpeed = 490,
-            baseAttackEnergy = 39.44,
-            baseAttackInterval = 1.0,
-            drag = 0.0006, linearDrag = 0.30, gravityScale = 1.0, restitution = 0.22,
-        })
-        enemy.kind = "stalker"
-        enemy.aiTimer = rng:next() * 1.5
-        enemy.shootCd = 0.6
-        enemy.shootAnimTimer = 0
-        enemy.aimAngle = 0
-        enemy.patrolDir = rng:next() < 0.5 and 1 or -1
-        enemy.animTime = rng:next() * 10
-        enemy.variant = rng:int(0, 1)
-        enemy.powerRoll = powerVariance
-        return finalizeCreature(enemy)
-
-    else
-        -- Light flyer (40 kg) calibrated to exact Lv.1 Power = 25.0
-        local enemy = GearlessCreature.new({
-            x = marker.x, y = marker.y, w = 30, h = 24,
-            facing = rng:next() < 0.5 and 1 or -1,
-            level = level, stats = stats,
-            baseMass = 40,
-            baseHP = 180,
-            baseEnergy = Constants.BASE_BATTERY,
-            baseWalkSpeed = 122,
-            baseJumpSpeed = 400,
-            baseAttackEnergy = 46.29,
-            baseAttackInterval = 1.0,
-            drag = 0.0012, linearDrag = 1.40, gravityScale = 0.0, restitution = 0.38,
-        })
-        enemy.kind = "drone"
-        enemy.flying = true
-        enemy.baseY = marker.y - 44
-        enemy.aiTimer = rng:next() * 1.5
-        enemy.shootCd = 0.7 + rng:next() * 0.7
-        enemy.shootAnimTimer = 0
-        enemy.aimAngle = 0
-        enemy.patrolDir = rng:next() < 0.5 and 1 or -1
-        enemy.animTime = rng:next() * 10
-        enemy.variant = rng:int(0, 1)
-        enemy.powerRoll = powerVariance
-        return finalizeCreature(enemy)
-    end
+    local def = Creatures.get(marker.kind)
+    return spawnFromDefinition(def, marker.x, marker.y, level, stats, rng, { powerVariance = powerVariance })
 end
 
 local function makeBossEnemy(bossSpawn, distanceScale, rng)
     local powerVariance = 0.92 + rng:next() * 0.16
-    local itemSeed = rng:int(1, 9999999)
-
-    if bossSpawn.isOmega then
-        local level = levelFromTargetPower(distanceScale * Constants.OMEGA_POWER_MULTIPLIER * powerVariance)
-        local stats = distributeTokens(level, rng)
-        local weapon = ItemFactory.makeWeapon(itemSeed, 1, 1.0, false, "ranged", "laser", level, 3.6)
-        local armor = ItemFactory.makeArmor(itemSeed + 31, 1, 1.0, "heavy", level, 4.4)
-        local boss = GearedCreature.new({
-            x = bossSpawn.x, y = bossSpawn.y, w = 68, h = 112,
-            facing = -1, level = level, stats = stats,
-            weapon = weapon, armor = armor,
-            baseMass = 140,
-            baseHP = 180,
-            baseEnergy = 160,
-            baseEnergyRegen = 42,
-            baseWalkSpeed = 148,
-            baseJumpSpeed = 450,
-            drag = 0.0003, linearDrag = 0.50, gravityScale = 1.0, restitution = 0.05,
-        })
-        boss.kind = "boss"
-        boss.name = "THE SOVEREIGN ARCHITECT"
-        boss.isBoss = true
-        boss.isOmega = true
-        boss.phase = 1
-        boss.aiTimer = 0
-        boss.shootCd = 1.2
-        boss.slamCd = 4.2
-        boss.shootAnimTimer = 0
-        boss.aimAngle = math.pi
-        boss.animTime = 0
-        return finalizeCreature(boss, weapon, armor)
-    end
-
-    local level = levelFromTargetPower(distanceScale * Constants.GUARDIAN_POWER_MULTIPLIER * powerVariance)
+    local def = Creatures.getBoss(bossSpawn.isOmega)
+    local ratingMult = bossSpawn.isOmega and Constants.OMEGA_RATING_MULT or Constants.GUARDIAN_RATING_MULT
+    local level = levelFromTargetPower(distanceScale * ratingMult * powerVariance)
     local stats = distributeTokens(level, rng)
-    local weapon = ItemFactory.makeWeapon(itemSeed, 1, 1.0, false, "ranged", "gun", level, 3.0)
-    local armor = ItemFactory.makeArmor(itemSeed + 23, 1, 1.0, "heavy", level, 3.8)
-    local guardian = GearedCreature.new({
-        x = bossSpawn.x, y = bossSpawn.y, w = 34, h = 58,
-        facing = -1, level = level, stats = stats,
-        weapon = weapon, armor = armor,
-        baseMass = 95,
-        baseHP = 125,
-        baseEnergy = 115,
-        baseEnergyRegen = 32,
-        baseWalkSpeed = 132,
-        baseJumpSpeed = 435,
-        drag = 0.0004, linearDrag = 0.45, gravityScale = 1.0, restitution = 0.08,
-    })
-    guardian.kind = "guardian"
-    guardian.name = "Vault Guardian"
-    guardian.isBoss = true
-    guardian.isOmega = false
-    guardian.aiTimer = 0
-    guardian.shootCd = 1.0
-    guardian.shootAnimTimer = 0
-    guardian.aimAngle = math.pi
-    guardian.patrolDir = -1
-    guardian.animTime = 0
-    return finalizeCreature(guardian, weapon, armor)
+    return spawnFromDefinition(def, bossSpawn.x, bossSpawn.y, level, stats, rng, { powerVariance = powerVariance })
 end
 
 function EnemySpawner.populatePlanet(world, node)

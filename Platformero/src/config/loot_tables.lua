@@ -41,7 +41,7 @@ LootTables.ENEMY_PROFILES = {
         lootPct = 0.75,
         maxGearDrops = 3,
         maxItemDraws = 4,
-        guaranteed = { { kind = "fuel", fuelId = "antimatter" } },
+        guaranteed = { { kind = "fuel", amount = 25 } },
         weights = { gear = 90, fuel = 5, stim = 5, pixels = 15 },
     },
 }
@@ -49,7 +49,7 @@ LootTables.ENEMY_PROFILES = {
 LootTables.CHEST_PROFILES = {
     supply = {
         lootPct = 1.00,
-        powerMult = Constants.CHEST_SUPPLY_POWER_MULT,
+        powerMult = Constants.CHEST_SUPPLY_RATING_MULT,
         maxGearDrops = 1,
         maxItemDraws = 2,
         guaranteed = {},
@@ -57,7 +57,7 @@ LootTables.CHEST_PROFILES = {
     },
     vault = {
         lootPct = 1.00,
-        powerMult = Constants.CHEST_VAULT_POWER_MULT,
+        powerMult = Constants.CHEST_VAULT_RATING_MULT,
         maxGearDrops = 2,
         maxItemDraws = 3,
         guaranteed = { { kind = "stim", amount = 1 } },
@@ -65,7 +65,7 @@ LootTables.CHEST_PROFILES = {
     },
     boss = {
         lootPct = 1.00,
-        powerMult = Constants.CHEST_BOSS_POWER_MULT,
+        powerMult = Constants.CHEST_BOSS_RATING_MULT,
         maxGearDrops = 2,
         maxItemDraws = 3,
         guaranteed = { { kind = "tier_fuel" }, { kind = "stim", amount = 1 } },

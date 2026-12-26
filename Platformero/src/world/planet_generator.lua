@@ -1,5 +1,6 @@
 -- Generates a wrapping planet: surface, ruins, mid caverns, deep vault, boss arena, shafts, and flora.
 local Constants = require("src.config.constants")
+local Creatures = require("src.config.creatures")
 local Tiles = require("src.config.tiles")
 local Biomes = require("src.config.biomes")
 local Random = require("src.core.random")
@@ -139,7 +140,7 @@ local function buildSurfaceRuins(world, node, rng, portal1X, portal2X)
             world.spawnMarkers[#world.spawnMarkers + 1] = {
                 x = (ruinX + 2) * tilePx,
                 y = surfaceY * tilePx - 8,
-                kind = rng:next() < 0.5 and "raider" or "stalker",
+                kind = Creatures.pickStandard(rng, false),
             }
         end
     end
@@ -279,7 +280,7 @@ local function populateChestsAndSpawns(world, node, rng, midY, bossFloorY, porta
             world.spawnMarkers[#world.spawnMarkers + 1] = {
                 x = (cavernX + 0.5) * tilePx,
                 y = floorY * tilePx - 10,
-                kind = rng:pick({ "raider", "stalker", "drone" }),
+                kind = Creatures.pickStandard(rng, true),
             }
         end
 
@@ -298,7 +299,7 @@ local function populateChestsAndSpawns(world, node, rng, midY, bossFloorY, porta
             world.spawnMarkers[#world.spawnMarkers + 1] = {
                 x = (deepX + 0.5) * tilePx,
                 y = bossFloorY * tilePx - 10,
-                kind = rng:pick({ "raider", "drone", "raider" }),
+                kind = Creatures.pickStandard(rng, true),
             }
         end
     end
@@ -310,7 +311,7 @@ local function populateChestsAndSpawns(world, node, rng, midY, bossFloorY, porta
             world.spawnMarkers[#world.spawnMarkers + 1] = {
                 x = (enemyX + 0.5) * tilePx,
                 y = surfaceY * tilePx - 10,
-                kind = rng:pick({ "raider", "stalker", "drone" }),
+                kind = Creatures.pickStandard(rng, true),
             }
         end
     end

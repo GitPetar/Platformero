@@ -215,8 +215,8 @@ function UIScreens.drawBridgeUI(session, screenWidth, screenHeight)
     love.graphics.setColor(0.45, 0.88, 1.0, 1)
     love.graphics.print("STARSTRIDER // " .. curNode.name .. (curNode.kind == "hub" and " [MED-HUB]" or (" [THREAT " .. curNode.threat .. "]")), 20, 10)
     love.graphics.setColor(0.95, 0.88, 0.45, 1)
-    love.graphics.print(string.format("Pixels: %d px   |   LVL %d   |   Fuel: %.1f LY (%d/%d Bulk)",
-        state.pixels, state.level, ShipFuel.totalPower(state.ship), ShipFuel.usedBulk(state.ship), state.ship.maxFuelBulk), 20, 31)
+    love.graphics.print(string.format("Pixels: %d px   |   LVL %d   |   Fuel: %.1f / %.0f LY",
+        state.pixels, state.level, ShipFuel.totalPower(state.ship), ShipFuel.maxPower(state.ship)), 20, 31)
 
     local interestIn = math.max(0, math.ceil(state.nextInterestTime - state.gameTime))
     love.graphics.setColor(state.debt > 0 and { 1.0, 0.36, 0.34 } or { 0.5, 0.9, 0.6 })
@@ -286,8 +286,8 @@ function UIScreens.drawHubOverlay(session, screenWidth, screenHeight)
     love.graphics.setColor(0.45, 0.88, 1.0, 1)
     love.graphics.print("STARSTRIDER // " .. curNode.name .. " [MED-HUB]", 20, 10)
     love.graphics.setColor(0.95, 0.88, 0.45, 1)
-    love.graphics.print(string.format("Pixels: %d px   |   Debt: %d px   |   Fuel: %.1f LY (%d/%d Bulk)",
-        state.pixels, state.debt, ShipFuel.totalPower(state.ship), ShipFuel.usedBulk(state.ship), state.ship.maxFuelBulk), 20, 31)
+    love.graphics.print(string.format("Pixels: %d px   |   Debt: %d px   |   Fuel: %.1f / %.0f LY",
+        state.pixels, state.debt, ShipFuel.totalPower(state.ship), ShipFuel.maxPower(state.ship)), 20, 31)
     UIButtons.draw("hub_ret", screenWidth - 250, 10, 230, 36, "RETURN TO STATION [Esc]", function()
         session.hubOverlay = nil
     end, { 0.18, 0.58, 0.38 })

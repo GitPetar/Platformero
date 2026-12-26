@@ -1,13 +1,15 @@
 -- =============================================================================
--- PLAYER STATS, POWER PROGRESSION & SYMMETRIC 2x2 ATTRIBUTES (v0.18.0)
+-- PLAYER STATS, POWER PROGRESSION & SYMMETRIC 2x2 ATTRIBUTES (v0.21.0)
 -- Player is a GearedCreature subclass (src/entities/creature.lua).
 -- All core stat formulas, mitigation, crits, and movement energy math live in
 -- Creature so Player and Enemies obey ONE unified OOP implementation.
+-- Backpack item mass is passed as encumbrance (physics mass only, never AR).
 -- =============================================================================
 
 local Constants = require("src.config.constants")
 local AssetLoader = require("src.assets.asset_loader")
 local Effects = require("src.entities.effects")
+local Inventory = require("src.items.inventory")
 local CreatureMod = require("src.entities.creature")
 
 local Creature = CreatureMod.Creature
@@ -30,7 +32,8 @@ function PlayerStats.recalculate(gameState, player)
     player.stats = gameState.stats
     player.weapon = PlayerStats.activeWeapon(gameState, player)
     player.armor = gameState.equipped and gameState.equipped.armor or nil
-    player:recalculateStats(player.weapon, player.armor)
+    local backpackMass = Inventory.backpackMass(gameState)
+    player:recalculateStats(player.weapon, player.armor, backpackMass)
 end
 
 function PlayerStats.newPlayer(gameState)
@@ -40,16 +43,16 @@ function PlayerStats.newPlayer(gameState)
         stats = gameState.stats,
         w = 24,
         h = Constants.PLAYER_STANDING_HEIGHT,
-        baseMass = Constants.PLAYER_MASS,
-        baseHP = Constants.PLAYER_BASE_HP,
-        baseEnergy = Constants.PLAYER_BASE_ENERGY,
-        baseEnergyRegen = Constants.PLAYER_BASE_ENERGY_REGEN,
-        baseWalkSpeed = Constants.PLAYER_BASE_WALK_SPEED,
-        baseJumpSpeed = Constants.PLAYER_BASE_JUMP_SPEED,
-        drag = Constants.PLAYER_AIR_DRAG,
-        linearDrag = Constants.PLAYER_LINEAR_DRAG,
+        baseMass = Constants.MASS_BASE,
+        baseHP = Constants.HP_BASE,
+        baseEnergy = Constants.CHARGE_BASE,
+        baseEnergyRegen = Constants.CHARGE_REGEN_BASE,
+        baseWalkSpeed = Constants.WALK_SPEED_BASE,
+        baseJumpSpeed = Constants.JUMP_SPEED_BASE,
+        drag = Constants.BODY_QUADRATIC_DRAG,
+        linearDrag = Constants.BODY_STOKES_DRAG,
         gravityScale = 1.0,
-        restitution = 0.0,
+        restitution = Constants.BODY_RESTITUTION,
     })
 
     -- Player-specific controller, animation & grappling state

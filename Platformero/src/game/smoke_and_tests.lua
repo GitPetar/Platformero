@@ -37,13 +37,13 @@ local EnemySpawner = require("src.entities.enemy_spawner")
 local SmokeAndTests = {}
 
 function SmokeAndTests.runUnitTests()
-    print("=== RUNNING STARSTRIDER TEST SUITE (v0.19.0) ===")
+    print("=== RUNNING STARSTRIDER TEST SUITE (v0.22.0) ===")
     local state = GameState.new(1234)
     local player = PlayerStats.newPlayer(state)
 
     -- 1. Exponential 2^(1/10) per-level attribute scaling & exact Accuracy Crit identity
     assert(math.abs(PlayerStats.attributeMultiplier(10) - 2.0) < 0.0001, "10 attribute points must cleanly double (2.0x)")
-    assert(math.abs(PlayerStats.attributeMultiplier(1) - Constants.LEVEL_POWER_STEP) < 0.0001, "1 attribute point must equal 2^(1/10)")
+    assert(math.abs(PlayerStats.attributeMultiplier(1) - Constants.ATTRIBUTE_STEP) < 0.0001, "1 attribute point must equal 2^(1/10)")
     assert(math.abs(ItemFactory.powerScaleFromPower(4) - 2.0) < 0.001, "Power 4 must scale stats by 4^0.5 = 2.0x")
 
     -- Continuous unbounded Pareto gear power distribution (zero discrete rarity tiers)
@@ -69,21 +69,22 @@ function SmokeAndTests.runUnitTests()
 
     -- 2. Nonlinear Armor Quality (Value^0.5), Decoupled Mass, Energy-derived Speed (zero floors)
     local savedArmor = state.equipped.armor
+    local savedBackpack = state.backpack
     state.equipped.armor = nil
+    state.backpack = {}
     PlayerStats.recalculate(state, player)
-    assert(player.mass == Constants.PLAYER_MASS, "Unarmored mass must equal PLAYER_MASS")
-    assert(math.abs(player.armorQuality - Constants.BASE_ARMOR_QUALITY) < 1e-6, "Naked creature must have BASE_ARMOR_QUALITY")
-    local refPen = math.pow(2, (player.level or 1) / 10) * Constants.BASE_NAKED_PENETRATION
-    local expectedNakedAR = (Constants.BASE_NAKED_ARMOR / (refPen + Constants.BASE_NAKED_ARMOR)) * Constants.BASE_CREATURE_MASS * Constants.ARMOR_RATING_PER_KG_MULTIPLIER
+    assert(player.mass == Constants.MASS_BASE, "Unarmored empty-backpack mass must equal MASS_BASE")
+    assert(math.abs(player.armorQuality - Constants.ARMOR_QUALITY_BASE) < 1e-6, "Naked creature must have BASE_ARMOR_QUALITY")
+    local refPen = math.pow(2, (player.level or 1) / 10) * Constants.PENETRATION_BASE
+    local expectedNakedAR = Constants.AR_BASE * (Constants.ARMOR_QUALITY_BASE / (refPen + Constants.ARMOR_QUALITY_BASE)) * (Constants.MASS_BASE / Constants.MASS_BASE)
     assert(math.abs(player.damageShare - (1.0 / expectedNakedAR)) < 1e-6, "Naked DamageShare must equal 1 / AR")
-    assert(math.abs(player.speed - Constants.PLAYER_BASE_WALK_SPEED) < 0.05, "Unarmored 0-STR walk speed must equal base walk speed")
-    assert(math.abs(player.jumpVel - Constants.PLAYER_BASE_JUMP_SPEED) < 0.05, "Unarmored 0-STR jump speed must equal base jump speed")
+    assert(math.abs(player.speed - Constants.WALK_SPEED_BASE) < 0.05, "Unarmored 0-STR walk speed must equal base walk speed")
+    assert(math.abs(player.jumpVel - Constants.JUMP_SPEED_BASE) < 0.05, "Unarmored 0-STR jump speed must equal base jump speed")
 
-    -- Nonlinear ArmorQuality check: 4x sticker value -> 2x PieceQuality!
-    local qBase = ItemFactory.armorQualityFromValue(Constants.GEAR_BASE_VALUE)
-    local qQuad = ItemFactory.armorQualityFromValue(Constants.GEAR_BASE_VALUE * 4)
-    assert(math.abs(qBase - Constants.ARMOR_BASE_QUALITY_BONUS) < 1e-6, "Base value armor must yield ARMOR_BASE_QUALITY_BONUS")
-    assert(math.abs((qQuad / qBase) - 2.0) < 1e-6, "4x sticker value must yield exactly 2x PieceQuality (nonlinear x^0.5)")
+    -- Exact 2^(level/10) - 1 Armor Quality check (Lv.10 armor adds 1.0x ARMOR_QUALITY_BASE -> 2x total!)
+    local Formulas = require("src.config.formulas")
+    assert(math.abs(Formulas.armorQuality(10) - Constants.ARMOR_QUALITY_BASE) < 1e-6, "Lv.10 armor must add exactly 1x ARMOR_QUALITY_BASE")
+    assert(math.abs(Formulas.armorMass(10) - Constants.MASS_BASE) < 1e-6, "Lv.10 armor must add exactly 1x MASS_BASE")
 
     local lightArmor = ItemFactory.makeArmor(101, 1, 1.0, "light", 1)
     local mediumArmor = ItemFactory.makeArmor(102, 1, 1.0, "medium", 5)
@@ -105,7 +106,7 @@ function SmokeAndTests.runUnitTests()
     assert(lightSpeed > medSpeed and medSpeed > heavySpeed, "Heavier armor mass must slow movement speed via sqrt(2E/M)")
     assert(lightAR < medAR and medAR < heavyAR, "Heavier armor mass must increase Armor Rating (TotalMass * Quality)")
     -- Zero jump speed floor: heavy armor jumpVel must equal exact sqrt(2 * jumpEnergy / totalMass)
-    local expectedHeavyJump = math.sqrt((2 * Constants.PLAYER_BASE_JUMP_ENERGY) / heavyMass)
+    local expectedHeavyJump = math.sqrt((2 * Constants.JUMP_WORK_BASE) / heavyMass)
     assert(math.abs(player.jumpVel - expectedHeavyJump) < 0.05,
         "Heavy armor jump speed must follow exact sqrt(2E/M) with zero artificial floor")
 
@@ -120,10 +121,10 @@ function SmokeAndTests.runUnitTests()
     assert(player.speed > heavySpeed * 1.35, "10 STR (2x Move Energy) must boost heavy-armor speed by ~sqrt(2)")
     state.stats.str = 0
 
-    -- Exact v0.19.0 AR = (Q / (Pen + Q)) * TotalMass * 0.01; Damage(final) = Damage / AR
-    assert(PlayerCombat.calculateDamageTaken(100, 1, 1, 100) == 200, "Equal Pen=Q=1 at 100kg -> AR=0.50 -> 100/0.50 = 200")
-    assert(PlayerCombat.calculateDamageTaken(100, 1, 1, 200) == 100, "Equal Pen=Q=1 at 200kg -> AR=1.00 -> 100/1.00 = 100")
-    assert(PlayerCombat.calculateDamageTaken(100, 2, 1, 150) == 100, "Q=2, Pen=1, Mass=150 -> AR=(2/3)*1.5=1.00 -> 100/1.00 = 100")
+    -- Exact v0.20.0 AR = AR_BASE * (Q / (Pen + Q)) * (TotalMass / MASS_BASE); Damage(final) = Damage / AR
+    assert(math.abs(PlayerCombat.calculateDamageTaken(100, 1, 1, 100) - 100) < 1e-6, "Equal Pen=Q=1 at 100kg -> AR=1.00 -> 100/1.00 = 100")
+    assert(math.abs(PlayerCombat.calculateDamageTaken(100, 1, 1, 200) - 50) < 1e-6, "Equal Pen=Q=1 at 200kg -> AR=2.00 -> 100/2.00 = 50")
+    assert(math.abs(PlayerCombat.calculateDamageTaken(100, 2, 1, 150) - 50) < 1e-6, "Q=2, Pen=1, Mass=150 -> AR=2*(2/3)*1.5=2.00 -> 100/2.00 = 50")
 
     -- Algebraic Mass-Independence of Penetration: doubling Pen gives identical % DPS gain at 1x and 4x mass
     local gainLight = PlayerStats.damageShare(40, 20, 75, 75) / PlayerStats.damageShare(20, 20, 75, 75)
@@ -131,6 +132,7 @@ function SmokeAndTests.runUnitTests()
     assert(math.abs(gainLight - gainHeavy) < 1e-6, "Penetration scaling must be strictly independent of Armor Mass")
 
     state.equipped.armor = savedArmor
+    state.backpack = savedBackpack
     PlayerStats.recalculate(state, player)
 
     -- 3. Unified Newtonian physics: mass-scaled impulse, drag, NaN/Inf resilience
@@ -142,14 +144,14 @@ function SmokeAndTests.runUnitTests()
     local speedBeforeDrag = lightDrone.vx
     Physics.integrateForces(lightDrone, 0.1, 0)
     assert(lightDrone.vx < speedBeforeDrag, "Aerodynamic drag must damp velocity over time")
-    assert(player.mass > Constants.PLAYER_MASS, "Equipped starter armor must increase player mass above base")
+    assert(player.mass > Constants.MASS_BASE, "Equipped starter armor must increase player mass above base")
 
     -- Unified Zero-Safe-Speed Collision Damage (Tile Mass = 1,000,000 kg, cushioned by <5% maxHP)
     assert(Constants.TILE_WALL_MASS >= 1000000, "Solid tiles must have massive TILE_WALL_MASS")
-    local safeLand = Constants.PLAYER_BASE_JUMP_SPEED * 1.15
+    local safeLand = Constants.JUMP_SPEED_BASE * 1.15
     local walkRaw = Physics.computeImpactDamage(75, Constants.TILE_WALL_MASS, 175, safeLand)
     assert(walkRaw == 0, "Normal walk/hop landing below jumpVel * 1.15 must deal 0 fall damage")
-    local jumpRaw = Physics.computeImpactDamage(75, Constants.TILE_WALL_MASS, Constants.PLAYER_BASE_JUMP_SPEED, safeLand, Tiles.getRestitution(Tiles.ID.GRASS))
+    local jumpRaw = Physics.computeImpactDamage(75, Constants.TILE_WALL_MASS, Constants.JUMP_SPEED_BASE, safeLand, Tiles.getRestitution(Tiles.ID.GRASS))
     assert(jumpRaw == 0, "Normal jump landing (<= safeLand) must deal 0 fall damage")
     local fallRaw = Physics.computeImpactDamage(75, Constants.TILE_WALL_MASS, 850, 0)
     assert(Physics.shouldApplyCollisionDamage(fallRaw * 0.50, 100), "High-speed deep fall (850 px/s) must exceed 5% maxHP cushion and hurt")
@@ -165,8 +167,7 @@ function SmokeAndTests.runUnitTests()
     assert(scuffApplied == 0 and player.hp == hpBeforeScuff, "Sub-5% maxHP scuff must deal 0 damage to player")
 
     -- Per-tile restitution (e) & Conservation of Energy: rebound (e^2) + damage (1 - e^2) = 1.0
-    assert(Tiles.getRestitution(Tiles.ID.DIRT) < Tiles.getRestitution(Tiles.ID.ROCK), "Rock must be bouncier than Dirt")
-    assert(Tiles.getRestitution(Tiles.ID.ROCK) < Tiles.getRestitution(Tiles.ID.METAL), "Metal must be bouncier than Rock")
+    assert(Tiles.getRestitution(Tiles.ID.DIRT) < Tiles.getRestitution(Tiles.ID.ROCK) and Tiles.getRestitution(Tiles.ID.ROCK) < Tiles.getRestitution(Tiles.ID.METAL), "Material restitution must follow Dirt < Rock < Metal")
     local dmgInelastic = Physics.computeImpactDamage(75, Constants.TILE_WALL_MASS, 700, 0, 0.0)
     local dmgHalfBounce = Physics.computeImpactDamage(75, Constants.TILE_WALL_MASS, 700, 0, 0.5)
     local dmgPerfectElastic = Physics.computeImpactDamage(75, Constants.TILE_WALL_MASS, 700, 0, 1.0)
@@ -241,10 +242,8 @@ function SmokeAndTests.runUnitTests()
     player.invuln = 0
     player.vx = 0
     player.vy = 0
-    PlayerCombat.damagePlayer(testCtx, state, player, 40, nil, -1, -0.5, Constants.BASE_PENETRATION, 10)
+    PlayerCombat.damagePlayer(testCtx, state, player, 40, nil, -1, -0.5, Constants.PENETRATION_BASE, 10)
     assert(player.vx < -50 and player.vy < -25, "Inelastic damage knockback must launch player along incoming vector")
-    assert(player.knockbackTimer > 0, "Damage knockback must trigger brief stun window")
-    player.knockbackTimer = 0
     player.invuln = 0
 
     -- 6. Equip/Unequip grappling hook through backpack
@@ -261,16 +260,15 @@ function SmokeAndTests.runUnitTests()
     local nearHub, nearDist = GalaxyMap.nearestHub(1234, 68, 51)
     assert(nearHub and nearHub.kind == "hub" and nearDist > 0, "nearestHub must resolve")
 
-    -- 8. 3 Fuel Types & Bulk Capacity
-    state.ship.fuelBay = {}
-    state.ship.maxFuelBulk = 6
-    assert(ShipFuel.addToBay(state.ship, "crude"), "Crude (4 bulk) should fit in 6 bulk bay")
-    local okSecondCrude = ShipFuel.addToBay(state.ship, "crude")
-    assert(not okSecondCrude, "Second crude (8 bulk) should exceed 6 bulk bay")
-    assert(ShipFuel.addToBay(state.ship, "refined"), "Refined (2 bulk) should fit in remaining 2 bulk")
-    assert(ShipFuel.totalPower(state.ship) == 32, "Crude(10) + Refined(22) must equal 32 LY")
+    -- 8. Unified LY Ship Fuel Tank (no tiers, capped at maxFuel)
+    state.ship.fuel = 0
+    state.ship.maxFuel = 40
+    local added1 = ShipFuel.addFuel(state.ship, 32)
+    assert(math.abs(added1 - 32) < 1e-6 and math.abs(ShipFuel.totalPower(state.ship) - 32) < 1e-6, "Should add 32 LY fuel")
+    local added2 = ShipFuel.addFuel(state.ship, 20)
+    assert(math.abs(added2 - 8) < 1e-6 and math.abs(ShipFuel.totalPower(state.ship) - 40) < 1e-6, "Tank must clamp at maxFuel (40 LY)")
     assert(ShipFuel.consumeForJump(state.ship, 20), "Should jump 20 LY")
-    assert(math.abs(ShipFuel.totalPower(state.ship) - 12) < 0.01, "Remaining fuel should be 12 LY")
+    assert(math.abs(ShipFuel.totalPower(state.ship) - 20) < 0.01, "Remaining fuel should be 20 LY")
 
     -- 9. Weapon slots (1 -> 3) & 1.5s swap
     assert(state.maxWeaponSlots == 1, "Start with 1 weapon slot")
@@ -289,11 +287,11 @@ function SmokeAndTests.runUnitTests()
     for _, enemy in ipairs(enemies) do
         assert(enemy.mass and enemy.mass > 0, "Every spawned enemy must have positive physical mass")
         assert(enemy.armorRating and enemy.armorRating > 0, "Every spawned enemy must have positive Armor Rating")
-        assert(enemy.penetration and enemy.penetration >= Constants.BASE_PENETRATION, "Every spawned enemy must have baseline Penetration")
+        assert(enemy.penetration and enemy.penetration >= Constants.PENETRATION_BASE, "Every spawned enemy must have baseline Penetration")
         assert(enemy.level and enemy.level >= 1 and enemy.stats, "Every spawned enemy must have level & token stats")
         local tokenSum = enemy.stats.vit + enemy.stats.str + enemy.stats.bat + enemy.stats.acc
         assert(tokenSum == enemy.level - 1, "Enemy stat tokens must equal enemy.level - 1")
-        local expectedNorm = Constants.LEVEL1_POWER_ANCHOR * (enemy.dps * enemy.ehp) / Constants.RAW_LEVEL1_POWER
+        local expectedNorm = Constants.LEVEL1_COMBAT_RATING_ANCHOR * (enemy.dps * enemy.ehp) / Constants.RAW_LEVEL1_COMBAT_RATING
         assert(math.abs(enemy.power - expectedNorm) < 0.05, "Enemy Power must match normalized (DPS * EHP)")
         assert(math.abs(enemy.rewardUnits - enemy.power) < 1e-6, "Enemy RewardBudget must equal EnemyPower (1:1)")
         assert(enemy.xp and enemy.xp >= 1, "Enemy XP must scale linearly from Power")
@@ -370,16 +368,17 @@ function SmokeAndTests.runUnitTests()
     -- 16. Decoupled ArmorQuality + ArmorMass & Collision Penetration Scaling
     local checkArmor = ItemFactory.makeArmor(303, 2, 1.0, "heavy")
     state.equipped.armor = checkArmor
+    state.backpack = {}
     PlayerStats.recalculate(state, player)
-    local expectedQ = Constants.BASE_NAKED_ARMOR + checkArmor.armorQuality
-    local expectedM = Constants.BASE_CREATURE_MASS + checkArmor.mass
-    local checkRefPen = math.pow(2, (player.level or 1) / 10) * Constants.BASE_NAKED_PENETRATION
-    local expectedAR = (expectedQ / (checkRefPen + expectedQ)) * expectedM * Constants.ARMOR_RATING_PER_KG_MULTIPLIER
+    local expectedQ = Constants.ARMOR_QUALITY_BASE + checkArmor.armorQuality
+    local expectedM = Constants.MASS_BASE + checkArmor.mass
+    local checkRefPen = math.pow(2, (player.level or 1) / 10) * Constants.PENETRATION_BASE
+    local expectedAR = Constants.AR_BASE * (expectedQ / (checkRefPen + expectedQ)) * (expectedM / Constants.MASS_BASE)
     assert(math.abs(player.damageShare - (1.0 / expectedAR)) < 1e-6,
         "Player DamageShare must equal 1 / AR")
-    assert(math.abs(Physics.collisionPenetrationFromMass(Constants.BASE_CREATURE_MASS) - Constants.BASE_NAKED_PENETRATION) < 1e-6,
+    assert(math.abs(Physics.collisionPenetrationFromMass(Constants.MASS_BASE) - Constants.PENETRATION_BASE) < 1e-6,
         "Base-mass creature wall collision Pen must equal BASE_NAKED_PENETRATION")
-    assert(math.abs(Physics.collisionPenetrationFromMass(200) - 2 * Constants.BASE_NAKED_PENETRATION) < 1e-6,
+    assert(math.abs(Physics.collisionPenetrationFromMass(200) - 2 * Constants.PENETRATION_BASE) < 1e-6,
         "200kg heavy armor must yield 2x BASE_NAKED_PENETRATION collision Pen")
     assert(Physics.collisionPenetrationFromMass(150) > Physics.collisionPenetrationFromMass(25) * 5.9,
         "Heavy rammer must have proportionally higher collision Pen than lightweight drone")
@@ -440,10 +439,10 @@ function SmokeAndTests.runUnitTests()
     local pistolDps = fastPistol.energyPerShot / fastPistol.rate
     local railDps = slowRail.energyPerShot / slowRail.rate
     assert(math.abs(pistolDps - railDps) < 6.0, "Different fire-rate weapons must output matching Battery DPS within integer EN rounding")
-    assert(math.abs(pistolDps - Constants.BATTERY_BASE_POWER) < 6.0, "Lv.1 draw-3 weapon DPS must match BATTERY_BASE_POWER within integer EN rounding")
-    assert(math.abs(fastPistol.energyPerShot - fastPistol.energy * Constants.DAMAGE_PER_ENERGY) < 1e-6,
+    assert(math.abs(pistolDps - Constants.WEAPON_RAW_DPS_BASE) < 6.0, "Lv.1 draw-3 weapon DPS must match BATTERY_BASE_POWER within integer EN rounding")
+    assert(math.abs(fastPistol.energyPerShot - fastPistol.energy * (Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE)) < 1e-6,
         "Weapon output energy must be strictly proportional to weapon energy cost")
-    assert(math.abs(slowRail.energyPerShot - slowRail.energy * Constants.DAMAGE_PER_ENERGY) < 1e-6,
+    assert(math.abs(slowRail.energyPerShot - slowRail.energy * (Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE)) < 1e-6,
         "Heavy weapon output energy must be strictly proportional to weapon energy cost")
 
     -- 5-Step Pareto Loot Pipeline: empirical mean of U(0, 2/AVG_PARETO) * Pareto(alpha=2) converges near 1.0 with tail spikes > 5x
@@ -461,7 +460,7 @@ function SmokeAndTests.runUnitTests()
     -- Chest uses 100% Loot Budget (0 XP) scaled strictly to Planet Power
     local chestPayout = LootBudget.settleChest({ kind = "vault" }, EnemySpawner.planetRewardPower(omega), omega.threat, 2.0)
     assert(chestPayout.xp == 0, "Chests must allocate 100% of RewardBudget to LootBudget (0 XP)")
-    assert(chestPayout.rewardBudget > Constants.LEVEL1_POWER_ANCHOR * 3.0, "Omega Vault chest must scale above Hub baseline")
+    assert(chestPayout.rewardBudget > Constants.LEVEL1_COMBAT_RATING_ANCHOR * 3.0, "Omega Vault chest must scale above Hub baseline")
 
     -- Procedural SkeletonRig finite-joint checks (zero creature PNG dependencies)
     local SkeletonRig = require("src.assets.skeleton_rig")
@@ -560,9 +559,9 @@ function SmokeAndTests.runUnitTests()
     local nearScale = EnemySpawner.hubDistanceScale({ x = 2, y = 2 })
     local farScale = EnemySpawner.hubDistanceScale({ x = 50, y = 50 })
     assert(farScale > nearScale * 2.0, "Planets further from Central Hub must scale enemy Power significantly higher")
-    local nakedAR = (Constants.BASE_NAKED_ARMOR / (Constants.BASE_NAKED_PENETRATION + Constants.BASE_NAKED_ARMOR)) * Constants.BASE_CREATURE_MASS * Constants.ARMOR_RATING_PER_KG_MULTIPLIER
-    local expectedPostMitPerHit = (Constants.BATTERY_BASE_POWER * Constants.TARGET_HIT_INTERVAL) / nakedAR
-    local expectedHits = Constants.BASE_HP / expectedPostMitPerHit
+    local nakedAR = Constants.AR_BASE * (Constants.ARMOR_QUALITY_BASE / (Constants.PENETRATION_BASE + Constants.ARMOR_QUALITY_BASE)) * (Constants.MASS_BASE / Constants.MASS_BASE)
+    local expectedPostMitPerHit = (Constants.WEAPON_RAW_DPS_BASE * Constants.TARGET_HIT_INTERVAL) / nakedAR
+    local expectedHits = Constants.HP_BASE / expectedPostMitPerHit
     assert(math.abs(expectedHits - Constants.AVERAGE_FIGHT_DURATION) < 0.001, "Equal-stat baseline fight must average AVERAGE_FIGHT_DURATION (3) hits")
 
     -- 22. Symmetric 0.5 * rate windup + 0.5 * rate recovery attack animation
@@ -603,10 +602,10 @@ function SmokeAndTests.runUnitTests()
     player.onGround = false
     PlayerCombat.firePrimary(ballCtx, state, player, gunWpn, 0, nil, nil, true)
     local gunProj = ballCtx.projectiles[1]
-    assert(gunProj.grav == Constants.GRAVITY_PER_SECOND, "Gun bullets must be affected by gravity")
-    assert(gunProj.drag == Constants.PROJECTILE_AIR_DRAG, "Gun bullets must use PROJECTILE_AIR_DRAG")
+    assert(gunProj.grav == Constants.GRAVITY, "Gun bullets must be affected by gravity")
+    assert(gunProj.drag == Constants.BALLISTIC_DRAG_COEFF, "Gun bullets must use PROJECTILE_AIR_DRAG")
     -- Verify 1.0 Galilean velocity inheritance
-    local gunLaunch = Physics.projectileSpeedFromEnergy(gunWpn.energy * Constants.DAMAGE_PER_ENERGY, gunWpn.projMass)
+    local gunLaunch = Physics.projectileSpeedFromEnergy(gunWpn.energy * (Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE), gunWpn.projMass)
     assert(math.abs(gunProj.vx - (gunLaunch + 100)) < 25, "Bullet must inherit 1.0x shooter velocity")
 
     player.energy = player.maxEnergy
@@ -614,14 +613,14 @@ function SmokeAndTests.runUnitTests()
     PlayerCombat.firePrimary(ballCtx, state, player, laserWpn, 0, nil, nil, true)
     local laserProj = ballCtx.projectiles[2]
     assert(laserProj.grav == 0, "Laser Gun bullets must be unaffected by gravity")
-    assert(laserProj.drag == Constants.ENERGY_BULLET_AIR_DRAG and laserProj.drag > Constants.PROJECTILE_AIR_DRAG, "Energy bullets must have higher drag than regular bullets")
+    assert(laserProj.drag == Constants.LASER_DRAG_COEFF and laserProj.drag > Constants.BALLISTIC_DRAG_COEFF, "Energy bullets must have higher drag than regular bullets")
     assert(laserProj.minSpeed == Constants.PROJECTILE_MIN_SPEED, "Energy bullets must despawn at PROJECTILE_MIN_SPEED (50 px/s)")
 
     -- Step laser bolt in open air under PURE quadratic drag until it slows to <= 50 px/s
     local openCtx = { world = testHub, enemies = {}, projectiles = {
         { x = testHub.dockSpawn.x, y = testHub.dockSpawn.y - 60, vx = 800, vy = 0, launchSpeed = 800,
-          fromPlayer = true, projectileType = "energy", dmg = 20, pen = 20, projMass = Constants.ENERGY_BULLET_MASS,
-          grav = 0, drag = Constants.ENERGY_BULLET_AIR_DRAG, linearDrag = 0,
+          fromPlayer = true, projectileType = "energy", dmg = 20, pen = 20, projMass = Constants.LASER_MASS,
+          grav = 0, drag = Constants.LASER_DRAG_COEFF, linearDrag = 0,
           minSpeed = Constants.PROJECTILE_MIN_SPEED, life = Constants.PROJECTILE_MAX_LIFE, r = 3.5 }
     }, particles = {}, texts = {}, fx = {}, loot = {} }
     local ticks = 0
@@ -645,8 +644,8 @@ function SmokeAndTests.runUnitTests()
     assert(heavyBody.vy >= -1, "200 kg body (228 kN > 140 kN) must NOT hoist upward against gravity under 140 kN winch")
 
     -- 23d. Mass-scaled aerodynamic drag: heavier body loses less velocity to drag
-    local dragLight = { x = 0, y = 0, vx = 600, vy = 0, mass = 75, drag = Constants.PLAYER_AIR_DRAG, linearDrag = Constants.PLAYER_LINEAR_DRAG, gravityScale = 0 }
-    local dragHeavy = { x = 0, y = 0, vx = 600, vy = 0, mass = 225, drag = Constants.PLAYER_AIR_DRAG, linearDrag = Constants.PLAYER_LINEAR_DRAG, gravityScale = 0 }
+    local dragLight = { x = 0, y = 0, vx = 600, vy = 0, mass = 75, drag = Constants.BODY_QUADRATIC_DRAG, linearDrag = Constants.BODY_STOKES_DRAG, gravityScale = 0 }
+    local dragHeavy = { x = 0, y = 0, vx = 600, vy = 0, mass = 225, drag = Constants.BODY_QUADRATIC_DRAG, linearDrag = Constants.BODY_STOKES_DRAG, gravityScale = 0 }
     Physics.integrateForces(dragLight, 0.05, 0)
     Physics.integrateForces(dragHeavy, 0.05, 0)
     assert(dragHeavy.vx > dragLight.vx, "Heavier body must lose less speed to aerodynamic drag (a_drag ~ 1/m)")
@@ -670,13 +669,14 @@ function SmokeAndTests.runUnitTests()
     assert(player.hp == player.maxHP, "Crouching player must cleanly dodge horizontal bolt at standing chest height (y - 38)")
 
     -- Crouch braces horizontal recoil significantly vs standing
+    local testImpulse = (player.mass or Constants.MASS_BASE) * (player.speed or Constants.WALK_SPEED_BASE) * 2.5
     player.vx, player.vy = 0, 0
     player.crouching = true
-    PlayerCombat.applyWeaponRecoil(animCtx, player, 0, 10000)
+    PlayerCombat.applyWeaponRecoil(animCtx, player, 0, testImpulse)
     local crouchedKick = math.abs(player.vx)
     player.vx, player.vy = 0, 0
     player.crouching = false
-    PlayerCombat.applyWeaponRecoil(animCtx, player, 0, 10000)
+    PlayerCombat.applyWeaponRecoil(animCtx, player, 0, testImpulse)
     local standingKick = math.abs(player.vx)
     assert(crouchedKick < standingKick * 0.70, "Crouching must significantly reduce grounded horizontal recoil kick")
 
@@ -724,7 +724,7 @@ function SmokeAndTests.runUnitTests()
     local lv1Raider = hubEnemies[1]
     assert(getmetatable(lv1Raider) == CreatureMod.GearedCreature and lv1Raider.weapon ~= nil, "Raider must be a GearedCreature with real weapon")
     assert(getmetatable(hubEnemies[2]) == CreatureMod.GearlessCreature and getmetatable(hubEnemies[3]) == CreatureMod.GearlessCreature, "Stalker and Drone must be GearlessCreatures")
-    assert(lv1Raider.dmg <= 24, "Lv.1 Raider shot damage must be normalized to player weapon scale (got " .. tostring(lv1Raider.dmg) .. ")")
+    assert(lv1Raider.dmg <= 40, "Lv.1 Raider shot damage must be normalized to player weapon scale (got " .. tostring(lv1Raider.dmg) .. ")")
 
     -- 25. v0.19.0 Playtest Tuning: No gun burn DoT, playable bullet speeds, equal Lv.1 Power & 3s TTK
     local burnTestEnemy = CreatureMod.GearlessCreature.new({ level = 1, baseHP = 100, baseMass = 50 })
@@ -733,19 +733,20 @@ function SmokeAndTests.runUnitTests()
     require("src.entities.enemy_ai").damageEnemy({ world = testHub, enemies = { burnTestEnemy }, particles = {}, texts = {}, fx = {}, loot = {} }, state, player, burnTestEnemy, 10, 0, 0, "plasma", nil, 20, 0, false)
     assert((burnTestEnemy.burnTimer or 0) == 0 and (burnTestEnemy.burnDps or 0) == 0, "Guns must NOT apply burn DoT")
 
-    local lv1GunSpd = Physics.projectileSpeedFromEnergy(16, Constants.GUN_BULLET_MASS)
+    local lv1GunSpd = Physics.projectileSpeedFromEnergy(Constants.WEAPON_RAW_DPS_BASE, Constants.BALLISTIC_MASS)
     assert(lv1GunSpd >= 800 and lv1GunSpd <= 1400, "Lv.1 Gun bullet speed must be playable (~1000 px/s), got " .. tostring(lv1GunSpd))
 
     -- 26. v0.19.0 Exact User-Defined Formulas Verification
     local s1 = math.pow(2, 1 / 10)
     local a1 = ItemFactory.makeArmor(901, 1, 1.0, nil, 1)
     local w1 = ItemFactory.makeWeapon(902, 1, 1.0, false, "ranged", "gun", 1)
-    assert(math.abs(a1.armorQuality - (s1 * Constants.BASE_NAKED_ARMOR - Constants.BASE_NAKED_ARMOR)) < 1e-6, "Lv.1 Armor_Quality formula mismatch")
-    assert(math.abs(a1.mass - (s1 * Constants.BASE_CREATURE_MASS - Constants.BASE_CREATURE_MASS)) < 1e-6, "Lv.1 Armor_Mass formula mismatch")
-    assert(math.abs(w1.penetration - (s1 * Constants.BASE_NAKED_PENETRATION - Constants.BASE_NAKED_PENETRATION)) < 1e-6, "Lv.1 Gun Penetration formula mismatch")
-    assert(math.abs(w1.energy - (Constants.BASE_BATTERY / 3)) < 1e-6 and w1.rate == 1.0, "Starter Gun must spend 100/3 energy at 1.0s rate")
+    assert(math.abs(a1.armorQuality - (s1 * Constants.ARMOR_QUALITY_BASE - Constants.ARMOR_QUALITY_BASE)) < 1e-6, "Lv.1 Armor_Quality formula mismatch")
+    assert(math.abs(a1.mass - (s1 * Constants.MASS_BASE - Constants.MASS_BASE)) < 1e-6, "Lv.1 Armor_Mass formula mismatch")
+    assert(math.abs(w1.penetration - (s1 * Constants.PENETRATION_BASE - Constants.PENETRATION_BASE)) < 1e-6, "Lv.1 Gun Penetration formula mismatch")
+    assert(math.abs(w1.energy - (Constants.CHARGE_BASE / 3) * s1) < 1e-6 and w1.rate == 1.0, "Starter Gun must spend (100/3)*2^(1/10) charge at 1.0s rate")
+    assert(math.abs(w1.projMass - Constants.BALLISTIC_MASS * s1) < 1e-6, "Starter Gun projMass must scale by 2^(1/10)")
     local ar1 = CreatureMod.Creature.armorRating(s1, s1, 100 * s1)
-    assert(math.abs(ar1 - (0.5 * 100 * s1 * 0.01)) < 1e-6, "AR formula must equal (Q/(Pen+Q)) * TotalMass * 0.01")
+    assert(math.abs(ar1 - (Constants.AR_BASE * 0.5 * s1)) < 1e-6, "AR formula must equal AR_BASE * (Q/(Pen+Q)) * (TotalMass / MASS_BASE)")
     -- Continuous battery regen must never pause while shooting
     local batTest = CreatureMod.GearedCreature.new({ level = 1, weapon = w1, armor = a1 })
     batTest:recalculateStats()
@@ -753,7 +754,153 @@ function SmokeAndTests.runUnitTests()
     assert(batTest:spendEnergy(w1.energy, 0), "spendEnergy must succeed")
     local afterShot = batTest.energy
     batTest:tickEnergy(1.0)
-    assert(math.abs((batTest.energy - afterShot) - (batTest.maxEnergy * Constants.BASE_BATTERY_REGEN_PER_SEC)) < 1e-6, "Battery regen must continue immediately while shooting")
+    assert(math.abs((batTest.energy - afterShot) - (batTest.maxEnergy * Constants.CHARGE_REGEN_RATIO_PER_SEC)) < 1e-6, "Battery regen must continue immediately while shooting")
+
+
+    -- 27. v0.20.0 Energy-Conserving Recoil Bracing & Save Migration Verification
+    do
+    local Formulas = require("src.config.formulas")
+    local shotKE = w1.energyPerShot / Constants.DAMAGE_PER_JOULE
+    local vAir, jxAir, jyAir = Formulas.solveShotRecoilAndSpeed(shotKE, w1.projMass, 107.18, 0, false, 0)
+    local vBraced, jxBraced, jyBraced = Formulas.solveShotRecoilAndSpeed(shotKE, w1.projMass, 107.18, 0, true, 107.18 * 169)
+    assert(vBraced > vAir and math.abs(jxBraced) < math.abs(jxAir), "Grounded bracing must reduce recoil and increase bullet speed")
+    local eCheck = 0.5 * w1.projMass * vBraced * vBraced + (jxBraced * jxBraced + jyBraced * jyBraced) / (2 * 107.18)
+    assert(math.abs(eCheck - shotKE) / shotKE < 1e-9, "Grounded braced shot must strictly conserve kinetic energy")
+
+    -- Old save weapon migration must upgrade stale projMass=4 to level-scaled BALLISTIC_MASS
+    local legacySave = GameState.new(777)
+    legacySave.weaponSlots[1].projMass = 4
+    legacySave.weaponSlots[1].level = 10
+    GameState.normalizeLoaded(legacySave)
+    assert(math.abs(legacySave.weaponSlots[1].projMass - Constants.BALLISTIC_MASS * 2.0) < 1e-6, "Save migration must update stale weapon projMass to 2^(level/10) scaling")
+
+    end
+
+    -- 28. v0.21.0 Backpack Encumbrance Mass (No AR Inflation), Every Item Has Mass & Instant Auto-Fuel
+    do
+    local testGun = ItemFactory.makeWeapon(9101, 1, 1.0, false, "ranged", "gun", 1)
+    local testArm = ItemFactory.makeArmor(9102, 1, 1.0, "heavy", 10)
+    local testGrp = ItemFactory.makeGrappleHook(9103, 1, 1.0, false, "cable", 1)
+    assert(testGun.mass and testGun.mass > 0, "Weapons must have positive physical mass")
+    assert(testArm.mass and testArm.mass > 0, "Armor must have positive physical mass")
+    assert(testGrp.mass and testGrp.mass > 0, "Grapples must have positive physical mass")
+
+    -- Verify AR includes naked + equipped armor mass & quality, and EXCLUDES backpack mass
+    state.equipped.armor = testArm
+    state.backpack = {}
+    PlayerStats.recalculate(state, player)
+    local emptyPackMass = player.mass
+    local emptyPackSpeed = player.speed
+    local emptyPackJump = player.jumpVel
+    local emptyPackAR = player.armorRating
+    assert(math.abs(player.armorMassForAR - (Constants.MASS_BASE + testArm.mass)) < 1e-6, "AR mass must equal naked + equipped armor mass")
+    assert(math.abs(player.armorQuality - (Constants.ARMOR_QUALITY_BASE + testArm.armorQuality)) < 1e-6, "AR quality must equal naked + equipped armor quality")
+
+    -- Stuff heavy items into unlimited backpack -> physics mass increases, speed/jump slow, AR stays identical!
+    Inventory.tryAddToBackpack(state, { kind = "item", item = testArm }, player, PlayerStats.recalculate)
+    Inventory.tryAddToBackpack(state, { kind = "item", item = testGun }, player, PlayerStats.recalculate)
+    Inventory.tryAddToBackpack(state, { kind = "item", item = testGrp }, player, PlayerStats.recalculate)
+    local expectedPackMass = testArm.mass + testGun.mass + testGrp.mass
+    assert(math.abs(player.backpackMass - expectedPackMass) < 1e-6, "player.backpackMass must equal sum of backpack item masses")
+    assert(math.abs(player.mass - (emptyPackMass + expectedPackMass)) < 1e-6, "player.mass must include backpack encumbrance mass")
+    assert(player.speed < emptyPackSpeed and player.jumpVel < emptyPackJump, "Backpack encumbrance must slow walk and jump speed")
+    assert(math.abs(player.armorRating - emptyPackAR) < 1e-9, "Backpack encumbrance MUST NOT increase Armor Rating")
+
+    -- Verify actual takeDamage mitigation uses armorMassForAR (not backpack mass)
+    player.hp = player.maxHP
+    player.invuln = 0
+    local dmgEncumbered = player:takeDamage(100, Constants.PENETRATION_BASE, 0, 0, 0, { forcedRoll = 1.0 })
+    state.backpack = {}
+    PlayerStats.recalculate(state, player)
+    player.hp = player.maxHP
+    local dmgUnencumbered = player:takeDamage(100, Constants.PENETRATION_BASE, 0, 0, 0, { forcedRoll = 1.0 })
+    assert(math.abs(dmgEncumbered - dmgUnencumbered) < 1e-6, "Backpack mass must NOT reduce incoming HP damage via AR")
+
+    -- Verify instant auto-pickup fuel drops into ship tank on walk-over
+    local LootAndChests = require("src.entities.loot_and_chests")
+    state.ship.fuel = 35
+    state.ship.maxFuel = 40
+    local fuelCtx = {
+        world = testHub, particles = {}, texts = {}, fx = {},
+        loot = { { x = player.x, y = player.y - 10, vx = 0, vy = 0, payload = { kind = "fuel", amount = 8 } } }
+    }
+    LootAndChests.updateLootDrops(fuelCtx, state, player, 0.016, nil)
+    assert(math.abs(state.ship.fuel - 40) < 1e-6, "Walking over fuel drop must instantly top up ship tank to maxFuel")
+    assert(#fuelCtx.loot == 1 and math.abs(fuelCtx.loot[1].payload.amount - 3) < 0.05, "Excess fuel beyond tank capacity must remain on ground")
+
+    end
+
+    -- 29. Realistic Creature Restitution (BODY_RESTITUTION = 0.20), Zero MIN_BOUNCE_SPEED & Zero Knockback Stun
+    do
+        assert(Constants.BODY_RESTITUTION == 0.20, "Base creature restitution must be 0.20")
+        assert(player.restitution == 0.20, "Player must carry BODY_RESTITUTION permanently")
+        -- Low-speed wall bounce (20 px/s, below old MIN_BOUNCE_SPEED=45) must STILL bounce cleanly
+        local wallBody = {
+            x = (Constants.HUB_LEFT_X + 1.5) * Constants.TILE_SIZE,
+            y = Constants.HUB_MAIN_DECK_Y * Constants.TILE_SIZE,
+            vx = -20, vy = 0, w = 24, h = 52, mass = 100,
+            restitution = Constants.BODY_RESTITUTION, gravityScale = 0, drag = 0, linearDrag = 0,
+        }
+        for _ = 1, 40 do
+            local c = Physics.step(testHub, wallBody, 0.02)
+            if c.hitWall then break end
+        end
+        assert(wallBody.vx > 5, "Wall collision must bounce even at slow speed (zero MIN_BOUNCE_SPEED cutoff)")
+
+        -- Normal floor landing (<= jumpVel * SAFE_LANDING_JUMP_MULT) is absorbed by legs; hard fall (> safeLand) bounces
+        local landBody = {
+            x = testHub.dockSpawn.x, y = testHub.dockSpawn.y - 4,
+            vx = 0, vy = 300, w = 24, h = 52, mass = 100,
+            jumpVel = Constants.JUMP_SPEED_BASE, restitution = Constants.BODY_RESTITUTION,
+            gravityScale = 0, drag = 0, linearDrag = 0,
+        }
+        Physics.step(testHub, landBody, 0.02)
+        assert(landBody.onGround and landBody.vy == 0, "Normal jump landing must be absorbed by legs without pogo-bouncing")
+
+        local slamBody = {
+            x = testHub.dockSpawn.x, y = testHub.dockSpawn.y - 4,
+            vx = 0, vy = 700, w = 24, h = 52, mass = 100,
+            jumpVel = Constants.JUMP_SPEED_BASE, restitution = Constants.BODY_RESTITUTION,
+            gravityScale = 0, drag = 0, linearDrag = 0,
+        }
+        Physics.step(testHub, slamBody, 0.02)
+        assert(slamBody.vy < -200, "Hard floor slam above safe landing speed must bounce with material restitution")
+    end
+
+    -- 30. Relative-velocity 2D knockback direction (relVx, relVy)
+    do
+        local relTarget = CreatureMod.GearlessCreature.new({ x = 300, y = 200, vx = 0, vy = -400, w = 24, h = 52, baseHP = 500, baseMass = 100 })
+        relTarget:recalculateStats()
+        relTarget.hp = relTarget.maxHP
+        local relCtx = { world = testHub, enemies = { relTarget }, projectiles = {
+            { x = 295, y = 175, vx = 400, vy = 0, fromPlayer = true, kineticSpeedDamage = true, dmg = 50, pen = 1, projMass = 20, elem = "kinetic", color = { 1, 1, 1 }, life = 1.0, r = 6 }
+        }, particles = {}, texts = {}, fx = {}, loot = {} }
+        -- relVx = 400, relVy = +400 -> knockback must push target both +X and +Y (slowing its upward vy)
+        Projectiles.updateAll(relCtx, state, player, 0.016, nil)
+        assert(relTarget.vx > 0 and relTarget.vy > -400, "Projectile knockback must act along relative velocity (relVx, relVy)")
+    end
+
+    -- 31. Energy-based horizontal floor-bounce damping (subtracts Jump Work E_jump = 0.5 * m * jumpVel^2)
+    do
+        local bounceBody = {
+            x = testHub.dockSpawn.x, y = testHub.dockSpawn.y - 4,
+            vx = 800, vy = 700, w = 24, h = 52, mass = 100,
+            jumpVel = Constants.JUMP_SPEED_BASE, restitution = Constants.BODY_RESTITUTION,
+            gravityScale = 0, drag = 0, linearDrag = 0,
+        }
+        Physics.step(testHub, bounceBody, 0.02)
+        local expectedVx = math.sqrt(800 * 800 - Constants.JUMP_SPEED_BASE * Constants.JUMP_SPEED_BASE)
+        assert(math.abs(bounceBody.vx - expectedVx) < 1e-4, "Hard floor bounce must subtract exact Jump Work from horizontal KE")
+
+        -- Legless object (jumpVel = nil) must have zero hardcoded floor-bounce damping
+        local leglessBody = {
+            x = testHub.dockSpawn.x, y = testHub.dockSpawn.y - 4,
+            vx = 300, vy = 500, w = 14, h = 14, mass = 10,
+            restitution = 1.0, gravityScale = 0, drag = 0, linearDrag = 0,
+        }
+        Physics.step(testHub, leglessBody, 0.02)
+        assert(math.abs(leglessBody.vx - 300) < 1e-4, "Legless object must not lose horizontal speed to hardcoded floor damping")
+    end
 
     print("ALL TESTS PASSED!")
 end

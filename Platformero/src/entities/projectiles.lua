@@ -39,8 +39,12 @@ local function checkHitEnemies(ctx, gameState, player, proj, assets)
                 if proj.kineticSpeedDamage and (proj.projMass or 0) > 0 then
                     impactDmg = Physics.projectileEnergyFromSpeed(impactSpeed, proj.projMass) * (proj.critMult or 1.0)
                 end
-                local knockX = proj.vx or 0
-                local knockY = proj.vy or 0
+                local knockX = relVx
+                local knockY = relVy
+                if knockX == 0 and knockY == 0 then
+                    knockX = proj.vx or 0
+                    knockY = proj.vy or 0
+                end
                 if knockX == 0 and knockY == 0 then knockX = 1 end
                 EnemyAI.damageEnemy(ctx, gameState, player, enemy, impactDmg, knockX, knockY, proj.elem, assets, proj.pen, proj.projMass, proj.isCrit)
                 if not proj.pierce then
@@ -66,8 +70,12 @@ local function checkHitPlayer(ctx, gameState, player, proj, assets)
     if proj.kineticSpeedDamage and (proj.projMass or 0) > 0 then
         impactDmg = Physics.projectileEnergyFromSpeed(impactSpeed, proj.projMass) * (proj.critMult or 1.0)
     end
-    local knockX = proj.vx or 0
-    local knockY = proj.vy or 0
+    local knockX = relVx
+    local knockY = relVy
+    if knockX == 0 and knockY == 0 then
+        knockX = proj.vx or 0
+        knockY = proj.vy or 0
+    end
     if knockX == 0 and knockY == 0 then knockX = 1 end
     PlayerCombat.damagePlayer(ctx, gameState, player, impactDmg, assets, knockX, knockY, proj.pen, proj.projMass or Constants.ENEMY_PROJ_MASS)
     return true
@@ -83,7 +91,7 @@ function Projectiles.updateAll(ctx, gameState, player, dt, assets)
         -- Gravity + pure Newtonian quadratic air drag (zero linear drag)
         proj.vy = proj.vy + (proj.grav or 0) * dt
         local speed = math.sqrt(proj.vx * proj.vx + proj.vy * proj.vy)
-        local quadDrag = proj.drag ~= nil and proj.drag or Constants.PROJECTILE_AIR_DRAG
+        local quadDrag = proj.drag ~= nil and proj.drag or Constants.BALLISTIC_DRAG_COEFF
         local damping = 1 / (1 + (quadDrag * speed) * dt)
         proj.vx = proj.vx * damping
         proj.vy = proj.vy * damping
@@ -91,7 +99,7 @@ function Projectiles.updateAll(ctx, gameState, player, dt, assets)
         local newSpeed = math.sqrt(proj.vx * proj.vx + proj.vy * proj.vy)
         local minSpeed = proj.minSpeed ~= nil and proj.minSpeed or Constants.PROJECTILE_MIN_SPEED
 
-        if proj.life <= 0 or newSpeed <= minSpeed then
+        if proj.life <= 0 or newSpeed ~= newSpeed or newSpeed == math.huge or newSpeed <= minSpeed then
             isDead = true
         else
             -- Continuous swept ray/segment stepping so uncapped fast rounds never tunnel

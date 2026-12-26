@@ -34,9 +34,10 @@ local function drawVitalsBox(state, player)
     love.graphics.setColor(0.06, 0.16, 0.26, 1)
     love.graphics.rectangle("fill", 26, 48, 200, 14, 3, 3)
     love.graphics.setColor(0.24, 0.82, 1.0, 1)
-    love.graphics.rectangle("fill", 26, 48, 200 * math.max(0, player.energy / player.maxEnergy), 14, 3, 3)
+    local chgRatio = (player.maxEnergy and player.maxEnergy > 0) and math.max(0, math.min(1, player.energy / player.maxEnergy)) or 0
+    love.graphics.rectangle("fill", 26, 48, 200 * chgRatio, 14, 3, 3)
     love.graphics.setColor(1, 1, 1, 1)
-    love.graphics.print(string.format("EN %d/%d", math.floor(player.energy + 0.5), math.floor(player.maxEnergy + 0.5)), 32, 48)
+    love.graphics.print(string.format("CHG %d/%d", math.floor(player.energy + 0.5), math.floor(player.maxEnergy + 0.5)), 32, 48)
 
     -- Level, Pixels, Stims, Debt, XP
     love.graphics.setColor(0.95, 0.88, 0.42, 1)
@@ -56,17 +57,14 @@ end
 local function drawPhysicsTelemetryBox(player)
     local boxX, boxY, boxW, boxH = 14, 114, 290, 56
     local speed = math.sqrt((player.vx or 0) ^ 2 + (player.vy or 0) ^ 2)
-    local mass = math.floor((player.mass or Constants.PLAYER_MASS) + 0.5)
-    local quality = math.floor((player.armorQuality or Constants.BASE_ARMOR_QUALITY) + 0.5)
+    local mass = math.floor((player.mass or Constants.MASS_BASE) + 0.5)
+    local quality = math.floor((player.armorQuality or Constants.ARMOR_QUALITY_BASE) + 0.5)
     local mitPct = math.floor((player.mitigationPct or 50) + 0.5)
     local critPct = math.floor((player.critChance or 0) * 100 + 0.5)
 
     local stateLabel = "GROUNDED"
     local stateColor = { 0.45, 0.92, 0.65 }
-    if (player.knockbackTimer or 0) > 0 then
-        stateLabel = "KNOCKBACK"
-        stateColor = { 1.0, 0.36, 0.32 }
-    elseif (player.windupTimer or 0) > 0 then
+    if (player.windupTimer or 0) > 0 then
         local pct = math.floor((1 - (player.windupTimer / math.max(0.01, player.windupTotal or 0.01))) * 100)
         stateLabel = string.format("CHARGE %d%%", math.max(0, math.min(100, pct)))
         stateColor = { 1.0, 0.86, 0.28 }
@@ -174,7 +172,7 @@ local function drawBossBar(ctx, player, screenWidth)
             love.graphics.setColor(0.06, 0.04, 0.10, 0.88)
             love.graphics.rectangle("fill", bx, 18, barW, 36, 5, 5)
             love.graphics.setColor(enemy.isOmega and { 0.96, 0.24, 0.88 } or { 0.96, 0.66, 0.18 })
-            love.graphics.rectangle("fill", bx + 4, 34, (barW - 8) * math.max(0, enemy.hp / enemy.maxHP), 14, 3, 3)
+            love.graphics.rectangle("fill", bx + 4, 34, (barW - 8) * ((enemy.maxHP and enemy.maxHP > 0) and math.max(0, math.min(1, enemy.hp / enemy.maxHP)) or 0), 14, 3, 3)
             love.graphics.setColor(1, 1, 1, 1)
             love.graphics.printf(string.format("%s [Lv.%d]  (%d / %d)", enemy.name, enemy.level or 1, math.max(0, math.ceil(enemy.hp)), enemy.maxHP), bx, 19, barW, "center")
             break
@@ -254,8 +252,7 @@ local function findContextPrompt(state, ctx, world, player)
             if drop.payload.kind == "item" then
                 return useKey .. "Loot " .. ItemFactory.formatName(drop.payload.item) .. " (" .. ItemFactory.describeItem(drop.payload.item) .. ")"
             end
-            local fuelDef = Fuels.BY_ID[drop.payload.fuelId]
-            return useKey .. "Loot " .. fuelDef.name .. " (" .. fuelDef.bulk .. " Bulk)"
+            return string.format("Ship Fuel Tank Full (+%.0f LY %s)", drop.payload.amount or 0, Fuels.NAME)
         end
     end
 

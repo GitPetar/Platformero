@@ -5,6 +5,7 @@
 -- =============================================================================
 
 local Constants = require("src.config.constants")
+local Formulas = require("src.config.formulas")
 local Physics = require("src.world.physics")
 local AssetLoader = require("src.assets.asset_loader")
 local Effects = require("src.entities.effects")
@@ -26,27 +27,50 @@ function PlayerCombat.computeRecoilImpulse(pellets, projMass, launchSpeed)
     return math.max(0, pellets or 0) * math.max(0, projMass or 0) * math.max(0, launchSpeed or 0) * Constants.RECOIL_MOMENTUM_SCALE
 end
 
--- Applies full 2D Newtonian recoil impulse (symmetric X and Y, zero magic vertical hacks).
-function PlayerCombat.applyWeaponRecoil(ctx, player, aimAngle, impulseMag)
-    if not player or (impulseMag or 0) <= 0 then return 0 end
-    local jx = -math.cos(aimAngle) * impulseMag
-    local jy = -math.sin(aimAngle) * impulseMag
+-- Computes the player's horizontal ground-bracing impulse from walking momentum (M * walkSpeed).
+function PlayerCombat.computeGroundBraceImpulse(player)
+    if not player or not player.onGround then return 0 end
+    local mass = Physics.getMass(player)
+    local walkSpeed = player.speed or Constants.WALK_SPEED_BASE
+    local crouchMult = player.crouching and Constants.PLAYER_CROUCH_BRACING_MULT or 1.0
+    return mass * walkSpeed * Constants.GROUND_RECOIL_BRACE_MULT * math.sqrt(crouchMult)
+end
 
+-- Applies 2D Newtonian recoil impulse (mid-air untouched; grounded braced by walking momentum).
+function PlayerCombat.applyWeaponRecoil(ctx, player, aimAngle, impulseMag, preSolvedJx, preSolvedJy)
+    if not player then return 0 end
+    local jx, jy
     local bracingMult = (player.onGround and player.crouching) and Constants.PLAYER_CROUCH_BRACING_MULT or 1.0
-    if player.onGround then
-        jx = jx / math.sqrt(bracingMult)
-        if jy > 0 then jy = 0 end
+
+    if preSolvedJx ~= nil and preSolvedJy ~= nil then
+        jx, jy = preSolvedJx, preSolvedJy
+    else
+        if (impulseMag or 0) <= 0 then return 0 end
+        jx = -math.cos(aimAngle) * impulseMag
+        jy = -math.sin(aimAngle) * impulseMag
+        if player.onGround then
+            local jBrace = PlayerCombat.computeGroundBraceImpulse(player)
+            if math.abs(jx) <= jBrace then
+                jx = 0
+            else
+                jx = (jx > 0) and (jx - jBrace) or (jx + jBrace)
+            end
+            if jy > 0 then jy = 0 end
+        end
     end
 
-    Physics.applyImpulse(player, jx, jy)
+    local netMag = math.sqrt(jx * jx + jy * jy)
+    if netMag > 0 then
+        Physics.applyImpulse(player, jx, jy)
+    end
 
     local strMult = player.strengthMult or 1.0
     local lockDuration = Constants.PLAYER_RECOIL_GROUND_LOCK / (math.sqrt(strMult) * bracingMult)
-    if player.onGround then
+    if player.onGround and math.abs(jx) > 0 then
         player.recoilLockTimer = math.max(player.recoilLockTimer or 0, lockDuration)
     end
 
-    local deltaV = impulseMag / Physics.getMass(player)
+    local deltaV = netMag / Physics.getMass(player)
     if ctx and ctx.onShake and deltaV > 12 then
         ctx.onShake(deltaV * 0.032, 0.09)
     end
@@ -68,7 +92,7 @@ function PlayerCombat.beginPrimaryAttack(ctx, gameState, player, weapon, aimAngl
         return false
     end
     if (weapon.energy or 0) > 0 and player.energy < weapon.energy then
-        if ctx and ctx.onToast then ctx.onToast("Low Energy!") end
+        if ctx and ctx.onToast then ctx.onToast("Low Charge!") end
         player.attackCd = 0.2
         return false
     end
@@ -106,12 +130,12 @@ function PlayerCombat.firePrimary(ctx, gameState, player, weapon, aimAngle, asse
     local energyCost = weapon.energy or 0
     local rate = weapon.rate or Constants.TARGET_HIT_INTERVAL
     local shotEnergy = energyCost > 0
-        and (energyCost * Constants.DAMAGE_PER_ENERGY)
-        or (weapon.energyPerShot or (Constants.BATTERY_BASE_POWER * rate))
+        and (energyCost * (Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE))
+        or (weapon.energyPerShot or (Constants.WEAPON_RAW_DPS_BASE * rate))
     local projEnergy = shotEnergy / pellets
-    local pen = Constants.BASE_NAKED_PENETRATION + (weapon.penetration or 0)
+    local pen = Constants.PENETRATION_BASE + (weapon.penetration or 0)
     local isEnergy = (weapon.projectileType == "energy" or weapon.sub == "laser")
-    local projMass = weapon.projMass or (isEnergy and Constants.ENERGY_BULLET_MASS or Constants.GUN_BULLET_MASS)
+    local projMass = weapon.projMass or (isEnergy and Constants.LASER_MASS or Constants.BALLISTIC_MASS)
     local sOffY = shoulderOffsetY(player)
     local muzzleX = player.x + math.cos(aimAngle) * 24
     local muzzleY = player.y + sOffY + math.sin(aimAngle) * 24
@@ -119,7 +143,7 @@ function PlayerCombat.firePrimary(ctx, gameState, player, weapon, aimAngle, asse
     local recovery = fromWindup and (rate * Constants.WEAPON_RECOVERY_FRACTION) or rate
 
     if not player:spendEnergy(energyCost, 0) then
-        if ctx and ctx.onToast then ctx.onToast("Low Energy!") end
+        if ctx and ctx.onToast then ctx.onToast("Low Charge!") end
         player.attackCd = 0.2
         return
     end
@@ -128,10 +152,14 @@ function PlayerCombat.firePrimary(ctx, gameState, player, weapon, aimAngle, asse
     player.recoveryTotal = math.max(0.01, recovery)
     player.muzzleFlash = 0.08
 
-    local launchSpeed = Physics.projectileSpeedFromEnergy(projEnergy, projMass)
+    local totalShotKE = shotEnergy / Constants.DAMAGE_PER_JOULE
+    local braceImpulse = PlayerCombat.computeGroundBraceImpulse(player)
+    local launchSpeed, recoilJx, recoilJy = Formulas.solveShotRecoilAndSpeed(
+        totalShotKE, pellets * projMass, Physics.getMass(player), aimAngle, player.onGround, braceImpulse
+    )
     local gravScale = weapon.gravityScale ~= nil and weapon.gravityScale or (isEnergy and 0.0 or 1.0)
-    local projGrav = Constants.GRAVITY_PER_SECOND * gravScale
-    local projDrag = weapon.drag or (isEnergy and Constants.ENERGY_BULLET_AIR_DRAG or Constants.PROJECTILE_AIR_DRAG)
+    local projGrav = Constants.GRAVITY * gravScale
+    local projDrag = weapon.drag or (isEnergy and Constants.LASER_DRAG_COEFF or Constants.BALLISTIC_DRAG_COEFF)
     local projLinearDrag = 0
     local inherit = Constants.PROJECTILE_INHERIT_VELOCITY
 
@@ -167,8 +195,7 @@ function PlayerCombat.firePrimary(ctx, gameState, player, weapon, aimAngle, asse
         }
     end
 
-    local recoil = PlayerCombat.computeRecoilImpulse(pellets, projMass, launchSpeed)
-    PlayerCombat.applyWeaponRecoil(ctx, player, aimAngle, recoil)
+    PlayerCombat.applyWeaponRecoil(ctx, player, aimAngle, nil, recoilJx, recoilJy)
 
     AssetLoader.playSound(assets, "shoot")
 end

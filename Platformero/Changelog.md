@@ -1,3 +1,25 @@
+## v0.22.0 — Pure Newtonian Physics Baseline, Jump-Work Floor Damping & Realistic Restitution
+- **Realistic Material & Body Restitution Restored (`constants.lua`, `tiles.lua`, `effects.lua`, `loot_and_chests.lua`)**:
+  - Restored `Constants.BODY_RESTITUTION = 0.20` (creatures), `Tiles.RESTITUTION` (`DIRT 0.10`, `TURF 0.14`, `ROCK 0.34`, `RUIN 0.38`, `CATWALK 0.44`, `DOOR_CLOSED 0.50`, `METAL 0.52`, `DEFAULT_RESTITUTION = 0.25`), loot drops (`0.48`), and particles (`0.45`).
+- **Pure Newtonian Collisions & Zero Arbitrary Cutoffs (`physics.lua`, `enemy_ai.lua`, `projectiles.lua`, `player_combat.lua`)**:
+  - Removed `MIN_BOUNCE_SPEED`, `knockbackTimer`, `PLAYER_KNOCKBACK_STUN`, `PLAYER_KNOCKBACK_BOUNCE`, and `ENEMY_KNOCKBACK_STUN`.
+  - Walls and ceilings bounce cleanly with zero speed cutoff; floors and catwalks absorb normal landings (`vy <= jumpVel * SAFE_LANDING_JUMP_MULT`) via creature legs and settle non-creature bounces below single-frame gravity (`GRAVITY * dt`).
+  - Fixed projectile knockback direction in `src/entities/projectiles.lua` to act along true 2D relative velocity `(relVx, relVy)`.
+  - Fixed player-vs-enemy collision damage in `src/entities/enemy_ai.lua` to gate on `closingSpeed > 0` and pass `closingSpeed` (not total `relSpeed`) into `Physics.computeImpactDamage`.
+- **Energy-Based Horizontal Floor-Bounce Damping (`physics.lua`)**:
+  - Removed hardcoded `0.82` horizontal floor-bounce damping and replaced it with `dampHorizontalByJumpWork(entity)`, subtracting exact Jump Work ($W_{\text{jump}} = \frac{1}{2} m v_{\text{jump}}^2$) from horizontal kinetic energy ($E_x = \frac{1}{2} m v_x^2$) for legged creatures; legless objects have zero hardcoded floor damping.
+
+## v0.21.0 — Backpack Encumbrance Mass, Every Item Has Mass & Instant Unified Fuel Drops
+- **Removed Backpack Space Limit, Added Physical Encumbrance (`inventory.lua`, `creature.lua`, `player_stats.lua`, `item_factory.lua`)**:
+  - Removed `maxBackpackBulk` and `Backpack Exo-Frame` bulk caps — the backpack holds unlimited items.
+  - Every item now has physical `.mass` (`kg`): Armor uses `(2^(level/10) - 1) * MASS_BASE`; Weapons and Grapples use `template.bulk * ITEM_MASS_PER_BULK`.
+  - Backpack mass adds to full physics mass (`player.mass = bodyMass + backpackMass`), affecting walk/jump speed, acceleration, knockback, recoil, collision KE, and grapple pull, while strictly excluded from `armorMassForAR` so carrying loot never inflates Armor Rating.
+  - Verified `AR` includes both `nakedMass + equippedArmorMass` and `nakedArmorQuality + equippedArmorQuality`.
+- **Unified Instant Fuel Drops (`fuels.lua`, `ship_fuel.lua`, `loot_budget.lua`, `loot_and_chests.lua`, `ui_depot_panel.lua`, `ui_cargo_panel.lua`, `ui_qol_panel.lua`)**:
+  - Removed the 3 fuel tiers (`crude`, `refined`, `antimatter`) and manual bulk canister juggling.
+  - Replaced with a single unified Jump Fuel tank (`ship.fuel / ship.maxFuel` in LY; QoL upgrades add `+25 LY` max capacity).
+  - Fuel drops roll `+X LY` from the loot budget and auto-transfer instantly into the Ship Fuel Tank on walk-over (leaving excess on the ground if the tank is full).
+
 ## v0.19.0 — Exact Float Vitals, Continuous Battery Regen & Exact AR = (Q/(Pen+Q)) * Mass * 0.01
 - **Core Constants (`src/config/constants.lua`)**: `BASE_HP = 100`, `BASE_BATTERY = 100` (exact floats internally, displayed as integers on HUD), `AVERAGE_FIGHT_DURATION = 3`, `BASE_BATTERY_REGEN_PER_SEC = 1/6` (continuous, never pauses while shooting), `BASE_CREATURE_MASS = 100`, `BASE_NAKED_ARMOR = 1`, `BASE_NAKED_PENETRATION = 1`, `ARMOR_RATING_PER_KG_MULTIPLIER = 0.01`.
 - **Exact Armor Rating & Mitigation (`src/entities/creature.lua`)**:
@@ -159,3 +181,10 @@
 
 ## v0.1.0–v0.2.0 — 2026-12-24
 - Initial playable release of **Starstrider** (LÖVE 2D / LuaJIT) with 60 curated pixel-art & audio assets (`2.88 MB`), 5 sunlit biomes, 3-deck walkable Hub Station, Superposition Star Map, 3-tier fuel logistics, and Corporate Debt / Impound economy.
+
+## v0.20.0 — Pure-Lua Equal-Power Creatures Registry (Zero Build Step)
+- Added `src/config/creatures.lua` as the single pure-Lua registry for all enemies and bosses with explicit justified multipliers (`hpMult`, `massMult`, `chargeMult`, `attackMult`, `walkSpeedMult`, `jumpSpeedMult`).
+- Fixed Probe (Drone) over-tuning: removed hardcoded `baseHP = 180` and `baseAttackEnergy = 46.29`; Probe now uses `HP_Mult = 0.80`, `Mass_Mult = 0.70`, `Walk_Speed_Mult = 0.85`, and `1.0x` baseline attack.
+- Refactored `enemy_spawner.lua`, `planet_generator.lua`, `enemy_ai.lua`, and `world_objects_renderer.lua` to load all creatures directly from `src/config/creatures.lua`—add a new table entry and run `play.bat` with zero build step.
+- Updated Armor Rating formula to `AR = AR_BASE * (Q / (Pen + Q)) * (Mass / MASS_BASE)` (`AR_BASE = 2.0`), eliminating low-mass damage amplification while preserving pure `2^(L/10)` scaling.
+- Rescaled `DAMAGE_PER_JOULE = 0.000002`, `JOULES_PER_CHARGE = 500000`, `BALLISTIC_MASS = 20`, `LASER_MASS = 8`, and scaled weapon charge cost + bullet mass together by `2^(level/10)` so muzzle speed stays constant across all levels and walking into walls deals 0 damage.

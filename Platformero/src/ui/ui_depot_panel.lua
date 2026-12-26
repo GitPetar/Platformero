@@ -1,7 +1,7 @@
 -- =============================================================================
 -- UI DEPOT, BUDGET-STOCKED VENDOR & LOANER ARMORY PANEL
 -- Displays persisted Hub Vendor stock (100% sticker, budget-capped, restockable),
--- Loaner Armory, 3-tier Ship Fuel Shop, and Ship Fuel Bay sell/drop rows.
+-- Loaner Armory, and unified Ship Jump Fuel refueling.
 -- =============================================================================
 
 local Constants = require("src.config.constants")
@@ -12,6 +12,7 @@ local ItemFactory = require("src.items.item_factory")
 local Inventory = require("src.items.inventory")
 local VendorStock = require("src.items.vendor_stock")
 local ShipFuel = require("src.galaxy.ship_fuel")
+local PlayerStats = require("src.player.player_stats")
 local UIButtons = require("src.ui.ui_buttons")
 
 local UIDepotPanel = {}
@@ -25,11 +26,7 @@ local function rentLoanerItem(session, loaner)
         item = ItemFactory.makeWeapon(math.random(1, 999999), 1, 1, true, loaner.kind, loaner.sub)
     end
 
-    local ok, err = Inventory.tryAddToBackpack(state, { kind = "item", item = item })
-    if not ok then
-        session:toast(err)
-        return
-    end
+    Inventory.tryAddToBackpack(state, { kind = "item", item = item }, session.player, PlayerStats.recalculate)
 
     if state.pixels >= loaner.rent then
         state.pixels = state.pixels - loaner.rent
@@ -99,6 +96,7 @@ function UIDepotPanel.drawVendorStock(session, x, y, width, currentThreat)
         UIButtons.draw("vbuy_" .. idx, x + width - 98, ry + 6, 90, 24, "Buy " .. price .. "px", function()
             local ok, res = VendorStock.buyItem(state, hubKey, idx)
             if ok then
+                if session.player then PlayerStats.recalculate(state, session.player) end
                 session:toast("Purchased " .. res.name .. "!")
                 AssetLoader.playSound(session.assets, "cash")
                 session:save()
@@ -113,84 +111,49 @@ end
 
 function UIDepotPanel.drawFuelShop(session, x, y, width)
     local state = session.state
-    love.graphics.setColor(0.95, 0.72, 0.28, 1)
-    love.graphics.print(string.format("FUEL DEPOT (Ship Bay %d/%d Bulk)", ShipFuel.usedBulk(state.ship), state.ship.maxFuelBulk), x, y)
+    local curFuel = ShipFuel.totalPower(state.ship)
+    local maxFuel = ShipFuel.maxPower(state.ship)
+    local freeLY = ShipFuel.freeSpace(state.ship)
 
-    for index, fuelDef in ipairs(Fuels.LIST) do
-        local ry = y + 24 + (index - 1) * 52
-        love.graphics.setColor(0.12, 0.16, 0.24, 0.95)
-        love.graphics.rectangle("fill", x, ry, width, 46, 4, 4)
+    love.graphics.setColor(Fuels.COLOR)
+    love.graphics.print(string.format("FUEL DEPOT (%.1f / %.0f LY  |  %d px / LY)", curFuel, maxFuel, Fuels.COST_PER_LY), x, y)
 
-        love.graphics.setColor(fuelDef.color)
-        love.graphics.print(string.format("%s — %d px", fuelDef.name, fuelDef.cost), x + 12, ry + 5)
-        love.graphics.setColor(0.76, 0.84, 0.92, 1)
-        love.graphics.print(string.format("%d Bulk | +%.0f LY | Sell: %d px", fuelDef.bulk, fuelDef.power, fuelDef.sellValue), x + 12, ry + 23)
+    local ry1 = y + 26
+    local stepLY = math.min(10, freeLY)
+    local stepCost = ShipFuel.costForAmount(stepLY)
+    local canBuyStep = freeLY > 0.05 and state.pixels >= stepCost
+    local stepLabel = freeLY > 0.05
+        and string.format("Refuel +%.1f LY  (%d px)", stepLY, stepCost)
+        or "Ship Fuel Tank Full"
 
-        UIButtons.draw("buyf_" .. fuelDef.id, x + width - 128, ry + 9, 118, 28, "Buy -> Ship", function()
-            if state.pixels >= fuelDef.cost then
-                local ok, err = ShipFuel.addToBay(state.ship, fuelDef.id)
-                if ok then
-                    state.pixels = state.pixels - fuelDef.cost
-                    AssetLoader.playSound(session.assets, "cash")
-                    session:save()
-                else
-                    session:toast(err)
-                end
-            else
-                session:toast("Not enough Pixels!")
-            end
-        end)
-    end
-    return y + 24 + #Fuels.LIST * 52
-end
-
-function UIDepotPanel.drawShipBaySellRows(session, x, y, width)
-    local state = session.state
-    love.graphics.setColor(0.95, 0.68, 0.28, 1)
-    love.graphics.print("SHIP FUEL BAY (Sell 25% / Drop)", x, y)
-
-    local row = 0
-    for _, fuelDef in ipairs(Fuels.LIST) do
-        local qty, remSum, lastIdx = 0, 0, nil
-        for idx, cell in ipairs(state.ship.fuelBay) do
-            if cell.id == fuelDef.id then
-                qty = qty + 1
-                remSum = remSum + (cell.rem or fuelDef.power)
-                lastIdx = idx
-            end
+    UIButtons.draw("buy_fuel_10", x, ry1, width, 34, stepLabel, function()
+        if freeLY > 0.05 and state.pixels >= stepCost then
+            local added = ShipFuel.addFuel(state.ship, stepLY)
+            state.pixels = state.pixels - stepCost
+            session:toast(string.format("Refueled +%.1f LY!", added))
+            AssetLoader.playSound(session.assets, "cash")
+            session:save()
         end
-        if qty > 0 and lastIdx then
-            local ry = y + 22 + row * 30
-            row = row + 1
-            love.graphics.setColor(0.12, 0.16, 0.24, 0.95)
-            love.graphics.rectangle("fill", x, ry, width, 26, 4, 4)
-            love.graphics.setColor(fuelDef.color)
-            love.graphics.print(string.format("%s x%d (%.1f LY | %dB)", fuelDef.short, qty, remSum, fuelDef.bulk * qty), x + 10, ry + 6)
+    end, nil, canBuyStep)
 
-            local cell = state.ship.fuelBay[lastIdx]
-            local baseSell = fuelDef.sellValue or math.floor(fuelDef.cost * Constants.FUEL_SELL_RATIO)
-            local sellValue = math.floor(baseSell * ((cell.rem or fuelDef.power) / fuelDef.power) + 0.5)
-            local removeIdx = lastIdx
+    local ry2 = ry1 + 42
+    local fillCost = ShipFuel.costForAmount(freeLY)
+    local canFill = freeLY > 0.05 and state.pixels >= fillCost
+    local fillLabel = freeLY > 0.05
+        and string.format("Fill Tank (+%.1f LY  |  %d px)", freeLY, fillCost)
+        or "Tank at 100% Capacity"
 
-            UIButtons.draw("hd_sellb_" .. fuelDef.id, x + width - 148, ry + 3, 76, 20, "Sell +" .. sellValue, function()
-                if state.ship.fuelBay[removeIdx] and state.ship.fuelBay[removeIdx].id == fuelDef.id then
-                    table.remove(state.ship.fuelBay, removeIdx)
-                    state.pixels = state.pixels + sellValue
-                    session:toast("Sold " .. fuelDef.short .. " for " .. sellValue .. " px")
-                    AssetLoader.playSound(session.assets, "cash")
-                    session:save()
-                end
-            end, { 0.42, 0.24, 0.16 })
-
-            UIButtons.draw("hd_dropb_" .. fuelDef.id, x + width - 66, ry + 3, 58, 20, "Drop", function()
-                if state.ship.fuelBay[removeIdx] and state.ship.fuelBay[removeIdx].id == fuelDef.id then
-                    table.remove(state.ship.fuelBay, removeIdx)
-                    session:toast("Discarded " .. fuelDef.short)
-                    session:save()
-                end
-            end, { 0.38, 0.16, 0.18 })
+    UIButtons.draw("buy_fuel_fill", x, ry2, width, 34, fillLabel, function()
+        if freeLY > 0.05 and state.pixels >= fillCost then
+            local added = ShipFuel.addFuel(state.ship, freeLY)
+            state.pixels = state.pixels - fillCost
+            session:toast(string.format("Tank filled (+%.1f LY)!", added))
+            AssetLoader.playSound(session.assets, "cash")
+            session:save()
         end
-    end
+    end, { 0.18, 0.42, 0.56 }, canFill)
+
+    return ry2 + 44
 end
 
 function UIDepotPanel.drawCrateAndStimButtons(session, x, y, width, currentThreat, includeStim)
@@ -218,7 +181,7 @@ function UIDepotPanel.drawFullOverlay(session, px, py, pw, currentThreat)
     UIDepotPanel.drawLoanerList(session, px + 20, afterVendorY + 10, leftW - 20)
 
     local afterFuelY = UIDepotPanel.drawFuelShop(session, rightX, py + 16, rightW)
-    UIDepotPanel.drawShipBaySellRows(session, rightX, afterFuelY + 12, rightW)
+    UIDepotPanel.drawCrateAndStimButtons(session, rightX, afterFuelY + 12, rightW, currentThreat, true)
 end
 
 return UIDepotPanel

@@ -6,10 +6,12 @@ Every file has one clear job and short, plain-English functions:
 - `main.lua` — Minimal LÖVE lifecycle entry point (`load`, `keypressed`, `mouse*`, `update`, `draw`), custom keybind routing, and camera screen shake.
 - `conf.lua` — LÖVE window & engine settings (`1280x720`, resizable).
 - `src/config/`
-  - `constants.lua` — All tunable progression (`LEVEL_POWER_STEP = 2^0.1`, `PROGRESSION_EXPONENT = 0.5`, `BASE_ARMOR_QUALITY = 20`, `BASE_PENETRATION = 20`, `GEAR_BASE_VALUE = 65`, `ARMOR_BASE_QUALITY_BONUS = 15`, `GEAR_DROP_TAIL_EXPONENT = 2.0`, `COLLISION_ENERGY_TO_DAMAGE = 0.0000012`, `COLLISION_MIN_HP_RATIO = 0.05`, `COLLISION_PEN_PER_KG = BASE_PENETRATION / PLAYER_MASS`, `RECOIL_MOMENTUM_SCALE = 2.0`, `WEAPON_WINDUP_FRACTION = 0.50`, `WEAPON_RECOVERY_FRACTION = 0.50`, crouch constants), physics (zero hard caps, zero safe speeds), economy, and UI numbers.
+  - `constants.lua` — Pure-Lua source of truth for all tunable progression (`HP_BASE = 100`, `CHARGE_BASE = 100`, `MASS_BASE = 100`, `ARMOR_QUALITY_BASE = 1`, `PENETRATION_BASE = 1`, `JOULES_PER_CHARGE = 500000`, `DAMAGE_PER_JOULE = 0.000002`, `BODY_RESTITUTION = 0.20`, `SAFE_LANDING_JUMP_MULT = 1.15`, `ITEM_MASS_PER_BULK = 2`), Newtonian physics (zero hard caps, zero `MIN_BOUNCE_SPEED`, zero knockback stun), fuel (`SHIP_FUEL_START = 30`, `SHIP_MAX_FUEL_BASE = 40`), economy, and UI numbers.
+  - `formulas.lua` — Pure mathematical physics, combat, armor rating, and progression formulas.
+  - `creatures.lua` — Data-driven creature roster (`Creatures.LIST`) with justified multipliers.
   - `tiles.lua` — Named tile IDs (`EMPTY`, `DIRT`, `GRASS`, `STAIR_L`, `DOOR_CLOSED`, etc.).
   - `biomes.lua` — 5 planet biome themes, palettes, and decorative grass/flower tables.
-  - `fuels.lua` — 3 fuel tiers (`Crude`, `Refined`, `Antimatter`) with cost/bulk/power math.
+  - `fuels.lua` — Unified Jump Fuel (`LY`) pricing and auto-pickup drop helpers.
   - `items_data.lua` — Continuous power-color readout (`itemColor` / `colorForPowerScale`, NO discrete rarity tiers), elements, weapon (`pen`, `projMass`), tech, **grapple** archetypes, weight-classed **Light/Medium/Heavy** armor profiles (`ARMOR_PROFILES`), and Loaner catalog.
 - `src/core/`
   - `random.lua` — Deterministic hash & LCG random generator.
@@ -20,13 +22,13 @@ Every file has one clear job and short, plain-English functions:
 - `src/items/`
   - `item_ids.lua` — Unique sequential item ID generator.
   - `item_factory.lua` — Procedural weapons (`penetration`, `projMass`), weight-classed armor (`armorQualityFromValue`), tech, **grappling hooks**, and transparent item descriptions (`DMG | PEN`, `AR (Q:...) | SPD%`).
-  - `inventory.lua` — Backpack bulk math, adding items, equipping & unequipping slots.
+  - `inventory.lua` — Unlimited backpack with physical encumbrance mass (`totalBackpackMass`), adding items, and equipping/unequipping slots.
   - `loot_tables.lua` (in `src/config/`) — Declarative `lootPct`, `powerMult`, guaranteed drops, weighted table draws, and `maxGearDrops` caps for all 5 enemy archetypes and 3 chest tiers.
   - `loot_budget.lua` — Unified **5-Step Pareto Loot & Reward Pipeline** (`settleReward`, `settleKill`, `settleChest`): `RewardBudget = Power`, `Uniform(0, 2/AVG_PARETO) * Pareto(2.0)`, guaranteed drop deduction (`50%` sticker), highest-affordable `2^(1/10)` gear level forging, remainder as Pixels.
   - `vendor_stock.lua` — Persisted, sticker-budgeted Hub Quartermaster shop stock (`gameState.vendorStocks[hubKey]`), weighted draws with caps, 100% sticker purchases, and restocks.
 - `src/galaxy/`
   - `galaxy_map.lua` — On-demand Superposition Star Map, landmarks, and `nearestHub`.
-  - `ship_fuel.lua` — Ship fuel bay bulk, total LY power, loading, and jump consumption.
+  - `ship_fuel.lua` — Unified single LY fuel tank (`ship.fuel` / `ship.maxFuel`), instant fuel top-up, and jump consumption.
 - `src/assets/`
   - `tile_atlas.lua` — `512x512` procedural + pixel-art tile atlas builder.
   - `sprites.lua` — Backgrounds, props, FX strips, lighting canvas, and preserved fallback assets (62 files untouched in `assets/`).
@@ -76,9 +78,9 @@ Every file has one clear job and short, plain-English functions:
 - **One Unified Physics Module (`src/world/physics.lua`)**: Never write ad-hoc gravity, drag, bounce, or position-teleportation hacks in gameplay modules. All bodies move via `Physics.step(world, body, dt, options)` or `Physics.stepPoint(world, point, dt, options)`, and rope/winch constraints attach via `body.tether`.
 - **Zero-Magic-Number Pacing & Kinetic Projectiles**: `TARGET_HITS_TO_KILL = 3`, `TARGET_HIT_INTERVAL = 1.0`, `DAMAGE_ROLL_MIN/MAX = 0.50..1.50`, and `BATTERY_BASE_POWER` govern all weapon & enemy baselines. Ballistic projectile speed (`Physics.projectileSpeedFromEnergy`) and impact damage (`Physics.projectileEnergyFromSpeed`) derive directly from kinetic energy under uniform drag.
 - **Power & Symmetric 2×2 Attributes**: Every enemy computes `Power = DPS * EHP` and rewards linear `XP`. Every player level grants `+1` Stat Point (`2^(1/10)` multiplier) into `vit` (HP), `str` (Move/Jump Energy), `bat` (Shot Energy / Suit EN), or `acc` (Crit Rating `CR = 2^(acc/10) - 1`).
-- **Per-Tile Restitution & `(1 - e^2)` Conservation**: `Tiles.RESTITUTION` defines material `e` per tile (`DIRT 0.10` to `METAL 0.52`). `Physics.combineRestitution(e1, e2)` computes `sqrt(e1 * e2)`; `Physics.computeImpactDamage` multiplies kinetic impact damage by `(1 - e^2)` so bounce energy (`e^2`) + damage (`1 - e^2`) = 100%.
+- **Per-Tile Restitution, Jump-Work Damping & `(1 - e^2)` Conservation (v0.22.0)**: `BODY_RESTITUTION = 0.20` and `Tiles.RESTITUTION` spans `DIRT 0.10` to `METAL 0.52`. `Physics.combineRestitution(e1, e2) = sqrt(e1 * e2)`; rebound retains `e^2` while `(1 - e^2)` converts to impact damage. Zero `MIN_BOUNCE_SPEED` and zero knockback stun. Floor landings absorb `vy <= jumpVel * SAFE_LANDING_JUMP_MULT` via legs; hard floor bounces subtract exact Jump Work ($W_{\text{jump}} = \frac{1}{2} m v_{\text{jump}}^2$) from horizontal KE for legged creatures.
 - **Tile Mass & Zero-Safe-Speed Collision Damage**: Solid tiles carry `Constants.TILE_WALL_MASS = 1,000,000 kg`. Fall, wall, ceiling, and creature-to-creature collisions all use `Physics.computeImpactDamage(selfMass, otherMass, impactSpeed, 0, restitution)` (zero safe speed) and `Physics.shouldApplyCollisionDamage(mitigated, maxHP)` (cushioned solely below `5%` of target `maxHP`).
-- **Armor Quality, Mass & Penetration**: `DamageShare = (Pen / (Pen + ArmorQuality)) * (BaseMass / TotalMass)` (`BASE_ARMOR_QUALITY = 20`, `BASE_PENETRATION = 20`, nonlinear `PieceQuality = 15 * (Value / 65)^0.5`, zero flat soak).
+- **Armor Rating & Backpack Encumbrance Separation (v0.22.0)**: `AR = (TotalArmorQuality / (Pen + TotalArmorQuality)) * armorMassForAR * ARMOR_RATING_PER_KG_MULTIPLIER` (where `armorMassForAR = baseMass + equippedArmorMass`, strictly excluding `backpackMass`, while `self.mass = armorMassForAR + backpackMass` governs all physics). Every item has physical `.mass`.
 - **Continuous Unbounded Gear Power**: No discrete rarity tiers (`Common..Legendary`). Drops roll a Pareto heavy tail (`bonus = u^(-1/2)`) where higher-power items naturally drop less often with no upper cap.
 - **No Hard Caps / Floors**: Never add velocity clamps, minimum speed ratios, minimum jump floors, or safe-speed collision thresholds. Use swept ray stepping for fast projectiles and quadratic aerodynamic drag for terminal velocity.
 - **Single Grapple Updater**: Only `src/entities/world_simulator.lua` may call `GrapplingHook.update` at runtime.
@@ -99,3 +101,10 @@ Every file has one clear job and short, plain-English functions:
 - Preserve `64x64` humanoid frames and `32x32` tiles.
 
 - **v0.18.0 Invariant:** ALL movement (walking, jumping, falling, drag, grapple winch/swing, enemy movement/jumps/flight, knockback, hazard repulsion) MUST take `mass` into account with zero magic numbers. Only `gun` (ballistic) and `laser` (energy, 0G, higher drag, 50 px/s despawn) weapons exist; thrusters/tech, melee, and alt-fire are removed for now.
+
+## Equal-Power Creature Rule & Pure-Lua Data-Driven Config (NON-NEGOTIABLE)
+- **Pure Lua Source of Truth (Zero Build Step)**: All tunable constants (`src/config/constants.lua`), pure physics formulas (`src/config/formulas.lua`), and creature definitions (`src/config/creatures.lua`) live directly in clean Lua files—no Excel importer, no Python, no `build.bat`. `play.bat` launches LÖVE directly.
+- **Equal Power at Equal Level**: All creatures of the same level share the exact same baseline constants (`HP_BASE`, `MASS_BASE`, `CHARGE_BASE`, `CHARGE_REGEN_BASE`, `WEAPON_CHARGE_PER_SEC`, `TARGET_HIT_INTERVAL`, `WALK_SPEED_BASE`, `JUMP_SPEED_BASE`) and scale identically by level.
+- **Zero Arbitrary Stats / Zero Magic Numbers**: Never hardcode per-creature HP, mass, attack charge, or movement speeds in `enemy_spawner.lua`, and never inflate HP or damage to "compensate" for low mass.
+- **Justified Multipliers Only**: Every creature is defined in `src/config/creatures.lua`. Any multiplier other than `1.0` MUST include a written `justification` right next to it (for example: *Probe: Has the advantage of flying, so `hpMult = 0.80`; small and light chassis, so `massMult = 0.70`*).
+- **Data-Driven New Creatures**: Adding a new entry to `Creatures.LIST` in `src/config/creatures.lua` automatically makes the new creature spawn on planets, use its configured AI & visual rig/tint, fight with equal-power scaling, and drop loot without touching any other code.

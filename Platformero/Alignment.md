@@ -1,4 +1,12 @@
-# Alignment — Starstrider // Corporate Frontier
+# Alignment — Starstrider // Corporate Frontier (v0.22.0 Baseline)
+
+## Locked v0.22.0 Physics & Progression Baseline
+- **Pure Newtonian Movement & Energy Conservation**: Every motion, bounce, recoil, knockback, grapple pull, and drag term takes full physical `mass` into account with zero velocity caps, zero `MIN_BOUNCE_SPEED`, and zero knockback stun.
+- **Relative-Velocity Collisions & Jump-Work Damping**: Projectile knockback acts along true 2D relative velocity `(relVx, relVy)`. Creature-to-creature impacts gate on `closingSpeed > 0` and compute damage strictly from `closingSpeed`. Floor landings absorb `vy <= jumpVel * SAFE_LANDING_JUMP_MULT` via legs; hard floor bounces damp horizontal KE by exact Jump Work ($W_{\text{jump}} = \frac{1}{2} m v_{\text{jump}}^2$) for legged creatures (zero hardcoded damping).
+- **Realistic Material Restitution**: `BODY_RESTITUTION = 0.20`; tiles span `DIRT 0.10`, `TURF 0.14`, `ROCK 0.34`, `RUIN 0.38`, `CATWALK 0.44`, `DOOR_CLOSED 0.50`, `METAL 0.52` (`DEFAULT = 0.25`); loot `0.48`, particles `0.45`.
+- **Unlimited Backpack with Physical Encumbrance**: Every item (`weapon`, `armor`, `grapple`) carries `.mass` (`kg`). Backpack mass slows movement, lowers jump velocity, and affects inertia/recoil/grapple, while `armorMassForAR` strictly excludes backpack mass so loot never inflates Armor Rating.
+- **Unified Instant LY Fuel**: Single ship tank (`ship.fuel` / `ship.maxFuel`, starts `30 / 40 LY`, QoL `+25 LY`). Loot drops roll `+X LY` and auto-transfer into the tank on walk-over.
+
 
 ## Core Vision
 A brisk, legible 2D sci-fi action-platformer & frontier-economy roguelite built in LÖVE 2D (LuaJIT), anchored by one unified, rock-solid Newtonian physics engine and mathematically symmetric progression:
@@ -40,8 +48,15 @@ A brisk, legible 2D sci-fi action-platformer & frontier-economy roguelite built 
 - **One Unified, Bug-Resistant Newtonian Physics Engine (`src/world/physics.lua`)**: Every moving body (player, enemies, loot drops, bouncy grenades, particles) runs through ONE single simulation pipeline (`Physics.step` / `Physics.stepPoint`). Forces (`F = m * a`), impulses (`deltaV = J / m`), gravity, implicit linear + quadratic aerodynamic drag, velocity-space rope/winch tether constraints (zero position teleportation), and auto-substepped AABB tile collisions with restitution all live in one place with `NaN`/`Inf` sanitization and lag-spike `dt` clamping.
 - **True Pendulum Grappling Hook & Visual Aim Assist**: Deliberate base walk speed (`175 px/s`) and jump velocity (`390 px/s`) reward mastery of the dedicated **Grappling Hook equipment slot** (`[F]` / Middle Mouse). A live range ring and raycasted lock-on reticle highlight valid solid/catwalk anchors before firing; latching attaches a real `player.tether` constraint where `[A/D]` pumps swing momentum, `[W/S]` reels the winch, `[F]` cleanly releases with 100% preserved momentum, and `[Space]` slingshot-launches.
 - **Clean Telemetry, Customizable Controls & Crisp Visual Polish**: A live **Physics & Armor Telemetry** HUD card displays speed, mass, Armor Rating, speed %, crit %, and movement state; all 12 controls are remappable in Pause -> **Controls / Keybinds** and persist across saves.
-- **Superposition Star Map, 3-Tier Fuel Logistics & Corporate Economy**: Deterministic on-demand galaxy with `Crude`, `Refined`, and `Antimatter` fuel canisters; dying warps you to Hospital Hub, bills `150 px` (shortfall becomes `5% / 60s` Corporate Debt), and impounds non-loaner gear.
+- **Superposition Star Map, Unified LY Fuel & Corporate Economy**: Deterministic on-demand galaxy with a single unified `LY` jump-fuel tank and instant walk-over fuel pickups; dying warps you to Hospital Hub, bills `150 px` (shortfall becomes `5% / 60s` Corporate Debt), and impounds non-loaner gear.
 - **Zero Mining / Zero Base-Building**: Focus stays 100% on exploration, combat, vertical traversal, loot progression, and defeating **The Sovereign Architect** at `(68, 51)`.
 - **Neanderthal-Readable Codebase**: Small single-responsibility files under `src/`, plain-English names, centralized constants, and zero duplicated physics or UI code.
 
 - **v0.18.0 Alignment:** Enforced universal Newtonian mass scaling across grapple winch (`pullForce / mass`), aerodynamic drag (`PLAYER_MASS / mass`), enemy movement/jumps, symmetric inelastic player knockback, and Galilean bullet velocity (`1.0x`). Simplified item pool to Gun + Laser Gun, Armor, and force-limited Grappling Hooks.
+
+## Equal-Power Creature Rule & Pure-Lua Data-Driven Config (NON-NEGOTIABLE)
+- **Pure Lua Source of Truth (Zero Build Step)**: All tunable constants (`src/config/constants.lua`), pure physics formulas (`src/config/formulas.lua`), and creature definitions (`src/config/creatures.lua`) live directly in clean Lua files—no Excel importer, no Python, no `build.bat`. `play.bat` launches LÖVE directly.
+- **Equal Power at Equal Level**: All creatures of the same level share the exact same baseline constants (`HP_BASE`, `MASS_BASE`, `CHARGE_BASE`, `CHARGE_REGEN_BASE`, `WEAPON_CHARGE_PER_SEC`, `TARGET_HIT_INTERVAL`, `WALK_SPEED_BASE`, `JUMP_SPEED_BASE`) and scale identically by level.
+- **Zero Arbitrary Stats / Zero Magic Numbers**: Never hardcode per-creature HP, mass, attack charge, or movement speeds in `enemy_spawner.lua`, and never inflate HP or damage to "compensate" for low mass.
+- **Justified Multipliers Only**: Every creature is defined in `src/config/creatures.lua`. Any multiplier other than `1.0` MUST include a written `justification` right next to it (for example: *Probe: Has the advantage of flying, so `hpMult = 0.80`; small and light chassis, so `massMult = 0.70`*).
+- **Data-Driven New Creatures**: Adding a new entry to `Creatures.LIST` in `src/config/creatures.lua` automatically makes the new creature spawn on planets, use its configured AI & visual rig/tint, fight with equal-power scaling, and drop loot without touching any other code.

@@ -3,12 +3,16 @@
 -- Single shared upgrade list for both the Ship Bridge tab and the Hub Terminal.
 -- =============================================================================
 
+local Constants = require("src.config.constants")
 local AssetLoader = require("src.assets.asset_loader")
+local ShipFuel = require("src.galaxy.ship_fuel")
 local UIButtons = require("src.ui.ui_buttons")
 
 local UIQolPanel = {}
 
 local function buildUpgradeList(state)
+    local tankStep = Constants.SHIP_FUEL_TANK_UPGRADE_STEP
+    local curMaxFuel = ShipFuel.maxPower(state.ship)
     return {
         {
             id = "holster2",
@@ -28,25 +32,14 @@ local function buildUpgradeList(state)
             apply = function() state.maxWeaponSlots = 3 end,
         },
         {
-            id = "bp_up",
-            name = "Backpack Exo-Frame (+8 Bulk)",
-            desc = "Current: " .. state.maxBackpackBulk .. " Bulk (Tier " .. state.backpackTier .. "/3).",
-            cost = 220 + state.backpackTier * 200,
-            done = state.backpackTier >= 3,
-            apply = function()
-                state.backpackTier = state.backpackTier + 1
-                state.maxBackpackBulk = state.maxBackpackBulk + 8
-            end,
-        },
-        {
             id = "fuel_up",
-            name = "Ship Fuel Bay Expansion (+8 Fuel Bulk)",
-            desc = "Current: " .. state.ship.maxFuelBulk .. " Bulk (Tier " .. state.fuelBayTier .. "/3).",
-            cost = 260 + state.fuelBayTier * 220,
-            done = state.fuelBayTier >= 3,
+            name = string.format("Ship Fuel Tank Expansion (+%d LY Max Fuel)", tankStep),
+            desc = string.format("Current: %.0f LY Max Tank (Tier %d/3).", curMaxFuel, state.fuelBayTier or 0),
+            cost = 260 + (state.fuelBayTier or 0) * 220,
+            done = (state.fuelBayTier or 0) >= 3,
             apply = function()
-                state.fuelBayTier = state.fuelBayTier + 1
-                state.ship.maxFuelBulk = state.ship.maxFuelBulk + 8
+                state.fuelBayTier = (state.fuelBayTier or 0) + 1
+                state.ship.maxFuel = ShipFuel.maxPower(state.ship) + tankStep
             end,
         },
         {

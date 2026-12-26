@@ -1,18 +1,20 @@
 -- =============================================================================
--- UNIFIED OOP CREATURE HIERARCHY (src/entities/creature.lua — v0.19.0)
+-- UNIFIED OOP CREATURE HIERARCHY (src/entities/creature.lua — v0.21.0)
 -- Single source of truth for ALL creatures (Player, Raiders, Stalkers, Drones,
 -- Vault Guardians, and The Sovereign Architect):
---   - All stats (HP, Battery, Mass, Armor Quality, Penetration, Damage) are
---     exact Lua doubles (floats) internally and formatted as integers on HUD.
---   - BatteryRegen = maxBattery * BASE_BATTERY_REGEN_PER_SEC (continuous;
+--   - All stats (HP, Charge, Mass, Armor Quality, Penetration, Damage) are
+--     exact Lua doubles (floats) internally and formatted cleanly on HUD.
+--   - ChargeRegen = maxEnergy * CHARGE_REGEN_RATIO_PER_SEC (continuous;
 --     never stops while shooting).
---   - AR = (Total_Armor_Quality / (Penetration + Total_Armor_Quality))
---          * Total_Armor_Mass * ARMOR_RATING_PER_KG_MULTIPLIER
+--   - AR = AR_BASE * (Total_Armor_Quality / (Penetration + Total_Armor_Quality))
+--          * (Armor_Mass_For_AR / MASS_BASE)
+--     where:
+--       Total_Armor_Quality = ARMOR_QUALITY_BASE + equipped armorQuality
+--       Armor_Mass_For_AR   = baseMass (naked) + equipped armorMass (EXCLUDES backpackMass!)
+--   - Physics Mass (self.mass) = Armor_Mass_For_AR + backpackMass
+--     (backpack encumbrance slows movement/jump/acceleration, increases knockback
+--     inertia, recoil inertia, and collision KE, but NEVER increases AR).
 --   - Damage(final) = Damage / AR
---   - GearedCreature: equips ItemFactory weapon & armor; Battery scales
---     maxEnergy & energyRegen.
---   - GearlessCreature: naked mass, Armor Quality, and Penetration scale by
---     2^(level/10); natural attack power scales directly with Battery 2^(bat/10).
 -- =============================================================================
 
 local Constants = require("src.config.constants")
@@ -23,17 +25,16 @@ Creature.__index = Creature
 
 -- Exact exponential per-level attribute multiplier: 2^(points / 10).
 function Creature.attributeMultiplier(points)
-    return math.pow(Constants.LEVEL_POWER_STEP, math.max(0, points or 0))
+    return math.pow(Constants.ATTRIBUTE_STEP, math.max(0, points or 0))
 end
 
 -- Exact Armor Rating formula:
---   AR = (Total_Armor_Quality / (Penetration + Total_Armor_Quality))
---        * Total_Armor_Mass * ARMOR_RATING_PER_KG_MULTIPLIER
+--   AR = AR_BASE * (Total_Armor_Quality / (Penetration + Total_Armor_Quality)) * (Armor_Mass_For_AR / MASS_BASE)
 function Creature.armorRating(penetration, totalArmorQuality, totalArmorMass)
-    local pen = math.max(0, penetration or Constants.BASE_NAKED_PENETRATION)
-    local quality = math.max(1e-9, totalArmorQuality or Constants.BASE_NAKED_ARMOR)
-    local mass = math.max(0.1, totalArmorMass or Constants.BASE_CREATURE_MASS)
-    return (quality / (pen + quality)) * mass * Constants.ARMOR_RATING_PER_KG_MULTIPLIER
+    local pen = math.max(0, penetration or Constants.PENETRATION_BASE)
+    local quality = math.max(1e-9, totalArmorQuality or Constants.ARMOR_QUALITY_BASE)
+    local mass = math.max(0.1, totalArmorMass or Constants.MASS_BASE)
+    return Constants.AR_BASE * (quality / (pen + quality)) * (mass / Constants.MASS_BASE)
 end
 
 -- Exact DamageShare = 1 / AR, so Damage(final) = Damage / AR.
@@ -89,29 +90,30 @@ function Creature.new(spec, mt)
         hasGear = spec.hasGear and true or false,
 
         -- Species baseline properties (floats)
-        baseMass = spec.baseMass or Constants.BASE_CREATURE_MASS,
-        baseHP = spec.baseHP or Constants.BASE_HP,
-        baseEnergy = spec.baseEnergy or Constants.BASE_BATTERY,
-        baseWalkSpeed = spec.baseWalkSpeed or Constants.PLAYER_BASE_WALK_SPEED,
-        baseJumpSpeed = spec.baseJumpSpeed or Constants.PLAYER_BASE_JUMP_SPEED,
-        baseAttackEnergy = spec.baseAttackEnergy or (Constants.BASE_BATTERY / Constants.AVERAGE_FIGHT_DURATION),
+        baseMass = spec.baseMass or Constants.MASS_BASE,
+        baseHP = spec.baseHP or Constants.HP_BASE,
+        baseEnergy = spec.baseEnergy or Constants.CHARGE_BASE,
+        baseWalkSpeed = spec.baseWalkSpeed or Constants.WALK_SPEED_BASE,
+        baseJumpSpeed = spec.baseJumpSpeed or Constants.JUMP_SPEED_BASE,
+        baseAttackEnergy = spec.baseAttackEnergy or (Constants.CHARGE_BASE / Constants.AVERAGE_FIGHT_DURATION),
         baseAttackInterval = spec.baseAttackInterval or Constants.TARGET_HIT_INTERVAL,
 
         -- Physical body defaults
-        mass = spec.baseMass or Constants.BASE_CREATURE_MASS,
-        drag = spec.drag ~= nil and spec.drag or Constants.PLAYER_AIR_DRAG,
-        linearDrag = spec.linearDrag ~= nil and spec.linearDrag or Constants.PLAYER_LINEAR_DRAG,
+        mass = spec.baseMass or Constants.MASS_BASE,
+        armorMassForAR = spec.baseMass or Constants.MASS_BASE,
+        backpackMass = 0,
+        drag = spec.drag ~= nil and spec.drag or Constants.BODY_QUADRATIC_DRAG,
+        linearDrag = spec.linearDrag ~= nil and spec.linearDrag or Constants.BODY_STOKES_DRAG,
         gravityScale = spec.gravityScale ~= nil and spec.gravityScale or 1.0,
         restitution = spec.restitution or 0.0,
-        knockbackTimer = 0,
         onGround = false,
 
-        -- Combat & Battery state (exact floats internally)
-        hp = spec.baseHP or Constants.BASE_HP,
-        maxHP = spec.baseHP or Constants.BASE_HP,
-        energy = spec.baseEnergy or Constants.BASE_BATTERY,
-        maxEnergy = spec.baseEnergy or Constants.BASE_BATTERY,
-        energyRegen = (spec.baseEnergy or Constants.BASE_BATTERY) * Constants.BASE_BATTERY_REGEN_PER_SEC,
+        -- Combat & Charge state (exact floats internally)
+        hp = spec.baseHP or Constants.HP_BASE,
+        maxHP = spec.baseHP or Constants.HP_BASE,
+        energy = spec.baseEnergy or Constants.CHARGE_BASE,
+        maxEnergy = spec.baseEnergy or Constants.CHARGE_BASE,
+        energyRegen = (spec.baseEnergy or Constants.CHARGE_BASE) * Constants.CHARGE_REGEN_RATIO_PER_SEC,
         energyDelay = 0,
         invuln = 0,
         hitFlash = 0,
@@ -126,18 +128,20 @@ end
 function Creature:computeGearOrInnateStats(_weapon, _armor, _batMult)
     return {
         mass = self.baseMass,
-        armorQuality = Constants.BASE_NAKED_ARMOR,
-        penetration = Constants.BASE_NAKED_PENETRATION,
+        armorQuality = Constants.ARMOR_QUALITY_BASE,
+        penetration = Constants.PENETRATION_BASE,
         bonusHP = 0,
         bonusEnergy = 0,
         attackInterval = self.baseAttackInterval,
         attackEnergyCost = self.baseAttackEnergy,
-        shotEnergy = self.baseAttackEnergy * Constants.DAMAGE_PER_ENERGY,
+        shotEnergy = self.baseAttackEnergy * (Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE),
     }
 end
 
 -- Unified stat recalculation for EVERY creature (Player, Geared Enemies, Gearless Creatures).
-function Creature:recalculateStats(weapon, armor)
+-- Optional `backpackMass` adds physical encumbrance to `self.mass` (movement, jump, knockback,
+-- recoil, collision KE, grapple), while strictly excluding it from `self.armorMassForAR` and AR.
+function Creature:recalculateStats(weapon, armor, backpackMass)
     local stats = self.stats or { vit = 0, str = 0, bat = 0, acc = 0 }
     local vitMult = Creature.attributeMultiplier(stats.vit)
     local strMult = Creature.attributeMultiplier(stats.str)
@@ -146,10 +150,12 @@ function Creature:recalculateStats(weapon, armor)
 
     local profile = self:computeGearOrInnateStats(weapon, armor, batMult)
 
-    local baseMass = math.max(0.1, self.baseMass or Constants.BASE_CREATURE_MASS)
-    local totalMass = math.max(baseMass, profile.mass or baseMass)
-    local armorQuality = math.max(1e-9, profile.armorQuality or Constants.BASE_NAKED_ARMOR)
-    local penetration = math.max(1e-9, profile.penetration or Constants.BASE_NAKED_PENETRATION)
+    local baseMass = math.max(0.1, self.baseMass or Constants.MASS_BASE)
+    local bodyMass = math.max(baseMass, profile.mass or baseMass) -- nakedMass + equippedArmorMass
+    local carryMass = math.max(0, backpackMass or 0)
+    local totalMass = bodyMass + carryMass -- full physics mass including backpack encumbrance
+    local armorQuality = math.max(1e-9, profile.armorQuality or Constants.ARMOR_QUALITY_BASE)
+    local penetration = math.max(1e-9, profile.penetration or Constants.PENETRATION_BASE)
 
     -- 1. Energy-derived movement & jump velocity (v = sqrt(2 * Energy / TotalMass), zero floors)
     local baseMoveEnergy = 0.5 * baseMass * self.baseWalkSpeed * self.baseWalkSpeed
@@ -158,28 +164,28 @@ function Creature:recalculateStats(weapon, armor)
     local jumpSpeed = math.sqrt((2 * baseJumpEnergy * strMult) / totalMass)
     local motorMassRatio = (baseMass * math.sqrt(strMult)) / totalMass
 
-    -- 2. Vitals, Battery & Continuous BatteryRegen = maxEnergy * BASE_BATTERY_REGEN_PER_SEC
+    -- 2. Vitals, Charge & Continuous ChargeRegen = maxEnergy * CHARGE_REGEN_RATIO_PER_SEC
     local maxHP = (self.baseHP + (profile.bonusHP or 0)) * vitMult
     local maxEnergy = (self.baseEnergy + (profile.bonusEnergy or 0)) * batMult
-    local energyRegen = maxEnergy * Constants.BASE_BATTERY_REGEN_PER_SEC
+    local energyRegen = maxEnergy * Constants.CHARGE_REGEN_RATIO_PER_SEC
     local critRating = math.max(0, accMult - 1.0)
     local critChance = Creature.critChance(critRating)
     local critMult = Creature.critDamageMultiplier(critRating)
 
-    -- 3. Exact Armor Rating, EHP & Normalized Power
-    local refPen = math.pow(2, (self.level or 1) / 10) * Constants.BASE_NAKED_PENETRATION
-    local ar = Creature.armorRating(refPen, armorQuality, totalMass)
+    -- 3. Exact Armor Rating, EHP & Normalized Power (uses bodyMass ONLY, never backpackMass)
+    local refPen = math.pow(2, (self.level or 1) / 10) * Constants.PENETRATION_BASE
+    local ar = Creature.armorRating(refPen, armorQuality, bodyMass)
     local baseShare = 1.0 / math.max(1e-9, ar)
     local ehp = maxHP * ar
 
     local attackInterval = math.max(0.10, profile.attackInterval or Constants.TARGET_HIT_INTERVAL)
     local attackEnergyCost = math.max(1e-6, profile.attackEnergyCost or self.baseAttackEnergy)
-    local shotEnergy = math.max(1e-6, profile.shotEnergy or (attackEnergyCost * Constants.DAMAGE_PER_ENERGY))
+    local shotEnergy = math.max(1e-6, profile.shotEnergy or (attackEnergyCost * (Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE)))
 
     local expectedCritMult = 1.0 + critRating
     local dps = (shotEnergy / attackInterval) * expectedCritMult
     local rawPower = dps * ehp
-    local normalizedPower = Constants.LEVEL1_POWER_ANCHOR * (rawPower / Constants.RAW_LEVEL1_POWER)
+    local normalizedPower = Constants.LEVEL1_COMBAT_RATING_ANCHOR * (rawPower / Constants.RAW_LEVEL1_COMBAT_RATING)
 
     self.vitMult = vitMult
     self.strengthMult = strMult
@@ -187,6 +193,8 @@ function Creature:recalculateStats(weapon, armor)
     self.accMult = accMult
     self.dmgMult = 1.0
     self.mass = totalMass
+    self.armorMassForAR = bodyMass
+    self.backpackMass = carryMass
     self.massCushion = baseMass / totalMass
     self.armorQuality = armorQuality
     self.armorRating = ar
@@ -196,7 +204,7 @@ function Creature:recalculateStats(weapon, armor)
     self.mitigationPct = (1.0 - math.min(1.0, baseShare)) * 100
 
     self.speed = walkSpeed
-    self.speedRatio = walkSpeed / Constants.PLAYER_BASE_WALK_SPEED
+    self.speedRatio = walkSpeed / Constants.WALK_SPEED_BASE
     self.jumpVel = jumpSpeed
     self.motorMassRatio = motorMassRatio
 
@@ -221,13 +229,13 @@ function Creature:recalculateStats(weapon, armor)
     return self
 end
 
--- Continuous Battery regeneration (NEVER stops while shooting).
+-- Continuous Charge regeneration (NEVER stops while shooting).
 function Creature:tickEnergy(dt)
-    local regen = self.energyRegen or (self.maxEnergy * Constants.BASE_BATTERY_REGEN_PER_SEC)
-    self.energy = math.min(self.maxEnergy or Constants.BASE_BATTERY, (self.energy or 0) + regen * dt)
+    local regen = self.energyRegen or (self.maxEnergy * Constants.CHARGE_REGEN_RATIO_PER_SEC)
+    self.energy = math.min(self.maxEnergy or Constants.CHARGE_BASE, (self.energy or 0) + regen * dt)
 end
 
--- Spends Battery without pausing regeneration. Returns true if creature had enough battery.
+-- Spends Charge without pausing regeneration. Returns true if creature had enough Charge.
 function Creature:spendEnergy(cost, _delay)
     local req = math.max(0, cost or 0)
     if req > 0 and (self.energy or 0) < req then
@@ -245,16 +253,17 @@ function Creature:takeDamage(rawDamage, incomingPenetration, knockX, knockY, pro
     if self.hp <= 0 then return 0, 0 end
     if opts.respectInvuln and (self.invuln or 0) > 0 then return 0, 0 end
 
-    local targetMass = Physics.getMass(self)
+    local targetMass = Physics.getMass(self) -- full physical mass (body + backpack)
+    local arMass = self.armorMassForAR or targetMass -- body + equipped armor ONLY (no backpack)
     local impactMass = math.max(0, projMass or 0)
     local damageFraction = impactMass > 0 and (targetMass / (impactMass + targetMass)) or 1.0
     local knockbackFraction = 1.0 - damageFraction
     local knockbackEnergy = math.max(0, rawDamage or 0) * knockbackFraction
 
     local ar = Creature.armorRating(
-        incomingPenetration or Constants.BASE_NAKED_PENETRATION,
-        self.armorQuality or Constants.BASE_NAKED_ARMOR,
-        targetMass
+        incomingPenetration or Constants.PENETRATION_BASE,
+        self.armorQuality or Constants.ARMOR_QUALITY_BASE,
+        arMass
     )
     local postArDamage = ((rawDamage or 0) * damageFraction) / math.max(1e-9, ar)
     local finalDamage = Creature.rollPostMitigation(postArDamage, opts.forcedRoll)
@@ -268,10 +277,6 @@ function Creature:takeDamage(rawDamage, incomingPenetration, knockX, knockY, pro
         if kLen > 0 then
             kbSpeed = Physics.knockbackSpeedFromEnergy(knockbackEnergy, targetMass)
             Physics.applyImpulse(self, (kx / kLen) * kbSpeed * targetMass, (ky / kLen) * kbSpeed * targetMass)
-            if not self.isOmega then
-                local stun = opts.knockbackStun or (self.isPlayer and Constants.PLAYER_KNOCKBACK_STUN or Constants.ENEMY_KNOCKBACK_STUN)
-                self.knockbackTimer = math.max(self.knockbackTimer or 0, stun)
-            end
             if (ky / kLen) < -0.1 then
                 self.onGround = false
             end
@@ -286,9 +291,10 @@ function Creature:takeCollisionDamage(rawDamage, incomingPenetration)
     if self.hp <= 0 or (rawDamage or 0) <= 0 then
         return 0
     end
-    local targetMass = Physics.getMass(self)
+    local targetMass = Physics.getMass(self) -- full physical mass for collision Pen
+    local arMass = self.armorMassForAR or targetMass -- body + equipped armor ONLY (no backpack)
     local effectivePen = incomingPenetration or Physics.collisionPenetrationFromMass(targetMass)
-    local ar = Creature.armorRating(effectivePen, self.armorQuality or Constants.BASE_NAKED_ARMOR, targetMass)
+    local ar = Creature.armorRating(effectivePen, self.armorQuality or Constants.ARMOR_QUALITY_BASE, arMass)
     local mitigated = rawDamage / math.max(1e-9, ar)
     if not Physics.shouldApplyCollisionDamage(mitigated, self.maxHP) then
         return 0
@@ -323,12 +329,12 @@ function GearedCreature:computeGearOrInnateStats(weapon, armor, _batMult)
     local weaponPenBonus = activeWpn and (activeWpn.penetration or 0) or 0
     local attackInterval = activeWpn and (activeWpn.rate or Constants.TARGET_HIT_INTERVAL) or Constants.TARGET_HIT_INTERVAL
     local attackEnergy = activeWpn and (activeWpn.energy or self.baseAttackEnergy) or self.baseAttackEnergy
-    local shotEnergy = attackEnergy * Constants.DAMAGE_PER_ENERGY
+    local shotEnergy = attackEnergy * (Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE)
 
     return {
         mass = self.baseMass + armorMass,
-        armorQuality = Constants.BASE_NAKED_ARMOR + armorQualityBonus,
-        penetration = Constants.BASE_NAKED_PENETRATION + weaponPenBonus,
+        armorQuality = Constants.ARMOR_QUALITY_BASE + armorQualityBonus,
+        penetration = Constants.PENETRATION_BASE + weaponPenBonus,
         bonusHP = activeArm and (activeArm.maxHP or 0) or 0,
         bonusEnergy = activeArm and (activeArm.maxEnergy or 0) or 0,
         attackInterval = attackInterval,
@@ -341,9 +347,9 @@ end
 -- SUBCLASS 2: GearlessCreature (Stalker, Drone)
 -- Carries no gun or armor:
 --   - Naked mass scales with level: baseMass * 2^(level/10)
---   - Naked ArmorQuality scales with level: BASE_NAKED_ARMOR * 2^(level/10)
---   - Natural Penetration scales with level: BASE_NAKED_PENETRATION * 2^(level/10)
---   - Shooting / Attack power scales directly with Battery: baseAttackEnergy * DAMAGE_PER_ENERGY * 2^(bat/10)
+--   - Naked ArmorQuality scales with level: ARMOR_QUALITY_BASE * 2^(level/10)
+--   - Natural Penetration scales with level: PENETRATION_BASE * 2^(level/10)
+--   - Shooting / Attack power scales directly with Battery: baseAttackEnergy * J/C * D/J * 2^(bat/10)
 -- =============================================================================
 local GearlessCreature = setmetatable({}, { __index = Creature })
 GearlessCreature.__index = GearlessCreature
@@ -357,10 +363,10 @@ end
 function GearlessCreature:computeGearOrInnateStats(_weapon, _armor, batMult)
     local levelScale = math.pow(2, (self.level or 1) / 10)
     local nakedMass = self.baseMass * levelScale
-    local nakedQuality = Constants.BASE_NAKED_ARMOR * levelScale
-    local naturalPen = Constants.BASE_NAKED_PENETRATION * levelScale
+    local nakedQuality = Constants.ARMOR_QUALITY_BASE * levelScale
+    local naturalPen = Constants.PENETRATION_BASE * levelScale
     local attackEnergy = self.baseAttackEnergy
-    local shotEnergy = attackEnergy * Constants.DAMAGE_PER_ENERGY * (batMult or 1.0)
+    local shotEnergy = attackEnergy * (Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE) * (batMult or 1.0)
 
     return {
         mass = nakedMass,

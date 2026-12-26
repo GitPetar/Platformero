@@ -1,13 +1,14 @@
 -- =============================================================================
 -- INTERACTIONS
 -- Handles pressing [E] inside Hub Stations (doors, turbolift, terminals)
--- and on Planets (item/fuel loot drops, supply chests, beam portals).
+-- and on Planets (gear loot drops, supply chests, beam portals).
+-- Note: Pixels, Health Stims, and Jump Fuel auto-collect on walk-over.
 -- =============================================================================
 
 local Constants = require("src.config.constants")
-local Fuels = require("src.config.fuels")
 local AssetLoader = require("src.assets.asset_loader")
 local Inventory = require("src.items.inventory")
+local PlayerStats = require("src.player.player_stats")
 local WorldGrid = require("src.world.world_grid")
 local HubMechanics = require("src.world.hub_mechanics")
 local LootAndChests = require("src.entities.loot_and_chests")
@@ -80,17 +81,15 @@ local function interactOnPlanet(session)
     local state = session.state
     local player = session.player
 
-    -- 1. Pick up nearby gear or fuel loot drop
+    -- 1. Pick up nearby gear loot drop (adds item mass to backpack encumbrance immediately)
     for index, drop in ipairs(ctx.loot) do
-        if (drop.payload.kind == "item" or drop.payload.kind == "fuel")
+        if drop.payload.kind == "item"
             and math.abs(WorldGrid.shortestHorizontalDistance(drop.x, player.x)) < 48
             and math.abs(drop.y - (player.y - 16)) < 56 then
-            local ok, err = Inventory.tryAddToBackpack(state, drop.payload)
+            local ok, err = Inventory.tryAddToBackpack(state, drop.payload, player, PlayerStats.recalculate)
             if ok then
-                local itemName = drop.payload.kind == "item"
-                    and drop.payload.item.name
-                    or Fuels.BY_ID[drop.payload.fuelId].name
-                session:toast("Looted: " .. itemName)
+                local item = drop.payload.item
+                session:toast(string.format("Looted: %s (+%.1f kg)", item.name, item.mass or 0))
                 AssetLoader.playSound(session.assets, "cash")
                 table.remove(ctx.loot, index)
                 session:save()

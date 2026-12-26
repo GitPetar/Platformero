@@ -1,38 +1,40 @@
--- Player backpack bulk math, adding items, equipping gear, and storing gear.
-local Fuels = require("src.config.fuels")
+-- Player backpack encumbrance (mass), adding items (unlimited slots), equipping, and storing gear.
 local Constants = require("src.config.constants")
 
 local Inventory = {}
 
-function Inventory.entryBulk(entry)
-    if entry.kind == "item" then
-        return entry.item.bulk or 1
-    elseif entry.kind == "fuel" then
-        local fuelDef = Fuels.BY_ID[entry.fuelId]
-        return fuelDef and fuelDef.bulk or 1
+-- Physical mass (kg) of any backpack entry. Every item carries mass.
+function Inventory.entryMass(entry)
+    if not entry or entry.kind ~= "item" or not entry.item then
+        return 0
     end
-    return 1
+    local item = entry.item
+    if item.mass and item.mass > 0 then
+        return item.mass
+    end
+    return math.max(0.5, (item.bulk or 2) * Constants.ITEM_MASS_PER_BULK)
 end
 
-function Inventory.backpackUsedBulk(gameState)
-    local totalBulk = 0
-    for _, entry in ipairs(gameState.backpack) do
-        totalBulk = totalBulk + Inventory.entryBulk(entry)
+-- Total carried backpack mass (kg). Adds to player physics mass (slowing movement/jumps),
+-- but NEVER increases Armor Rating (AR).
+function Inventory.backpackMass(gameState)
+    local totalMass = 0
+    for _, entry in ipairs((gameState and gameState.backpack) or {}) do
+        totalMass = totalMass + Inventory.entryMass(entry)
     end
-    return totalBulk
+    return totalMass
 end
 
-function Inventory.tryAddToBackpack(gameState, entry)
-    local itemBulk = Inventory.entryBulk(entry)
-    local usedBulk = Inventory.backpackUsedBulk(gameState)
-    if usedBulk + itemBulk > gameState.maxBackpackBulk then
-        return false, "Backpack full (" .. usedBulk .. "/" .. gameState.maxBackpackBulk .. " Bulk)"
-    end
+-- Unlimited backpack slots: encumbrance mass is the natural physical limit.
+function Inventory.tryAddToBackpack(gameState, entry, player, recalcStatsFn)
     gameState.backpack[#gameState.backpack + 1] = entry
+    if recalcStatsFn and player then
+        recalcStatsFn(gameState, player)
+    end
     return true
 end
 
--- Equips an item at backpackIndex into its matching slot (weapon, armor, tech, or grapple).
+-- Equips an item at backpackIndex into its matching slot (weapon, armor, or grapple).
 function Inventory.equipFromBackpack(gameState, player, backpackIndex, recalcStatsFn)
     local entry = gameState.backpack[backpackIndex]
     if not entry or entry.kind ~= "item" then
@@ -54,21 +56,21 @@ function Inventory.equipFromBackpack(gameState, player, backpackIndex, recalcSta
             player.pendingSlot = targetSlot
         end
     else
-        local slotName = item.slotType -- "armor", "tech", or "grapple"
+        local slotName = item.slotType -- "armor" or "grapple"
         local previousItem = gameState.equipped[slotName]
         gameState.equipped[slotName] = item
         if previousItem and not previousItem.isLoaner then
             gameState.backpack[#gameState.backpack + 1] = { kind = "item", item = previousItem }
         end
-        if recalcStatsFn then
-            recalcStatsFn(gameState, player)
-        end
     end
 
+    if recalcStatsFn then
+        recalcStatsFn(gameState, player)
+    end
     return true
 end
 
--- Moves an equipped armor/tech/grapple item back into the backpack.
+-- Moves an equipped armor/grapple item back into the backpack (recalculates encumbrance & AR).
 function Inventory.unequipSlotToBackpack(gameState, player, slotName, recalcStatsFn)
     local item = gameState.equipped[slotName]
     if not item then
@@ -79,10 +81,7 @@ function Inventory.unequipSlotToBackpack(gameState, player, slotName, recalcStat
         if recalcStatsFn then recalcStatsFn(gameState, player) end
         return true
     end
-    local ok, err = Inventory.tryAddToBackpack(gameState, { kind = "item", item = item })
-    if not ok then
-        return false, err
-    end
+    Inventory.tryAddToBackpack(gameState, { kind = "item", item = item })
     gameState.equipped[slotName] = nil
     if recalcStatsFn then
         recalcStatsFn(gameState, player)

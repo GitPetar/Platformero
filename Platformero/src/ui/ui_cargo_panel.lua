@@ -1,8 +1,8 @@
 -- =============================================================================
 -- UI CARGO, GEAR & STATS PANEL
 -- Displays symmetric 2x2 RPG attributes (each point x2^(1/10)), live Mass /
--- Armor Rating / Speed % / Crit telemetry, Weapon Slots 1..3, Armor, Tech,
--- Grappling Hook slot, Ship Fuel Bay, and Backpack items.
+-- Backpack Encumbrance / Armor Rating / Speed % / Crit telemetry, Weapon Slots
+-- 1..3, Armor, Grapple slot, unified Ship Jump Fuel tank, and unlimited Backpack.
 -- =============================================================================
 
 local Constants = require("src.config.constants")
@@ -20,8 +20,8 @@ local UICargoPanel = {}
 
 local STAT_ROWS = {
     { key = "vit", label = "Vitality  (HP x2^0.1)" },
-    { key = "str", label = "Strength  (Move/Jump E)" },
-    { key = "bat", label = "Battery   (Max EN & Regen)" },
+    { key = "str", label = "Strength  (Move/Jump Work)" },
+    { key = "bat", label = "Battery   (Max Charge & Regen)" },
     { key = "acc", label = "Accuracy  (Crit Rating)" },
 }
 
@@ -41,7 +41,7 @@ local function drawStatsAndWeapons(session, colX, startY)
         local ry = startY + 32 + (index - 1) * 24
         love.graphics.setColor(0.86, 0.92, 0.98, 1)
         love.graphics.print(string.format("%s: %d", row.label, state.stats[row.key] or 0), colX, ry + 2)
-        UIButtons.draw("st_" .. row.key, colX + 224, ry, 34, 20, "+", function()
+        UIButtons.draw("st_" .. row.key, colX + 244, ry, 34, 20, "+", function()
             if state.statPoints > 0 then
                 state.statPoints = state.statPoints - 1
                 state.stats[row.key] = (state.stats[row.key] or 0) + 1
@@ -51,14 +51,14 @@ local function drawStatsAndWeapons(session, colX, startY)
         end, nil, state.statPoints > 0)
     end
 
-    -- Live Newtonian Mass / Armor Rating / Speed % / Crit telemetry
+    -- Live Newtonian Mass / Encumbrance / Armor Rating / Speed % / Crit telemetry
     local summaryY = startY + 130
     love.graphics.setColor(0.45, 0.95, 0.78, 1)
     love.graphics.print(
-        string.format("MASS %dkg | Q %.1f | MIT %d%% | SPD %d%% | CRIT %d%%",
-            math.floor((player.mass or Constants.PLAYER_MASS) + 0.5),
-            player.armorQuality or Constants.BASE_ARMOR_QUALITY,
-            math.floor((player.mitigationPct or 50) + 0.5),
+        string.format("MASS %.0fkg (+%.0fkg Pack) | AR %.2f | SPD %d%% | CRIT %d%%",
+            player.mass or Constants.MASS_BASE,
+            player.backpackMass or 0,
+            player.armorRating or 1.0,
             math.floor((player.speedRatio or 1.0) * 100 + 0.5),
             math.floor((player.critChance or 0) * 100 + 0.5)),
         colX, summaryY
@@ -86,12 +86,9 @@ local function drawStatsAndWeapons(session, colX, startY)
             love.graphics.print(ItemFactory.describeItem(weapon), colX + 10, sy + 18)
             if state.location ~= "planet" then
                 UIButtons.draw("unw_" .. slot, colX + 292, sy + 5, 62, 24, "Store", function()
-                    if Inventory.tryAddToBackpack(state, { kind = "item", item = weapon }) then
-                        state.weaponSlots[slot] = nil
-                        session:save()
-                    else
-                        session:toast("Backpack full!")
-                    end
+                    state.weaponSlots[slot] = nil
+                    Inventory.tryAddToBackpack(state, { kind = "item", item = weapon }, player, PlayerStats.recalculate)
+                    session:save()
                 end)
             end
         else
@@ -136,133 +133,71 @@ local function drawGearSlots(session, colX, startY)
     return startY + #EQUIP_SLOTS * 40 + 8
 end
 
-local function drawShipFuelBay(session, colX, startY)
+local function drawShipFuelTank(session, colX, startY)
     local state = session.state
-    local usedBulk = ShipFuel.usedBulk(state.ship)
-    local totalPower = ShipFuel.totalPower(state.ship)
-    local atHub = state.location == "hub"
+    local fuelLY = ShipFuel.totalPower(state.ship)
+    local maxLY = ShipFuel.maxPower(state.ship)
+    local fillRatio = math.max(0, math.min(1, maxLY > 0 and (fuelLY / maxLY) or 0))
 
-    love.graphics.setColor(0.95, 0.68, 0.28, 1)
-    love.graphics.print(string.format("SHIP FUEL BAY: %d/%d Bulk  |  %.1f LY Power", usedBulk, state.ship.maxFuelBulk, totalPower), colX, startY)
+    love.graphics.setColor(Fuels.COLOR)
+    love.graphics.print(string.format("SHIP JUMP FUEL: %.1f / %.0f LY", fuelLY, maxLY), colX, startY)
 
-    local row = 0
-    for _, fuelDef in ipairs(Fuels.LIST) do
-        local qty, remSum, lastIdx = 0, 0, nil
-        for idx, cell in ipairs(state.ship.fuelBay) do
-            if cell.id == fuelDef.id then
-                qty = qty + 1
-                remSum = remSum + (cell.rem or fuelDef.power)
-                lastIdx = idx
-            end
-        end
-        if qty > 0 and lastIdx then
-            local ry = startY + 20 + row * 28
-            row = row + 1
-            love.graphics.setColor(0.12, 0.16, 0.24, 0.95)
-            love.graphics.rectangle("fill", colX, ry, 360, 24, 4, 4)
-            love.graphics.setColor(fuelDef.color)
-            love.graphics.print(string.format("%s x%d (%.1f LY | %dB)", fuelDef.short, qty, remSum, fuelDef.bulk * qty), colX + 8, ry + 5)
+    local barY = startY + 20
+    love.graphics.setColor(0.10, 0.14, 0.22, 0.95)
+    love.graphics.rectangle("fill", colX, barY, 360, 18, 4, 4)
+    love.graphics.setColor(Fuels.COLOR[1], Fuels.COLOR[2], Fuels.COLOR[3], 0.85)
+    love.graphics.rectangle("fill", colX + 2, barY + 2, math.floor(356 * fillRatio), 14, 3, 3)
+    love.graphics.setColor(0.45, 0.65, 0.82, 0.9)
+    love.graphics.rectangle("line", colX, barY, 360, 18, 4, 4)
 
-            local removeIdx = lastIdx
-            if atHub then
-                local cell = state.ship.fuelBay[lastIdx]
-                local baseSell = fuelDef.sellValue or math.floor(fuelDef.cost * Constants.FUEL_SELL_RATIO)
-                local sellValue = math.floor(baseSell * ((cell.rem or fuelDef.power) / fuelDef.power) + 0.5)
-                UIButtons.draw("sellbay_" .. fuelDef.id, colX + 216, ry + 2, 76, 20, "Sell +" .. sellValue, function()
-                    if state.ship.fuelBay[removeIdx] and state.ship.fuelBay[removeIdx].id == fuelDef.id then
-                        table.remove(state.ship.fuelBay, removeIdx)
-                        state.pixels = state.pixels + sellValue
-                        session:toast("Sold " .. fuelDef.short .. " for " .. sellValue .. " px")
-                        AssetLoader.playSound(session.assets, "cash")
-                        session:save()
-                    end
-                end, { 0.42, 0.24, 0.16 })
-            end
-
-            UIButtons.draw("dropbay_" .. fuelDef.id, colX + 298, ry + 2, 56, 20, "Drop", function()
-                if state.ship.fuelBay[removeIdx] and state.ship.fuelBay[removeIdx].id == fuelDef.id then
-                    table.remove(state.ship.fuelBay, removeIdx)
-                    session:toast("Discarded " .. fuelDef.short .. " from Ship Bay")
-                    session:save()
-                end
-            end, { 0.38, 0.16, 0.18 })
-        end
-    end
+    love.graphics.setColor(0.72, 0.80, 0.88, 1)
+    love.graphics.print("Fuel drops auto-transfer to Ship Tank on pickup.", colX, barY + 24)
 end
 
 local function drawBackpackColumn(session, x, y, width, colX)
     local state = session.state
     local player = session.player
-    local usedBulk = Inventory.backpackUsedBulk(state)
-    local atHub = state.location == "hub"
+    local packMass = Inventory.backpackMass(state)
 
     love.graphics.setColor(0.42, 0.95, 0.62, 1)
-    love.graphics.print(string.format("BACKPACK: %d / %d Bulk  |  Stims: %d", usedBulk, state.maxBackpackBulk, state.stims), colX, y + 12)
+    love.graphics.print(string.format("BACKPACK: %.1f kg (%d items)  |  Stims: %d", packMass, #state.backpack, state.stims), colX, y + 12)
 
     local rowWidth = width - (colX - x) - 20
     for index, entry in ipairs(state.backpack) do
-        if index <= 11 then
+        if index <= 11 and entry.kind == "item" then
             local ry = y + 38 + (index - 1) * 40
             love.graphics.setColor(0.12, 0.16, 0.24, 0.95)
             love.graphics.rectangle("fill", colX, ry, rowWidth, 35, 4, 4)
 
-            if entry.kind == "fuel" then
-                local fuelDef = Fuels.BY_ID[entry.fuelId]
-                love.graphics.setColor(fuelDef.color)
-                love.graphics.print(string.format("%s [%d Bulk | +%.0f LY]", fuelDef.name, fuelDef.bulk, fuelDef.power), colX + 10, ry + 9)
+            local item = entry.item
+            love.graphics.setColor(ItemsData.itemColor(item))
+            love.graphics.print(ItemFactory.formatName(item), colX + 10, ry + 3)
+            love.graphics.setColor(0.75, 0.82, 0.9, 1)
+            love.graphics.print(ItemFactory.describeItem(item), colX + 10, ry + 18)
 
-                UIButtons.draw("loadf_" .. index, x + width - 268, ry + 5, 86, 24, "Load Ship", function()
-                    local ok, err = ShipFuel.addToBay(state.ship, entry.fuelId)
-                    if ok then
-                        table.remove(state.backpack, index)
-                        session:toast("Loaded " .. fuelDef.short .. " into Ship!")
-                        session:save()
-                    else
-                        session:toast(err)
-                    end
-                end)
-
-                if atHub then
-                    local sellValue = fuelDef.sellValue or math.floor(fuelDef.cost * Constants.FUEL_SELL_RATIO)
-                    UIButtons.draw("sellf_" .. index, x + width - 176, ry + 5, 86, 24, "Sell +" .. sellValue, function()
-                        state.pixels = state.pixels + sellValue
-                        table.remove(state.backpack, index)
-                        session:toast("Sold " .. fuelDef.short .. " for " .. sellValue .. " px")
-                        AssetLoader.playSound(session.assets, "cash")
-                        session:save()
-                    end, { 0.42, 0.24, 0.16 })
+            UIButtons.draw("eq_" .. index, x + width - 180, ry + 5, 70, 24, "Equip", function()
+                local ok = Inventory.equipFromBackpack(state, player, index, PlayerStats.recalculate)
+                if ok then
+                    if item.slotType == "grapple" then GrapplingHook.reset(player) end
+                    session:save()
                 end
+            end)
 
-                UIButtons.draw("dropf_" .. index, x + width - 84, ry + 5, 58, 24, "Drop", function()
+            if not item.isLoaner then
+                local salvageValue = math.max(1, math.floor((item.value or 20) * Constants.ITEM_SALVAGE_RATIO + 0.5))
+                UIButtons.draw("sv_" .. index, x + width - 104, ry + 5, 78, 24, "Salv +" .. salvageValue, function()
+                    state.pixels = state.pixels + salvageValue
                     table.remove(state.backpack, index)
-                    session:toast("Discarded " .. fuelDef.short)
+                    PlayerStats.recalculate(state, player)
+                    AssetLoader.playSound(session.assets, "cash")
+                    session:save()
+                end, { 0.42, 0.24, 0.16 })
+            else
+                UIButtons.draw("drp_" .. index, x + width - 104, ry + 5, 78, 24, "Drop", function()
+                    table.remove(state.backpack, index)
+                    PlayerStats.recalculate(state, player)
                     session:save()
                 end, { 0.38, 0.16, 0.18 })
-
-            elseif entry.kind == "item" then
-                local item = entry.item
-                love.graphics.setColor(ItemsData.itemColor(item))
-                love.graphics.print(ItemFactory.formatName(item), colX + 10, ry + 3)
-                love.graphics.setColor(0.75, 0.82, 0.9, 1)
-                love.graphics.print(ItemFactory.describeItem(item), colX + 10, ry + 18)
-
-                UIButtons.draw("eq_" .. index, x + width - 180, ry + 5, 70, 24, "Equip", function()
-                    local ok = Inventory.equipFromBackpack(state, player, index, PlayerStats.recalculate)
-                    if ok then
-                        if item.slotType == "grapple" then GrapplingHook.reset(player) end
-                        session:save()
-                    end
-                end)
-
-                if not item.isLoaner then
-                    local salvageValue = math.max(1, math.floor((item.value or 20) * Constants.ITEM_SALVAGE_RATIO + 0.5))
-                    UIButtons.draw("sv_" .. index, x + width - 104, ry + 5, 78, 24, "Salv +" .. salvageValue, function()
-                        state.pixels = state.pixels + salvageValue
-                        table.remove(state.backpack, index)
-                        AssetLoader.playSound(session.assets, "cash")
-                        session:save()
-                    end, { 0.42, 0.24, 0.16 })
-                end
             end
         end
     end
@@ -279,7 +214,7 @@ function UICargoPanel.draw(session, x, y, width, height)
 
     local afterWeaponsY = drawStatsAndWeapons(session, leftColX, y)
     local afterGearY = drawGearSlots(session, leftColX, afterWeaponsY)
-    drawShipFuelBay(session, leftColX, afterGearY)
+    drawShipFuelTank(session, leftColX, afterGearY)
     drawBackpackColumn(session, x, y, width, rightColX)
 end
 

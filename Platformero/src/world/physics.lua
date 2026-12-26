@@ -13,6 +13,7 @@
 -- =============================================================================
 
 local Constants = require("src.config.constants")
+local Formulas = require("src.config.formulas")
 local Tiles = require("src.config.tiles")
 local WorldGrid = require("src.world.world_grid")
 
@@ -22,7 +23,6 @@ local TILE_ID = Tiles.ID
 local MAX_STEP_DT = 0.05          -- Clamp lag spikes so nothing ever tunnels
 local MAX_SUBSTEP_MOVE = 14       -- Substep whenever displacement exceeds 14px (< half tile)
 local MAX_SUBSTEPS = 256          -- High loop-safety bound (~71,680 px/s @ 0.05s); never caps gameplay speed
-local MIN_BOUNCE_SPEED = 45       -- Below this impact speed, objects settle cleanly
 local MIN_MASS = 0.1
 
 -- -----------------------------------------------------------------------------
@@ -176,7 +176,7 @@ function Physics.integrateForces(body, dt, gravityOverride)
     if safeDt <= 0 then return end
 
     local invMass = 1 / body.mass
-    local gravity = gravityOverride ~= nil and safeNum(gravityOverride, 0) or Constants.GRAVITY_PER_SECOND
+    local gravity = gravityOverride ~= nil and safeNum(gravityOverride, 0) or Constants.GRAVITY
 
     -- 1. Accumulated forces + gravity (Semi-Implicit Euler)
     body.vx = body.vx + (body.fx * invMass) * safeDt
@@ -190,7 +190,7 @@ function Physics.integrateForces(body, dt, gravityOverride)
     local linearDrag = body.linearDrag
     if dragCoeff > 0 or linearDrag > 0 then
         local speed = math.sqrt(body.vx * body.vx + body.vy * body.vy)
-        local dragMassScale = Constants.PLAYER_MASS * invMass
+        local dragMassScale = Constants.MASS_BASE * invMass
         local damping = 1 / (1 + (linearDrag + dragCoeff * speed) * dragMassScale * safeDt)
         body.vx = body.vx * damping
         body.vy = body.vy * damping
@@ -281,7 +281,7 @@ local function solveTetherConstraint(body, dt)
         -- Mass-scaled rope air damping (heavier swings conserve more momentum).
         local ropeDamp = tether.damping or Constants.GRAPPLE_SWING_DAMPING
         if ropeDamp > 0 then
-            local effDamp = ropeDamp * (Constants.PLAYER_MASS * invMass)
+            local effDamp = ropeDamp * (Constants.MASS_BASE * invMass)
             local factor = 1 / (1 + effDamp * dt)
             body.vx = body.vx * factor
             body.vy = body.vy * factor
@@ -317,7 +317,7 @@ local function resolveHorizontalSubstep(world, entity, dt, contact)
                     contact.wallRestitution = effE
                 end
                 entity.x = WorldGrid.wrapPixelX(rightTile * tilePx - halfWidth - 0.01)
-                if effE > 0 and math.abs(entity.vx) > MIN_BOUNCE_SPEED then
+                if effE > 0 then
                     entity.vx = -entity.vx * effE
                 else
                     entity.vx = 0
@@ -336,7 +336,7 @@ local function resolveHorizontalSubstep(world, entity, dt, contact)
                     contact.wallRestitution = effE
                 end
                 entity.x = WorldGrid.wrapPixelX((leftTile + 1) * tilePx + halfWidth + 0.01)
-                if effE > 0 and math.abs(entity.vx) > MIN_BOUNCE_SPEED then
+                if effE > 0 then
                     entity.vx = -entity.vx * effE
                 else
                     entity.vx = 0
@@ -348,11 +348,26 @@ local function resolveHorizontalSubstep(world, entity, dt, contact)
     end
 end
 
+local function dampHorizontalByJumpWork(entity)
+    local jv = entity.jumpVel or 0
+    if jv <= 0 or entity.vx == 0 then
+        return
+    end
+    local m = Physics.getMass(entity)
+    local horizKE = 0.5 * m * entity.vx * entity.vx
+    local jumpWork = 0.5 * m * jv * jv
+    local remKE = math.max(0, horizKE - jumpWork)
+    local newSpeed = math.sqrt((2 * remKE) / m)
+    entity.vx = (entity.vx > 0 and newSpeed or -newSpeed)
+end
+
 local function resolveVerticalSubstep(world, entity, dt, dropThroughPlatforms, contact)
     local tilePx = Constants.TILE_SIZE
     local halfWidth = entity.w * 0.5
     local bounce = entity.restitution or 0
     local previousBottom = entity.y
+    local legAbsorbSpeed = (entity.jumpVel and entity.jumpVel > 0) and (entity.jumpVel * Constants.SAFE_LANDING_JUMP_MULT) or 0
+    local restThreshold = Constants.GRAVITY * (entity.gravityScale or 1.0) * dt
 
     entity.y = entity.y + entity.vy * dt
 
@@ -371,9 +386,9 @@ local function resolveVerticalSubstep(world, entity, dt, dropThroughPlatforms, c
                     contact.floorRestitution = effE
                 end
                 entity.y = bottomTile * tilePx
-                if effE > 0 and entity.vy > MIN_BOUNCE_SPEED then
+                if effE > 0 and entity.vy > legAbsorbSpeed and entity.vy > restThreshold then
                     entity.vy = -entity.vy * effE
-                    entity.vx = entity.vx * 0.82
+                    dampHorizontalByJumpWork(entity)
                 else
                     entity.vy = 0
                     entity.onGround = true
@@ -386,9 +401,9 @@ local function resolveVerticalSubstep(world, entity, dt, dropThroughPlatforms, c
                     contact.floorRestitution = effE
                 end
                 entity.y = bottomTile * tilePx
-                if effE > 0 and entity.vy > MIN_BOUNCE_SPEED then
+                if effE > 0 and entity.vy > legAbsorbSpeed and entity.vy > restThreshold then
                     entity.vy = -entity.vy * effE
-                    entity.vx = entity.vx * 0.82
+                    dampHorizontalByJumpWork(entity)
                 else
                     entity.vy = 0
                     entity.onGround = true
@@ -410,7 +425,7 @@ local function resolveVerticalSubstep(world, entity, dt, dropThroughPlatforms, c
                     contact.ceilingRestitution = effE
                 end
                 entity.y = (topTile + 1) * tilePx + entity.h
-                if effE > 0 and math.abs(entity.vy) > MIN_BOUNCE_SPEED then
+                if effE > 0 then
                     entity.vy = -entity.vy * effE
                 else
                     entity.vy = 0
@@ -562,7 +577,7 @@ function Physics.stepPoint(world, point, dt, options)
     point.vx = safeNum(point.vx, 0)
     point.vy = safeNum(point.vy, 0)
 
-    local gravity = opts.gravityOverride ~= nil and opts.gravityOverride or Constants.GRAVITY_PER_SECOND
+    local gravity = opts.gravityOverride ~= nil and opts.gravityOverride or Constants.GRAVITY
     local gravScale = point.gravityScale ~= nil and point.gravityScale or 1.0
     point.vy = point.vy + gravity * gravScale * safeDt
 
@@ -602,12 +617,13 @@ function Physics.stepPoint(world, point, dt, options)
     if solidY then
         hitFloor = true
         local effE = Physics.combineRestitution(bounce, Tiles.getRestitution(tileYId))
-        if effE > 0 and math.abs(point.vy) >= MIN_BOUNCE_SPEED then
+        local pointRest = math.abs(gravity * gravScale * safeDt)
+        if effE > 0 and (point.vy < 0 or point.vy > pointRest) then
             point.vy = -point.vy * effE
         else
             point.vy = 0
         end
-        point.vx = point.vx * (opts.floorFriction or 0.82)
+        if opts.floorFriction then point.vx = point.vx * opts.floorFriction end
     else
         point.y = nextY
     end
@@ -637,7 +653,7 @@ function Physics.computeImpactDamage(selfMass, otherMass, impactSpeed, safeSpeed
     local e = clamp(safeNum(restitution, 0), 0, 1)
     local massShare = m2 / (m1 + m2)
     local damageEnergyShare = 1.0 - (e * e)
-    return 0.5 * m1 * (excess * excess) * Constants.COLLISION_ENERGY_TO_DAMAGE * massShare * damageEnergyShare
+    return Formulas.collisionRawDamage(m1, m2, excess, e)
 end
 
 -- Converts knockback kinetic energy E_kb = (M_p / (M_p + M_t)) * E into
@@ -646,16 +662,16 @@ end
 function Physics.knockbackSpeedFromEnergy(kbEnergy, targetMass)
     local e = math.max(0, safeNum(kbEnergy, 0))
     local m = math.max(MIN_MASS, safeNum(targetMass, 50))
-    if e <= 0 or Constants.COLLISION_ENERGY_TO_DAMAGE <= 0 then
+    if e <= 0 or Constants.DAMAGE_PER_JOULE <= 0 then
         return 0
     end
-    return math.sqrt((2 * e) / (m * Constants.COLLISION_ENERGY_TO_DAMAGE))
+    return Formulas.knockbackSpeed(e / Constants.DAMAGE_PER_JOULE, m)
 end
 
 -- Mass-scaled collision Penetration (Square-Cube Law):
 --   Wall/floor/ceiling hit uses self mass; creature-to-creature ram uses opposing creature mass.
 function Physics.collisionPenetrationFromMass(mass)
-    local m = math.max(MIN_MASS, safeNum(mass, Constants.PLAYER_MASS))
+    local m = math.max(MIN_MASS, safeNum(mass, Constants.MASS_BASE))
     return m * Constants.COLLISION_PEN_PER_KG
 end
 
@@ -674,7 +690,7 @@ end
 function Physics.projectileSpeedFromEnergy(energy, projMass)
     local e = math.max(0, safeNum(energy, 0))
     local m = math.max(MIN_MASS, safeNum(projMass, 1.0))
-    return math.sqrt((2 * e * Constants.PROJECTILE_KE_SPEED_SCALE) / m)
+    return Formulas.muzzleSpeed(e / Constants.DAMAGE_PER_JOULE, m)
 end
 
 -- Actual kinetic energy delivered on impact at relative speed `impactSpeed`:
@@ -682,7 +698,7 @@ end
 function Physics.projectileEnergyFromSpeed(impactSpeed, projMass)
     local v = math.abs(safeNum(impactSpeed, 0))
     local m = math.max(MIN_MASS, safeNum(projMass, 1.0))
-    return (0.5 * m * v * v) / Constants.PROJECTILE_KE_SPEED_SCALE
+    return Formulas.rawKineticDamage(Formulas.impactKE(m, v))
 end
 
 return Physics

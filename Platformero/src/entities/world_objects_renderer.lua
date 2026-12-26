@@ -242,10 +242,10 @@ local function drawLootDrops(ctx, cameraX, cameraY, screenWidth)
                 love.graphics.rectangle("fill", sx - 1, sy - 4, 2, 8)
                 love.graphics.rectangle("fill", sx - 4, sy - 1, 8, 2)
             elseif drop.payload.kind == "fuel" then
-                local fuelDef = Fuels.BY_ID[drop.payload.fuelId]
-                love.graphics.setColor(fuelDef.color[1], fuelDef.color[2], fuelDef.color[3], 0.28)
+                local fc = Fuels.COLOR
+                love.graphics.setColor(fc[1], fc[2], fc[3], 0.28)
                 love.graphics.circle("fill", sx, sy, 12)
-                love.graphics.setColor(fuelDef.color)
+                love.graphics.setColor(fc)
                 love.graphics.rectangle("fill", sx - 7, sy - 9, 14, 18, 2, 2)
                 love.graphics.setColor(1, 1, 1, 0.9)
                 love.graphics.rectangle("line", sx - 7, sy - 9, 14, 18, 2, 2)
@@ -276,10 +276,15 @@ local function drawSingleEnemy(enemy, assets, sx, sy, time)
         statusTint = { 0.55, 0.88, 1.0 }
     end
 
+    if not statusTint and enemy.tint then
+        statusTint = enemy.tint
+    end
+
     local recovFrac = math.min(1, (enemy.shootAnimTimer or 0) / 0.26)
     local aim = enemy.aimAngle or (enemy.facing == 1 and 0 or math.pi)
+    local rig = enemy.visualRig or enemy.kind
 
-    if enemy.kind == "raider" then
+    if rig == "raider" then
         local wpn = { kind = "ranged", sub = "rifle", elemColor = { 1.0, 0.32, 0.24 } }
         local pose = SkeletonRig.solveHumanoid({
             x = sx, y = sy, scale = 1.0, facing = enemy.facing,
@@ -290,7 +295,7 @@ local function drawSingleEnemy(enemy, assets, sx, sy, time)
         SkeletonRenderer.drawHumanoid(pose, "raider", {
             tint = statusTint, armorWeightRoll = 2.4, weapon = wpn, muzzleFlash = (enemy.shootAnimTimer or 0) > 0.18 and 0.06 or 0,
         })
-    elseif enemy.kind == "guardian" then
+    elseif rig == "guardian" then
         love.graphics.setColor(1.0, 0.82, 0.42, 0.20)
         love.graphics.circle("fill", sx, sy - 34, 32)
         local wpn = { kind = "ranged", sub = "scatter", elemColor = { 1.0, 0.76, 0.22 } }
@@ -303,14 +308,14 @@ local function drawSingleEnemy(enemy, assets, sx, sy, time)
         SkeletonRenderer.drawHumanoid(pose, "guardian", {
             tint = statusTint, armorWeightRoll = 4.2, weapon = wpn, muzzleFlash = (enemy.shootAnimTimer or 0) > 0.18 and 0.07 or 0,
         })
-    elseif enemy.kind == "boss" then
+    elseif rig == "boss" then
         local pose = SkeletonRig.solveArchitectBoss({
             x = sx, y = sy, facing = enemy.facing, vx = enemy.vx, vy = enemy.vy,
             onGround = enemy.onGround, aimAngle = aim, animTime = enemy.animTime,
             shootAnimTimer = enemy.shootAnimTimer, phase = enemy.phase,
         }, time or 0)
         SkeletonRenderer.drawArchitectBoss(pose, statusTint, time or 0)
-    elseif enemy.kind == "stalker" then
+    elseif rig == "stalker" then
         local pose = SkeletonRig.solveQuadruped({
             x = sx, y = sy, facing = enemy.facing, vx = enemy.vx, vy = enemy.vy,
             onGround = enemy.onGround, animTime = enemy.animTime,
@@ -324,12 +329,8 @@ local function drawSingleEnemy(enemy, assets, sx, sy, time)
         SkeletonRenderer.drawDrone(pose, statusTint)
     end
 
-    -- Elemental status shimmer (plasma burn flames / cryo frost ring)
-    if (enemy.burnTimer or 0) > 0 then
-        local flicker = 0.55 + 0.35 * math.sin((time or 0) * 18 + sx)
-        love.graphics.setColor(1.0, 0.48, 0.14, 0.45 * flicker)
-        love.graphics.circle("fill", sx, sy - enemy.h * 0.5, enemy.w * 0.65)
-    elseif (enemy.slowTimer or 0) > 0 then
+    -- Elemental status shimmer (cryo frost ring)
+    if (enemy.slowTimer or 0) > 0 then
         love.graphics.setColor(0.35, 0.88, 1.0, 0.45)
         love.graphics.circle("line", sx, sy - enemy.h * 0.5, enemy.w * 0.7)
     end

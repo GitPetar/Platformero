@@ -6,6 +6,12 @@ local ItemIds = require("src.items.item_ids")
 
 local GameState = {}
 
+local LEGACY_FUEL_POWER = {
+    crude = 10,
+    refined = 22,
+    antimatter = 48,
+}
+
 function GameState.new(seed)
     seed = seed or (os.time() % 999999)
     return {
@@ -21,22 +27,16 @@ function GameState.new(seed)
         xpNext = 100,
         statPoints = 0,
         -- Symmetric 2x2 Power Attributes (each point multiplies its dimension by 2^(1/10)):
-        -- EHP: vit (HP), str (Move/Jump Energy -> Armor Mass)
-        -- DPS: bat (Max EN & Regen), acc (Accuracy -> Crit Rating)
+        -- EHP: vit (HP), str (Move/Jump Work -> Armor & Encumbrance Mass)
+        -- DPS: bat (Max Charge & Regen), acc (Accuracy -> Crit Rating)
         stats = { vit = 0, str = 0, bat = 0, acc = 0 },
         maxWeaponSlots = 1,
-        maxBackpackBulk = 14,
         stims = 2,
         hasScanner = false,
-        backpackTier = 0,
         fuelBayTier = 0,
         ship = {
-            maxFuelBulk = 12,
-            fuelBay = {
-                { id = "refined", rem = 18 },
-                { id = "refined", rem = 18 },
-                { id = "crude", rem = 14 },
-            },
+            fuel = Constants.SHIP_FUEL_START,
+            maxFuel = Constants.SHIP_MAX_FUEL_BASE,
         },
         weaponSlots = {
             [1] = ItemFactory.makeWeapon(seed + 11, 1, 1, false, "ranged", "gun", 1, 3.0),
@@ -60,7 +60,7 @@ function GameState.new(seed)
     }
 end
 
--- Ensures loaded saves have all expected fields, migrated v0.17.0 items, and synced item IDs.
+-- Ensures loaded saves have all expected fields, migrated items/fuel, and synced item IDs.
 function GameState.normalizeLoaded(state)
     state.equipped = state.equipped or {}
     state.weaponSlots = state.weaponSlots or {}
@@ -70,6 +70,29 @@ function GameState.normalizeLoaded(state)
     state.unlockedPortals = state.unlockedPortals or {}
     state.visited = state.visited or {}
     state.stats = state.stats or {}
+    state.fuelBayTier = state.fuelBayTier or 0
+
+    -- Remove deprecated backpack bulk limit fields cleanly
+    state.maxBackpackBulk = nil
+    state.backpackTier = nil
+
+    -- Migrate legacy 3-tier ship.fuelBay to unified LY tank (ship.fuel / ship.maxFuel)
+    state.ship = state.ship or {}
+    local defaultMaxFuel = Constants.SHIP_MAX_FUEL_BASE + state.fuelBayTier * Constants.SHIP_FUEL_TANK_UPGRADE_STEP
+    state.ship.maxFuel = math.max(Constants.SHIP_MAX_FUEL_BASE, state.ship.maxFuel or defaultMaxFuel)
+    if state.ship.fuel == nil then
+        local migratedLY = 0
+        if type(state.ship.fuelBay) == "table" then
+            for _, cell in ipairs(state.ship.fuelBay) do
+                migratedLY = migratedLY + (cell.rem or LEGACY_FUEL_POWER[cell.id] or 10)
+            end
+        else
+            migratedLY = Constants.SHIP_FUEL_START
+        end
+        state.ship.fuel = math.min(state.ship.maxFuel, math.max(0, migratedLY))
+    end
+    state.ship.fuelBay = nil
+    state.ship.maxFuelBulk = nil
 
     -- Migrate legacy (vit, cap, pwr, agi) saves seamlessly to (vit, str, bat, acc)
     state.stats.vit = state.stats.vit or 0
@@ -103,12 +126,18 @@ function GameState.normalizeLoaded(state)
         if not item.powerScale then
             item.powerScale = item.power
         end
-        if item.slotType == "armor" and item.value and item.value > 0 then
-            item.armorQuality = ItemFactory.armorQualityFromValue(item.value)
+        if item.slotType == "armor" then
+            local level = math.max(1, item.level or 1)
+            local levelScale = math.pow(2, level / 10)
+            item.mass = levelScale * Constants.MASS_BASE - Constants.MASS_BASE
+            item.armorQuality = levelScale * Constants.ARMOR_QUALITY_BASE - Constants.ARMOR_QUALITY_BASE
         elseif item.slotType == "grapple" then
             if not item.pullForce then
                 local pQuarter = ItemFactory.statScaleFromPower(item.power)
                 item.pullForce = math.floor(Constants.GRAPPLE_BASE_PULL_FORCE * pQuarter + 0.5)
+            end
+            if not item.mass or item.mass <= 0 then
+                item.mass = (item.bulk or 2) * Constants.ITEM_MASS_PER_BULK
             end
         elseif item.slotType == "weapon" then
             if item.kind == "melee" then
@@ -123,25 +152,31 @@ function GameState.normalizeLoaded(state)
             if item.sub ~= "gun" and item.sub ~= "laser" then
                 item.sub = "gun"
             end
+            local level = math.max(1, item.level or 1)
+            local levelScale = math.pow(2, level / 10)
             if item.sub == "laser" then
                 item.projectileType = "energy"
                 item.gravityScale = 0.0
-                item.drag = Constants.ENERGY_BULLET_AIR_DRAG
+                item.drag = Constants.LASER_DRAG_COEFF
                 item.linearDrag = 0
-                item.projMass = item.projMass or Constants.ENERGY_BULLET_MASS
+                item.projMass = Constants.LASER_MASS * levelScale
             else
                 item.projectileType = "ballistic"
                 item.gravityScale = 1.0
-                item.drag = Constants.PROJECTILE_AIR_DRAG
+                item.drag = Constants.BALLISTIC_DRAG_COEFF
                 item.linearDrag = 0
-                item.projMass = item.projMass or Constants.GUN_BULLET_MASS
+                item.projMass = Constants.BALLISTIC_MASS * levelScale
             end
-            local targetShotE = item.energyPerShot or (Constants.BATTERY_BASE_POWER * (item.rate or 0.5) * (item.powerScale or 1.0))
-            item.energy = math.max(1, math.floor(targetShotE / Constants.DAMAGE_PER_ENERGY + 0.5))
-            item.energyPerShot = item.energy * Constants.DAMAGE_PER_ENERGY
+            local rate = math.max(0.1, item.rate or Constants.TARGET_HIT_INTERVAL)
             local pellets = math.max(1, item.pellets or 1)
+            item.energy = (Constants.CHARGE_BASE / Constants.AVERAGE_FIGHT_DURATION) * rate * levelScale
+            item.energyPerShot = item.energy * (Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE)
             item.energyPerProj = item.energyPerShot / pellets
-            item.damage = math.max(1, math.floor(item.energyPerProj + 0.5))
+            item.damage = item.energyPerProj
+            item.penetration = levelScale * Constants.PENETRATION_BASE - Constants.PENETRATION_BASE
+            if not item.mass or item.mass <= 0 then
+                item.mass = (item.bulk or 2) * Constants.ITEM_MASS_PER_BULK
+            end
         end
         return item
     end
@@ -157,7 +192,12 @@ function GameState.normalizeLoaded(state)
     end
     for i = #state.backpack, 1, -1 do
         local entry = state.backpack[i]
-        if entry.kind == "item" then
+        if entry.kind == "fuel" then
+            -- Convert legacy backpack fuel canisters straight into ship tank
+            local ly = entry.amount or LEGACY_FUEL_POWER[entry.fuelId] or 10
+            state.ship.fuel = math.min(state.ship.maxFuel, (state.ship.fuel or 0) + ly)
+            table.remove(state.backpack, i)
+        elseif entry.kind == "item" then
             local migrated = migrateItem(entry.item)
             if not migrated then
                 table.remove(state.backpack, i)

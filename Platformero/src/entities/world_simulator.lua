@@ -60,9 +60,6 @@ function WorldSimulator.update(ctx, gameState, player, dt, input, assets)
         player.pendingFireWeapon = nil
     end
 
-    -- Enable temporary wall-bounce restitution while knocked back for weighty impacts.
-    player.restitution = ((player.knockbackTimer or 0) > 0) and Constants.PLAYER_KNOCKBACK_BOUNCE or 0.0
-
     -- 6. ONE unified physics step: gravity + drag + tether/winch + substepped collision.
     local contact = Physics.step(world, player, dt, {
         dropThroughPlatforms = player.dropTimer > 0,
@@ -77,7 +74,7 @@ function WorldSimulator.update(ctx, gameState, player, dt, input, assets)
     -- Heavy landing dust burst & camera thud scaled by mass and impact speed.
     if contact.landed and contact.impactVy > Constants.HEAVY_LANDING_SPEED then
         local impactRatio = (contact.impactVy - Constants.HEAVY_LANDING_SPEED) / 360
-        local massBoost = (player.mass or Constants.PLAYER_MASS) / Constants.PLAYER_MASS
+        local massBoost = (player.mass or Constants.MASS_BASE) / Constants.MASS_BASE
         Effects.spawnParticles(ctx, player.x, player.y, { 0.82, 0.78, 0.68 }, math.floor(6 + impactRatio * 6), 110 + impactRatio * 70)
         if ctx.onShake then
             ctx.onShake(2.2 * impactRatio * massBoost, 0.11)
@@ -87,7 +84,7 @@ function WorldSimulator.update(ctx, gameState, player, dt, input, assets)
     -- Unified kinetic collision damage against solid tiles (zero safe speed; cushioned solely by % maxHP).
     if not world.isHub then
         if contact.landed and contact.impactVy > 0 then
-            local safeLand = (player.jumpVel or Constants.PLAYER_BASE_JUMP_SPEED) * 1.15
+            local safeLand = (player.jumpVel or Constants.JUMP_SPEED_BASE) * Constants.SAFE_LANDING_JUMP_MULT
             local rawFall = Physics.computeImpactDamage(player.mass, Constants.TILE_WALL_MASS, contact.impactVy, safeLand, contact.floorRestitution)
             PlayerCombat.applyCollisionDamage(ctx, gameState, player, rawFall, "FALL", assets)
         end
@@ -105,9 +102,9 @@ function WorldSimulator.update(ctx, gameState, player, dt, input, assets)
     end
 
     if contact.touchedHazard then
-        PlayerCombat.damagePlayer(ctx, gameState, player, 12 + world.node.threat * 4, assets, 0, 0, Constants.BASE_PENETRATION, 0)
+        PlayerCombat.damagePlayer(ctx, gameState, player, Constants.HAZARD_BASE_DAMAGE + world.node.threat * Constants.HAZARD_THREAT_DAMAGE, assets, 0, 0, Constants.PENETRATION_BASE, 0)
         local pMass = Physics.getMass(player)
-        local repulseSpeed = Physics.knockbackSpeedFromEnergy(Constants.HAZARD_REPULSION_ENERGY, pMass)
+        local repulseSpeed = Physics.knockbackSpeedFromEnergy(Constants.HAZARD_REPULSION_WORK, pMass)
         Physics.applyImpulse(player, -player.facing * repulseSpeed * 0.45 * pMass, -repulseSpeed * pMass)
         player.onGround = false
     end

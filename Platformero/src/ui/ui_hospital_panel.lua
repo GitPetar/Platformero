@@ -9,6 +9,7 @@ local ItemsData = require("src.config.items_data")
 local ItemFactory = require("src.items.item_factory")
 local AssetLoader = require("src.assets.asset_loader")
 local Inventory = require("src.items.inventory")
+local PlayerStats = require("src.player.player_stats")
 local UIButtons = require("src.ui.ui_buttons")
 
 local UIHospitalPanel = {}
@@ -69,7 +70,7 @@ function UIHospitalPanel.drawImpoundList(session, x, y, width)
 
             UIButtons.draw("rec_" .. index, x + width - 204, ry + 7, 94, 28, "Buy Back", function()
                 if state.pixels >= entry.reclaimCost then
-                    local ok, err = Inventory.tryAddToBackpack(state, { kind = "item", item = entry.item })
+                    local ok, err = Inventory.tryAddToBackpack(state, { kind = "item", item = entry.item }, session.player, PlayerStats.recalculate)
                     if ok then
                         state.pixels = state.pixels - entry.reclaimCost
                         table.remove(state.impound, index)
@@ -84,7 +85,7 @@ function UIHospitalPanel.drawImpoundList(session, x, y, width)
             end)
 
             UIButtons.draw("recd_" .. index, x + width - 102, ry + 7, 94, 28, "On Debt", function()
-                local ok, err = Inventory.tryAddToBackpack(state, { kind = "item", item = entry.item })
+                local ok, err = Inventory.tryAddToBackpack(state, { kind = "item", item = entry.item }, session.player, PlayerStats.recalculate)
                 if ok then
                     state.debt = state.debt + entry.reclaimCost
                     table.remove(state.impound, index)

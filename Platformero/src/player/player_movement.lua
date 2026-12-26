@@ -31,7 +31,7 @@ local function updateMotionTrail(player, dt)
                 facing = player.facing,
                 life = 0.18,
                 maxLife = 0.18,
-                isKnockback = (player.knockbackTimer or 0) > 0,
+                isKnockback = false,
             }
             if #player.trail > 8 then
                 table.remove(player.trail, 1)
@@ -46,7 +46,6 @@ function PlayerMovement.tickTimers(gameState, player, dt)
     player.muzzleFlash = math.max(0, (player.muzzleFlash or 0) - dt)
     player.idleTime = (player.idleTime or 0) + dt
     player.dropTimer = math.max(0, player.dropTimer - dt)
-    player.knockbackTimer = math.max(0, (player.knockbackTimer or 0) - dt)
     player.recoilLockTimer = math.max(0, (player.recoilLockTimer or 0) - dt)
     player.recoveryTimer = math.max(0, (player.recoveryTimer or 0) - dt)
 
@@ -82,10 +81,6 @@ function PlayerMovement.updateCrouch(world, player, input)
 end
 
 local function applyHorizontalMotor(player, moveX, dt)
-    if (player.knockbackTimer or 0) > 0 then
-        return
-    end
-
     -- Uncapped Newtonian servo/muscle ratio computed by Creature:recalculateStats()
     local massRatio = player.motorMassRatio or ((player.baseMass * math.sqrt(player.strengthMult or 1.0)) / Physics.getMass(player))
     local isCrouching = player.crouching and player.onGround

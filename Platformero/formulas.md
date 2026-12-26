@@ -1,3 +1,26 @@
+## v0.22.0 Canonical Specification (Current Source of Truth — `src/config/constants.lua` & `src/config/formulas.lua`)
+
+### Core Baseline Constants
+- **Vitals & Energy**: `VITALITY_BASE = 1`, `HP_PER_VITALITY = 100` (`HP_BASE = 100`), `BATTERY_BASE = 1`, `CHARGE_PER_BATTERY = 100` (`CHARGE_BASE = 100`), `CHARGE_REGEN_RATIO_PER_SEC = 1/6` (continuous, never pauses while firing).
+- **Mass, Armor & Penetration**: `MASS_BASE = 100 kg`, `ARMOR_QUALITY_BASE = 1`, `PENETRATION_BASE = 1`, `AR_BASE = 2`, `ITEM_MASS_PER_BULK = 2 kg/bulk`.
+- **1:1 Joule-to-Damage Conversion**: `JOULES_PER_CHARGE = 500,000`, `DAMAGE_PER_JOULE = 0.000002` (`1 Damage = 500,000 J`), `WEAPON_RAW_DPS_BASE = 33.333...`.
+- **Ballistics & Drag**: `BALLISTIC_MASS = 20`, `BALLISTIC_DRAG_COEFF = 0.0012` (gravity `1140 px/s²`); `LASER_MASS = 8`, `LASER_DRAG_COEFF = 0.0032` (`gravity = 0`); `BODY_QUADRATIC_DRAG = 0.0005`, `BODY_STOKES_DRAG = 0.3`.
+- **Movement & Restitution**: `WALK_SPEED_BASE = 175 px/s`, `JUMP_SPEED_BASE = 390 px/s`, `SAFE_LANDING_JUMP_MULT = 1.15`, `BODY_RESTITUTION = 0.20`, `Tiles.RESTITUTION = { DIRT=0.10, TURF=0.14, ROCK=0.34, RUIN=0.38, CATWALK=0.44, DOOR_CLOSED=0.50, METAL=0.52 }`.
+- **Recoil & Fuel**: `GROUND_RECOIL_BRACE_MULT = 1`, `PLAYER_CROUCH_BRACING_MULT = 2.5`, `RECOIL_MOMENTUM_SCALE = 1`; `SHIP_FUEL_START = 30 LY`, `SHIP_MAX_FUEL_BASE = 40 LY`, `SHIP_FUEL_TANK_UPGRADE_STEP = 25 LY`, `BASE_FUEL_COST = 2 LY`.
+
+### Active v0.22.0 Physics & Mitigation Equations
+- **Encumbrance vs. Armor Rating**:
+  - `armorMassForAR = baseMass + equippedArmorMass` (excludes `backpackMass`)
+  - `self.mass = armorMassForAR + backpackMass` (governs all kinematics, knockback, recoil, collision KE, grapple)
+  - $\text{AR} = \frac{Q_{\text{total}}}{\text{Pen} + Q_{\text{total}}} \cdot \text{armorMassForAR} \cdot 0.01$ (or exact `Formulas.armorRating`)
+- **Relative-Velocity Knockback**: Projectiles impart knockback along true 2D relative velocity $(\vec{v}_{\text{proj}} - \vec{v}_{\text{target}})$.
+- **Closing-Speed Creature Collisions**: Creature-vs-creature impacts gate on $v_{\text{close}} = (\vec{v}_A - \vec{v}_B) \cdot \hat{n} > 0$ and compute damage from $v_{\text{close}}$ (not total relative speed).
+- **Jump-Work Horizontal Floor-Bounce Damping**: On a hard floor bounce for any legged creature (`jumpVel > 0`), horizontal kinetic energy is reduced by exact Jump Work $W_{\text{jump}} = \frac{1}{2} m v_{\text{jump}}^2$:
+  $$E_x' = \max\!\left(0,\; \frac{1}{2} m v_x^2 - \frac{1}{2} m v_{\text{jump}}^2\right), \qquad v_x' = \operatorname{sgn}(v_x) \sqrt{\frac{2 E_x'}{m}}$$
+  Legless bodies (`jumpVel == nil`) experience zero hardcoded floor-bounce horizontal damping.
+
+---
+
 ## v0.18.0 Addendum — Unified OOP Creature Hierarchy & 1:1 Kinetic Energy Scale
 - **Single Kinetic Energy Conversion**: `KINETIC_ENERGY_TO_DAMAGE = 0.0000016` ($K = 1 / 0.0000016 = 625{,}000	ext{ kg}\cdot	ext{px}^2/	ext{s}^2$ per damage). Bullets, wall slams, falls, creature rams, and knockback all use the exact same conversion constant.
 - **Pure Quadratic Bullet Drag**: Both Gun (`drag = 0.0012`, `grav = 1140`) and Laser Gun (`drag = 0.0032`, `grav = 0`) use `linearDrag = 0` and despawn on hit or at `speed <= 50 px/s`.
@@ -340,3 +363,10 @@ Both **enemies** and **planet-power chests** (`src/config/loot_tables.lua`, `src
   - **Gun:** $g = 1140\text{ px/s}^2$, $k_2 = 0.0012$, $k_1 = 0$, $m_p = 2.5$.
   - **Laser Gun:** $g = 0$, $k_2 = 0.0032$, $k_1 = 1.80$, $m_p = 0.45$.
   - **Natural Despawn:** Hit (wall/creature) or $|\vec{v}| \le 50\text{ px/s}$ (`PROJECTILE_MIN_SPEED`).
+
+## Equal-Power Creature Rule & Pure-Lua Data-Driven Config (NON-NEGOTIABLE)
+- **Pure Lua Source of Truth (Zero Build Step)**: All tunable constants (`src/config/constants.lua`), pure physics formulas (`src/config/formulas.lua`), and creature definitions (`src/config/creatures.lua`) live directly in clean Lua files—no Excel importer, no Python, no `build.bat`. `play.bat` launches LÖVE directly.
+- **Equal Power at Equal Level**: All creatures of the same level share the exact same baseline constants (`HP_BASE`, `MASS_BASE`, `CHARGE_BASE`, `CHARGE_REGEN_BASE`, `WEAPON_CHARGE_PER_SEC`, `TARGET_HIT_INTERVAL`, `WALK_SPEED_BASE`, `JUMP_SPEED_BASE`) and scale identically by level.
+- **Zero Arbitrary Stats / Zero Magic Numbers**: Never hardcode per-creature HP, mass, attack charge, or movement speeds in `enemy_spawner.lua`, and never inflate HP or damage to "compensate" for low mass.
+- **Justified Multipliers Only**: Every creature is defined in `src/config/creatures.lua`. Any multiplier other than `1.0` MUST include a written `justification` right next to it (for example: *Probe: Has the advantage of flying, so `hpMult = 0.80`; small and light chassis, so `massMult = 0.70`*).
+- **Data-Driven New Creatures**: Adding a new entry to `Creatures.LIST` in `src/config/creatures.lua` automatically makes the new creature spawn on planets, use its configured AI & visual rig/tint, fight with equal-power scaling, and drop loot without touching any other code.
