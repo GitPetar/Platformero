@@ -51,10 +51,44 @@ function love.load(args)
 
     local runTests = false
     local runTrain = false
+    local trainGens = 0
+    local runDistill = false
+    local distillEpochs = 45
+    local runPatchTrain = false
+    local patchGens = 25
     local runWatch = false
-    for _, arg in ipairs(args or {}) do
+    for idx, arg in ipairs(args or {}) do
         if arg == "--test" then runTests = true end
-        if arg == "--train" then runTrain = true end
+        if arg == "--train" then
+            runTrain = true
+            local nextVal = tonumber(args[idx + 1])
+            if nextVal and nextVal > 0 then trainGens = math.floor(nextVal) end
+        end
+        local eqGens = type(arg) == "string" and arg:match("^%-%-train%-gens=(%d+)$")
+        if eqGens then
+            runTrain = true
+            trainGens = math.floor(tonumber(eqGens) or 0)
+        end
+        if arg == "--distill" then
+            runDistill = true
+            local nextVal = tonumber(args[idx + 1])
+            if nextVal and nextVal > 0 then distillEpochs = math.floor(nextVal) end
+        end
+        local eqEp = type(arg) == "string" and arg:match("^%-%-distill%-epochs=(%d+)$")
+        if eqEp then
+            runDistill = true
+            distillEpochs = math.floor(tonumber(eqEp) or 45)
+        end
+        if arg == "--patch-train" then
+            runPatchTrain = true
+            local nextVal = tonumber(args[idx + 1])
+            if nextVal and nextVal > 0 then patchGens = math.floor(nextVal) end
+        end
+        local eqPatch = type(arg) == "string" and arg:match("^%-%-patch%-train=(%d+)$")
+        if eqPatch then
+            runPatchTrain = true
+            patchGens = math.floor(tonumber(eqPatch) or 25)
+        end
         if arg == "--watch" then runWatch = true end
         if arg == "--neural" then NNTrainer.campaignEnabled = true end
         if arg == "--smoke-render" then smokeState.active = true end
@@ -67,8 +101,18 @@ function love.load(args)
         love.event.quit(0)
         return
     end
+    if runPatchTrain then
+        NNTrainer.runPatchAdaptation(patchGens)
+        love.event.quit(0)
+        return
+    end
+    if runDistill then
+        NNTrainer.runDistillation(distillEpochs)
+        love.event.quit(0)
+        return
+    end
     if runTrain then
-        NNTrainer.runHeadless(0)
+        NNTrainer.runHeadless(trainGens)
         love.event.quit(0)
         return
     end
@@ -160,11 +204,11 @@ function love.keypressed(key)
     if key == "f8" then
         local ok, meta = NNTrainer.reloadCampaignPolicy()
         if not ok then
-            session:toast("No trained ai_brain_v1.bin yet — run `love . --train` or `--watch`!")
+            session:toast("No trained ai_brain_v2.bin yet — run `love . --train` or `--watch`!")
         else
             NNTrainer.campaignEnabled = not NNTrainer.campaignEnabled
             local label = NNTrainer.campaignEnabled
-                and string.format("AI Brain: NEURAL GRU (Gen %d, Stage %d)", meta.gen or 0, meta.stage or 1)
+                and string.format("AI Brain: UNIVERSAL v2 (Gen %d, Stage %d)", meta.gen or 0, meta.stage or 1)
                 or "AI Brain: UTILITY (Rule-Based)"
             session:toast(label)
         end

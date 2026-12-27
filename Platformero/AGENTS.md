@@ -55,7 +55,8 @@ Every file has one clear job and short, plain-English functions:
   - `effects.lua` — Particles, sprite FX, floating text, and bouncy physics loot drop spawners.
   - `enemy_spawner.lua` — Token-leveled enemies (`level = 1 + 5*log2(P)`, `level - 1` random `vit/str/bat/acc` tokens), gearless naked mass (`str`) & damage (`bat`) scaling, geared virtual armor/weapon scaling, `Q/Pen ~ P^0.5`, normalized `EnemyPower = RewardBudget` (`LEVEL1_POWER_ANCHOR = 25`), and `planetRewardPower(node)` for chests.
   - `skeleton_renderer.lua` — Crisp capsule-bone & pivot-joint vector renderer for Player, Hub NPCs, Raiders, Guardians, Quadruped Stalkers, Flying Drones, Sovereign Architect Boss, and articulated Weapon bones (creature PNGs uncoupled).
-  - `enemy_ai.lua` — Inelastic mass-ratio impact split (`M_t / (M_p + M_t)` damage vs `M_p / (M_p + M_t)` knockback), `Pen / (Pen + AR)` pure `%` mitigation, golden `"CRIT!"` popups, bonus **WALL SLAM!** impact damage, elemental status effects, and death loot.
+  - `creature_ai.lua` — (renamed from `enemy_ai.lua`) Full `1920x1080` screen sight (`NN_SIGHT_RADIUS`), `wakeDist >= 1150 px`, immediate long-range retaliation on `notifyDamagedBy`, inelastic mass-ratio impact split, `Pen / (Pen + AR)` pure `%` mitigation, golden `"CRIT!"` popups, bonus **WALL SLAM!** impact damage, elemental status effects, death loot, and campaign `[F8]` neural control (`updateFlyingEnemy`, `updateGroundEnemy`, excluding `isOmega`).
+  - `guard_ai.lua` — Friendly Landing-Pad Guard AI with `[F8]` neural control parity.
   - `projectiles.lua` — Pure quadratic-drag bullets with **continuous `10 px` swept ray/segment collision** (uncapped speed, zero tunneling, single-hit `hitIds` on piercing rounds), bouncy grenades (`Physics.stepPoint`), and enemy bolts forwarding `pen`, `projMass`, and `isCrit`.
   - `loot_and_chests.lua` — Chest opening, bouncy loot drops (`Physics.step`), auto-pickup, and bouncy particles (`Physics.stepPoint`).
   - `world_objects_renderer.lua` — Hub props, swirling energy portals, chests, glowing loot, shadowed enemies with elemental auras, energy-trailed projectiles, and drop-shadowed combat text.
@@ -70,6 +71,10 @@ Every file has one clear job and short, plain-English functions:
   - `ui_qol_panel.lua` — Shared QoL & Ship Upgrades list.
   - `ui_planet_hud.lua` — Vitals, live **Physics & Armor Telemetry** card (`SPD`, `MASS`, `AR`, `SPD%`, `CRIT%`), Weapon + Grapple HUD hotbar, Boss bar, Telemetry Scanner, dynamic keybind prompts.
   - `ui_screens.lua` — Title screen, Pause menu (with Controls / Keybinds), Death modal, Toast banner, Bridge shell, and Hub Overlay shell.
+- `src/ai/` (Universal Continual-Learning Neural Lab — `v0.27.0`)
+  - `nn_engine.lua` — Pure LuaJIT FFI `116 -> 44 (RMSNorm) -> GRU32 + Residual Skip -> 12` (`14,372` float32 params, `57,488` bytes): analytical single-step `backwardStep` + `applyAdamWGrad`, OpenAI ES with paired Box-Muller & PFSP Hall-of-Fame, named-schema function-preserving Net2Net cross-patch surgery (`migrateWeights`, `wakeExpandedUnits`), prior-anchored continual fine-tuning (`opt.anchorWeights`, `eps = 0.025` variance floor), and neuron-aligned BLX-α neuro-genetic breeding (`breedWeights`, `breedGenome`).
+  - `nn_sensors.lua` — 116 named fair `1920x1080` (`±960×±540`) inputs & 12 named outputs (`INPUT_CHANNELS`, `OUTPUT_CHANNELS`): continuous `proj_gravity_mode`, local biome physics, short-range footing/pit/head-overhang/wall-clearable feelers (`[34..38]`), ecological drives (`hunt`, `survive`, `forage`, `social`, `[40..45]`), primary target, secondary apex threat (`[60..63]`), nearest conspecific/ally/mate/resource waypoint (`[64..67]`), 16 sub-tile + FloatingPlatform semantic rays, floating platform, 3 threat-ranked projectiles, and `utility_interact` (`out[11]`).
+  - `nn_trainer.lua` — Zero-sim-to-real-gap 8-biome procedural gym (`frontier_hills`, `subterranean_cavern`, `canopy_forest`, `sky_archipelago`, `cryo_mag_rink`, `ricochet_pinball`, `gravity_anomaly`, `vertical_shaft`), `world.noWrap` bounded arenas, top ceiling boundary, `0.50G..1.55G`, Lv.1..25, weapon-energy legality check, 6 morphologies (incl. `guardian` & procedural `hybrid` mutants), 3 ecological drives, deterministic CRN seeding (`evaluateCandidate` + 2-rep `evaluateValidation`), event-boosted multi-drive Online DAgger (`runDistillation`), hybrid two-step prior-anchored patch adaptation (`runPatchAdaptation`), anti-pacifist ES (`runGeneration`), online anchor replay (`runAnchorReplayStep`), and Watch Lab (`[B]` biome lock cycling, `[V]` vision rays).
 - `src/game/`
   - `session.lua` — Runtime session state, Controls modal state, camera screen shake, and location transitions.
   - `interactions.lua` — Interact key handlers for Hub and Planet.
@@ -93,6 +98,9 @@ Every file has one clear job and short, plain-English functions:
 - Headless unit tests: `love . --test`
 - Visual smoke test: `love . --smoke-render`
 - Preview screenshots: `love . --preview-shots`
+- Neural Lab (headless): `love . --distill-epochs=80` (Phase 1 DAgger), `love . --patch-train=20` (Phase 2 cross-patch continual adapt & auto-migration), `love . --train-gens=N` (ES + PFSP self-play)
+- Neural Watch Lab (visual): `love . --watch` (`SPACE`, `1/2/3`, `B` biome lock, `V` rays, `R`, `S`)
+- Campaign neural toggle: `[F8]` (loads `ai_brain_v2.bin` on Raiders, Stalkers, Drones, Vault Guardians, and Guards)
 
 ## Non-Negotiable Rules
 - **MANDATORY AFTER EVERY PROMPT**: Before finishing any prompt that modifies the project, ALWAYS update `AGENTS.md`, `Alignment.md`, `Changelog.md`, `TODO.md`, and `formulas.md` (when any formula/constant changes) automatically without being reminded.
@@ -109,3 +117,17 @@ Every file has one clear job and short, plain-English functions:
 - **Zero Arbitrary Stats / Zero Magic Numbers**: Never hardcode per-creature HP, mass, attack charge, or movement speeds in `enemy_spawner.lua`, and never inflate HP or damage to "compensate" for low mass.
 - **Justified Multipliers Only**: Every creature is defined in `src/config/creatures.lua`. Any multiplier other than `1.0` MUST include a written `justification` right next to it (for example: *Probe: Has the advantage of flying, so `hpMult = 0.80`; small and light chassis, so `massMult = 0.70`*).
 - **Data-Driven New Creatures**: Adding a new entry to `Creatures.LIST` in `src/config/creatures.lua` automatically makes the new creature spawn on planets, use its configured AI & visual rig/tint, fight with equal-power scaling, and drop loot without touching any other code.
+
+# When the user says "Sweep the code"
+
+- Update Alingment.md, Changelog.md, TODO.md...
+- Hunt for bugs.
+- Hunt for magic numbers.
+- If a block of code is repeated, wrap it up in a single block.
+- Clean the dead code.
+- Speed up the code.
+- Simplify the code wherever you can.
+- Bugproof the code.
+- Check the logic of everything. Report anything suspicious, or if anything doesn't align with the project's vision.
+- Write better names for functions / classes / variables.
+- Comment the code so clearly that a neanderthal with a down syndrome would understand it immediately.

@@ -1,3 +1,43 @@
+## v0.27.1 — Fixed Passive Edge-of-Screen / Edge-of-Map Enemies & Test Arena Zone 7 Trap
+- **Full `1920x1080` Parity Sight, Wake & Fire Ranges (`src/config/constants.lua`, `src/entities/ai_brain.lua`, `src/entities/creature_ai.lua`)**:
+  - Raised `AI_CREATURE_DETECT_RANGE` and `GUARD_DETECT_RANGE` (plus `guardian`/`boss` profiles) from `560 px` to `Constants.NN_SIGHT_RADIUS` (`~1101.45 px`, matching `±960 × ±540 px` viewport).
+  - Raised `CreatureAI.updateAll` `wakeDist` from `860 px` to `math.max(Constants.NN_SIGHT_RADIUS, 1150)` and removed artificial `dist < 480` / `520` / `700` fire caps so ground enemies, Probes, and Bosses engage and shoot back across the entire visible screen.
+- **Immediate Long-Range Attacker Retaliation (`src/entities/ai_brain.lua`, `src/entities/ai_perception.lua`, `src/entities/creature_ai.lua`)**:
+  - `AIBrain:notifyDamagedBy(attacker)` now immediately populates `lastSeenX/Y` and `memoryTimer`.
+  - `AIPerception.acquireTarget` enforces fair `±960 × ±540 px` viewport bounds for ambient spotting while always acquiring a recent attacker (`candidate == recentAttacker`) regardless of distance.
+  - `CreatureAI.updateAll` wakes enemies with active `attackerTimer > 0`, and `[F8]` neural mode (`updateFlyingEnemy`, `updateGroundEnemy`) immediately locks onto `lastAttacker` if no primary target is in view.
+  - Passed `world` consistently into `WorldGrid.shortestHorizontalDistance` and `WorldGrid.wrapPixelX` across `ai_perception.lua` and `creature_ai.lua`.
+- **Test Arena Zone 7 Exit & Campaign Weapon Energy Parity (`src/world/test_arena_generator.lua`, `src/entities/enemy_spawner.lua`)**:
+  - Lowered Zone 7's `x = 148` divider wall from `4` tiles (`128 px`, un-jumpable trap) to a `1`-tile (`32 px`) curb flanked by reachable step catwalks (`ARENA_GROUND_Y - 2`), and lowered the Zone 7 overhead catwalk from `-5` to `-3` so armored Raiders and Stalkers can climb out and engage players shooting from Zone 6.
+  - Ensured geared campaign enemies in `EnemySpawner.spawnFromDefinition` never spawn with `weapon.energy > maxEnergy * 0.90` (re-rolls up to 16 attempts with `level * 0.5` fallback).
+- **Tests & Verification (`src/game/smoke_and_tests.lua`)**: Added regression test `#52i` covering `750 px` / `920 px` screen-edge engagement, `1050 px` long-range retaliation via `notifyDamagedBy`, and Test Arena Zone 7 Raider/Stalker curb-crossing and firing back. `love . --test` (`EXIT=0`, `ALL TESTS PASSED!`) and `love . --smoke-render` (`EXIT=0`, `SMOKE RENDER OK`).
+
+## v0.27.0 — Universal Continual-Learning, Ecosystem- & Breeding-Ready Neural Engine (Zero Sim-to-Real Gap)
+- **Future-Proof Continual Architecture (`src/ai/nn_engine.lua`, `src/config/constants.lua`)**:
+  - Upgraded to `116 -> 44 (RMSNorm) -> GRU32 + Residual Skip(116->12) -> 12` (**14,372 float32 params**, `57,488` bytes) with `buildLayoutFor` / `newBrainForLayout`.
+  - **Named-Schema Function-Preserving Cross-Patch Surgery (`migrateWeights`, `wakeExpandedUnits`)**: Checkpoints persist `schema = { nIn, nHid, nGru, nOut, inNames, outNames }`. Expanding inputs, outputs/gadgets, hidden, or GRU widths automatically remaps surviving channels by name, keeps new neurons/gadgets safely silent at `t=0`, and rescales RMSNorm gains by `sqrt(oldHid / newHid)`. Verified on simulated `v0.27 (14,372) -> v0.28 (18,682)` expansion: **`Frame-0 maxAbsDiff = 1.04e-07`**, `newGadgets = (-0.57, -0.57)`, `postWakeNaN = 0`.
+  - **Prior-Anchored Continual Learning (`--patch-train=N`)**: Elastic pull toward `opt.anchorWeights` (`NN_ANCHOR_DECAY = 0.004`), fine-tune variance floor (`eps = 0.025`), interleaved online anchor replay (`runAnchorReplayStep`), and non-regressing composite `valScore = valFit + 250*valDmg + 250*valWin` checkpoint gate.
+  - **Coherent Neuro-Genetic Breeding (`breedWeights`, `breedGenome`)**: Neuron-aligned BLX-α row crossover + sparse Gaussian mutation + bounded trait genome crossover for future ecosystem breeding.
+  - **Exact Analytical Backpropagation (`backwardStep`, `applyAdamWGrad`)**: Full single-step gradient flow through Output Tanh, Skip/wOut, GRU gates, RMSNorm Jacobian, and Dense1 — verified via finite-difference numerical check (`#52e2`).
+- **Physics-First 116-In / 12-Out Ecosystem Sensors (`src/ai/nn_sensors.lua`, `src/entities/ai_controller.lua`)**:
+  - Replaced hardcoded weapon mode with continuous `proj_gravity_mode` (`[9]`) and `self_body_height` (`[23]`).
+  - Added short-range visual footing, pit/hazard, head-overhang crouch-tunnel, and wall-clearable feelers (`[34..38]`) + `env_ground_restitution` (`[39]`).
+  - Added **Ecological Drive Conditioning** (`drive_hunt`, `drive_survive`, `drive_forage`, `drive_social`, `need_energy`, `need_injury` in `[40..45]`), **secondary hostile/apex threat** (`[60..63]`), **nearest conspecific/ally/mate/resource waypoint** (`[64..67]`), and `utility_interact` (`out[11]`, `NN_THRESH_UTILITY = 0.35`).
+- **8-Biome, Multi-Morphology, Zero-Sim-to-Real-Gap Gym & Two-Phase Pipeline (`src/ai/nn_trainer.lua`)**:
+  - Deleted 5 stale unreferenced duplicate files (`data.lua`, `entities.lua`, `galaxy.lua`, `world.lua`, `src/entities/enemy_ai.lua`).
+  - Added world-aware `world.noWrap` bounded arenas, top `ty=0` ceiling boundary (prevents 0G drone void escape), jumpable `frontier_hills` cover (`1..2` tiles), weapon-energy legality check (fixed unfireable Lv.15+ guns), unrestricted `BRITTLE_ROCK` door breaching, full projectile gravity-field/drag/crit/ricochet/shatter/platform parity, and full body contact/stomp/bite parity.
+  - Added **`guardian`** and **procedural `hybrid` synthetic morphologies** (training on randomized future-like bodies before adding them!).
+  - Fixed CRN & validation determinism (`math.randomseed(episodeSeed)` per episode + 2-seed×8-biome = 16-bout `evaluateValidation`) and added opt-in `antiPacifist` timeout penalty in ES (eliminated coward collapse while keeping test `#52d` untouched).
+  - Deployed `[F8]` live neural control across Raiders, Stalkers, Drones, Vault Guardians, and Guards (`creature_ai.lua`, `guard_ai.lua`).
+  - Added headless CLI flags `--distill` / `--distill-epochs=N` and `--patch-train` / `--patch-train=N` (`conf.lua`, `main.lua`).
+- **Trained Checkpoint (`ai_brain_v2.bin` synced to project root & `%APPDATA%\LOVE\starstrider_save\`)**:
+  - Two-step pipeline: Phase 1 `--distill-epochs=80` (`valFit = -68.4 | valDmg = 19% | valWin = 13%`, deterministic 16-bout OOD) → Phase 2 `--patch-train=20` (**`valFit = -29.9 | valDmg = 18% | valWin = 6% | score = +29.4`**, `BEFORE score=-0.1 -> AFTER score=+29.4`, non-regressing; `NaN/Inf = 0`, `mean|w| = 0.1062`).
+  - **8-Biome (16 bouts)**: `frontier_hills: +297.2 (49% dmg, 50% win)`, `gravity_anomaly: +15.6 (38%)`, `ricochet_pinball: 21%`, `sky_archipelago: +18.0 (18%)`, `cryo_mag_rink: 14%`, `subterranean_cavern: +16.9`.
+  - **Unseen Extreme Gravities (OOD)**: `0.35G` asteroid `26% dmg`, `1.80G` super-gravity `12% dmg / 17% win`.
+  - **All 5 Morphologies**: `raider 11%`, `stalker 13%`, `drone 20% / 33% win / 67% survive`, `guardian 34% / 33% win`, unseen procedural `hybrid 20% dmg`.
+  - **Same-Weights Ecological Drive Conditioning**: `HUNT` (`avgMoveX=+0.34, fire=150/150, dist 320->4`), `FLEE` (`avgMoveX=-0.40, fire=0/150, dist 320->665, aimCos=+1.00`), `FORAGE` (`avgMoveX=+0.05, fire=0/150`).
+- **Verification**: `love . --test` (`EXIT=0`, `ALL TESTS PASSED!` incl. `#52e2` FD gradient check & `#52h` feelers/drives/Net2Net/breeding) and `love . --smoke-render` (`EXIT=0`, `SMOKE RENDER OK`).
+
 ## v0.26.8 — Final Project + ML Sweep: 2x Charge Regen Fix, Deduplication, Zero Magic Numbers & Plain-English Docs
 - **Fixed 2x Neural Lab Charge Regen Bug (`src/ai/nn_trainer.lua`)**: Removed duplicate `agent:tickEnergy(dt)` / `opponent:tickEnergy(dt)` calls in `evaluateCandidate` and `updateWatchLab` (since `tickTimers(dt)` already ticks Charge once). Neural Lab fighters now regenerate Charge at exact `1.0x` campaign parity, verified by a new regression test in `smoke_and_tests.lua`.
 - **Deduplicated Training & Watch Lab Loop (`src/ai/nn_trainer.lua`)**: Extracted shared `NNTrainer.stepBoutTick(...)` so headless training and the live Watch Lab execute the exact same physics, firing, opponent curriculum, and reward-tracking code path.

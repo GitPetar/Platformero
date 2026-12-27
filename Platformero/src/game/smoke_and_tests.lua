@@ -910,35 +910,82 @@ local function runV231Tests(testHub)
             "Stuck ground AI must trigger jump unstick reflex and clear stale navPath")
     end
 
-    -- 52. v0.25.0 Pure LuaJIT FFI Deep Recurrent GRU Neural Engine & OpenAI ES Trainer
+    -- 52. v0.27.0 Universal Continual Neural Engine (116->44 RMSNorm->GRU32+Skip->12) & 8-Biome Trainer
     do
         local NNEngine = require("src.ai.nn_engine")
-            local NNTrainer = require("src.ai.nn_trainer")
-
+        local NNTrainer = require("src.ai.nn_trainer")
         local NNSensors = require("src.ai.nn_sensors")
+        local AIController = require("src.entities.ai_controller")
+        local ffi = require("ffi")
+
         local w, layout = NNEngine.newWeights(4242)
-        assert(layout.totalParams == 12225, "Residual 72->48->GRU32+Skip->9 network must have exact 12225 parameters, got " .. tostring(layout.totalParams))
-        -- Verify 1920x1080 fair viewport: off-screen target (>960px) MUST be invisible
-        local vWorld = NNTrainer.buildArenaWorld(777)
-        local vWorld2 = NNTrainer.buildArenaWorld(778)
-        assert(vWorld.spawnA.x ~= vWorld2.spawnA.x or vWorld.planetLevel ~= vWorld2.planetLevel,
-            "Domain-randomized arenas must vary across episode seeds")
-        local wLeft = NNTrainer.buildArenaWorld(777, 1)
-        local wRight = NNTrainer.buildArenaWorld(777, -1)
-        assert(wLeft.spawnA.x < wLeft.spawnB.x and wRight.spawnA.x > wRight.spawnB.x,
-            "Balanced L/R spawn parity must place A left on +1 and A right on -1")
+        assert(layout.totalParams == 14372, "Universal 116->44(RMSNorm)->GRU32+Skip->12 network must have exact 14372 parameters, got " .. tostring(layout.totalParams))
+        assert(#NNSensors.INPUT_CHANNELS == 116 and #NNSensors.OUTPUT_CHANNELS == 12,
+            "Named input/output channel manifests must match NN_INPUT_SIZE/NN_OUTPUT_SIZE exactly")
+
+        -- 52a. All 8 procedural arena archetypes + bounded WorldGrid wrapping + variable gravity
+        assert(#NNTrainer.ARENA_ARCHETYPES == 8, "Must support 8 distinct procedural arena archetypes")
+        local sawCustomGrav = false
+        for idx, arch in ipairs(NNTrainer.ARENA_ARCHETYPES) do
+            local aw = NNTrainer.buildArenaWorld(700 + idx * 31, (idx % 2 == 1) and 1 or -1, arch)
+            assert(aw.archetype == arch and aw.noWrap == true and aw.navGraph ~= nil and #aw.navGraph.nodes > 0,
+                "Arena archetype '" .. arch .. "' must build with bounded noWrap and pre-baked NavGraph")
+            assert((idx % 2 == 1 and aw.spawnA.x < aw.spawnB.x) or (idx % 2 == 0 and aw.spawnA.x > aw.spawnB.x),
+                "Arena '" .. arch .. "' must enforce strict L/R spawn parity")
+            assert(math.abs(aw.spawnB.x - aw.spawnA.x) <= Constants.NN_SIGHT_HALF_W,
+                "Arena '" .. arch .. "' must spawn fighters visibly inside +/-960px screen sightline (got " .. tostring(math.abs(aw.spawnB.x - aw.spawnA.x)) .. ")")
+            if math.abs((aw.gravityMult or 1.0) - 1.0) > 0.01 then sawCustomGrav = true end
+        end
+        assert(sawCustomGrav, "Randomized arenas must include non-1.0G gravity worlds")
+        -- World-aware wrapping: bounded arena never wraps across outer wall; wrapping planet still wraps
+        local bWorld = { W = 58, H = 28, TILE = 32, noWrap = true }
+        assert(WorldGrid.wrapPixelX(-20, bWorld) == 0 and WorldGrid.wrapPixelX(5000, bWorld) == 58 * 32,
+            "Bounded arena WorldGrid.wrapPixelX must clamp safely inside arena bounds")
+        assert(WorldGrid.shortestHorizontalDistance(100, 1700, bWorld) == -1600,
+            "Bounded arena shortestHorizontalDistance must NOT wrap across outer solid walls")
+
+        -- 52b. 116-input fair viewport, aspect-ratio-true unit direction, local physics & FloatingPlatform raycasts
+        local vWorld = NNTrainer.buildArenaWorld(777, 1, "sky_archipelago", 11, 0.55)
         local testBrain = NNEngine.newBrain(w)
-        local dummyA = { x = 200, y = 300, h = 52, hp = 100, maxHP = 100, energy = 100, maxEnergy = 100, mass = 100, onGround = true }
-        local farB = { x = 1300, y = 300, h = 52, hp = 100, maxHP = 100, onGround = true }
+        local dummyA = { x = 300, y = 300, h = 52, hp = 100, maxHP = 100, energy = 100, maxEnergy = 100, mass = 100, onGround = true, groundFriction = 0.10, _localWindY = -280 }
+        local farB = { x = 1400, y = 300, h = 52, hp = 100, maxHP = 100, onGround = true }
         NNSensors.encode(vWorld, dummyA, { projectiles = {} }, farB, true, 1100, 0, 1100, testBrain)
-        assert(testBrain.inp[16] == -1.0 and testBrain.inp[18] == 0.0,
+        assert(testBrain.inp[46] == -1.0 and testBrain.inp[48] == 0.0,
             "Target outside 1920x1080 (+/-960x540) viewport must be strictly invisible to NN")
-        -- Verify aspect-ratio-true unit direction (dx/dist, dy/dist) when target IS visible on screen
-        local nearB = { x = 500, y = 0, h = 52, hp = 100, maxHP = 100, onGround = true }
+        assert(testBrain.inp[24] < -0.4, "Low-G world (0.55G) must be reflected in local gravity sensor [24]")
+        assert(testBrain.inp[27] < -0.4, "Updraft wind must be reflected in local wind sensor [27]")
+        assert(testBrain.inp[28] < -0.5, "Low-friction Ice must be reflected in underfoot friction sensor [28]")
+        assert(testBrain.inp[29] > 0.2, "Lv.11 world scale must be reflected in level sensor [29]")
+
+        local nearB = { x = 600, y = 0, h = 52, hp = 100, maxHP = 100, onGround = true }
         NNSensors.encode(vWorld, dummyA, { projectiles = {} }, nearB, true, 300, -300, math.sqrt(300*300 + 300*300), testBrain)
-        assert(math.abs(testBrain.inp[18] - 0.70710678) < 1e-4 and math.abs(testBrain.inp[19] - (-0.70710678)) < 1e-4,
+        assert(math.abs(testBrain.inp[48] - 0.70710678) < 1e-4 and math.abs(testBrain.inp[49] - (-0.70710678)) < 1e-4,
             "Visible target direction must be exact aspect-ratio-true unit vector (dx/dist, dy/dist)")
-        -- Verify S-tier reward architecture: combat core + caps + auto-annealing + adaptive death + PBRS hunting
+        -- FloatingPlatform proximity sensor [100..103] must detect on-screen platform
+        assert(testBrain.inp[103] == 1.0, "On-screen FloatingPlatform must populate proximity sensor [100..103]")
+        -- Threat-ranked projectiles: closer fast incoming shot must outrank receding shot
+        local incoming = { x = 560, y = 274, vx = -1000, vy = 0, faction = "corporate" }
+        local receding = { x = 350, y = 274, vx = 900, vy = 0, faction = "corporate" }
+        NNSensors.encode(vWorld, dummyA, { projectiles = { receding, incoming } }, nearB, true, 300, -300, 424, testBrain)
+        assert(testBrain.inp[106] < -0.5 and math.abs(testBrain.inp[104] - (260 / 960)) < 0.02,
+            "Fast incoming projectile must be ranked ahead of receding shot in slot 1 [104..107]")
+
+        -- 52c. 12-output universal actuator decoding (2D grapple aim, tether reel/pump, wall-kick, flying 0G, utility)
+        local cmd = AIController.newCommand()
+        local outVec = ffi.new("float[12]")
+        outVec[0] = 0.8; outVec[1] = -0.9; outVec[2] = 0.5; outVec[8] = 0.8; outVec[9] = 1.0; outVec[10] = 0.0; outVec[11] = 0.7
+        NNSensors.decodeToCommand(dummyA, outVec, cmd)
+        assert(cmd.moveDir == 1 and cmd.jumpHeld == true and cmd.allowHorizontalGrapple == true and cmd.climbTargetX > dummyA.x + 150 and cmd.utility == true,
+            "12-output decoder must support hold-Jump, 360-degree 2D grapple aiming, and utility action")
+        local flyBot = CreatureMod.GearlessCreature.new({
+            x = 200, y = 200, vx = 0, vy = 0, w = 30, h = 24,
+            tags = { canFly = true }, gravityScale = 0, baseMass = 70, baseHP = 80,
+        })
+        flyBot.flying = true; flyBot:recalculateStats()
+        AIController.executeFlying(vWorld, flyBot, cmd, 0.05, 1.0)
+        assert(flyBot.vx > 0 and flyBot.vy < 0, "executeFlying must thrust Probe in both X and Y under 0G")
+
+        -- 52d. S-tier reward architecture: combat core + caps + auto-annealing + adaptive death + PBRS hunting
         assert(math.abs(NNTrainer.getShapingScale(0.0) - 1.0) < 1e-6, "Shaping scale must be 1.0 at 0% avg damage")
         assert(math.abs(NNTrainer.getShapingScale(0.75) - 0.0) < 1e-6, "Shaping scale must auto-anneal to 0.0 at 75% avg damage")
         assert(math.abs(NNTrainer.getAdaptiveDeathPenalty(0.10) - (-400)) < 1e-6, "Early death penalty must be -400 for positive-EV learning")
@@ -946,10 +993,33 @@ local function runV231Tests(testHub)
         local rKillCapped = NNTrainer.computeEpisodeReward({
             hp = 80, maxHP = 100, damageTaken = 20, damageDealt = 100,
             tilesVisitedCount = 100, effectiveGrapples = 20, closeMissRaw = 99,
+            aimTrackRaw = 0,
             huntStartDist = 800, huntEndDist = 500,
         }, { hp = 0, maxHP = 100 }, 5, { shapingScale = 1.0, deathPenalty = -400 })
-        -- Core: -20 + 200 + 400 - 5 = 575; Capped shaping: 36 (tiles) + 12 (grapple) + 15 (closeMiss) + 12 (300px hunt) = 75 -> 650
-        assert(math.abs(rKillCapped - 650) < 1e-6, "Capped shaping + PBRS hunt must equal exact 650, got " .. tostring(rKillCapped))
+        assert(math.abs(rKillCapped - 633) < 1e-6, "Capped shaping + PBRS hunt must equal exact 633, got " .. tostring(rKillCapped))
+        local rAimCapped = NNTrainer.computeEpisodeReward({
+            hp = 80, maxHP = 100, damageTaken = 20, damageDealt = 100,
+            tilesVisitedCount = 100, effectiveGrapples = 20, closeMissRaw = 99,
+            aimTrackRaw = 999,
+            huntStartDist = 800, huntEndDist = 500,
+        }, { hp = 0, maxHP = 100 }, 5, { shapingScale = 1.0, deathPenalty = -400 })
+        assert(math.abs(rAimCapped - 665) < 1e-6, "Capped aimTrackRaw (+32) must raise capped shaping reward to exact 665, got " .. tostring(rAimCapped))
+        -- Verify arena simulation parity: bouncy wall ricochet, brittle rock shatter, gravity-field curve
+        local parityWorld = NNTrainer.buildArenaWorld(42, 1, "ricochet_pinball", 1, 1.0)
+        local bounceProj = { x = 18 * 32 - 6, y = 17 * 32 + 16, vx = 600, vy = 0, owner = nil, faction = "hostile", projectileType = "ballistic", dmg = 10, pen = 1, projMass = Constants.BALLISTIC_MASS, grav = 0, drag = 0, bounces = 0, r = 4, life = 5 }
+        local pCtx = { world = parityWorld, projectiles = { bounceProj }, enemies = {}, guards = {} }
+        local pDummy = CreatureMod.GearedCreature.new({ x = 50, y = 50, level = 1, baseHP = 100, baseMass = 100, faction = "corporate" })
+        pDummy:recalculateStats(); pDummy.hp = 100
+        local pNN = NNEngine.newBrain(w)
+        NNTrainer.stepBoutTick(parityWorld, pCtx, { pDummy, pDummy }, pDummy, pDummy, pNN, nil, 1, {}, 1 / 30)
+        assert(bounceProj.bounces >= 1 and bounceProj.vx < 0, "Arena projectile must elastically ricochet off BOUNCY_WALL")
+
+        local brittleWorld = NNTrainer.buildArenaWorld(42, 1, "subterranean_cavern", 1, 1.0)
+        WorldGrid.setTile(brittleWorld, 20, 18, Tiles.ID.BRITTLE_ROCK)
+        local shatterProj = { x = 20 * 32 - 6, y = 18 * 32 + 16, vx = 900, vy = 0, owner = nil, faction = "hostile", projectileType = "ballistic", dmg = 100, pen = 1, projMass = 30, grav = 0, drag = 0, bounces = 0, r = 4, life = 5 }
+        local bCtx = { world = brittleWorld, projectiles = { shatterProj }, enemies = {}, guards = {} }
+        NNTrainer.stepBoutTick(brittleWorld, bCtx, { pDummy, pDummy }, pDummy, pDummy, pNN, nil, 1, {}, 1 / 30)
+        assert(WorldGrid.getTile(brittleWorld, 20, 18) == Tiles.ID.EMPTY, "High-KE arena projectile must shatter BRITTLE_ROCK")
         local rPure = NNTrainer.computeEpisodeReward({
             hp = 80, maxHP = 100, damageTaken = 20, damageDealt = 100,
             tilesVisitedCount = 100, effectiveGrapples = 20, closeMissRaw = 99,
@@ -958,17 +1028,71 @@ local function runV231Tests(testHub)
         assert(math.abs(rPure - 575) < 1e-6, "At shapingScale=0, reward must be 100% pure combat core (575)")
         local rDeadLate = NNTrainer.computeEpisodeReward({ hp = 0, maxHP = 100, damageTaken = 100, damageDealt = 50 }, { hp = 50, maxHP = 100 }, 4, { shapingScale = 0.0, deathPenalty = -800 })
         assert(math.abs(rDeadLate - (-100 + 100 - 800 - 4)) < 1e-6, "Late death reward must equal exact -804")
+
+        -- 52e. Forward pass finiteness + PFSP selection
         local brain = NNEngine.newBrain(w)
         NNEngine.resetBrain(brain)
         for i = 0, layout.nIn - 1 do brain.inp[i] = (i % 2 == 0) and 0.5 or -0.5 end
         local out = NNEngine.forward(brain)
         for j = 0, layout.nOut - 1 do
             assert(out[j] == out[j] and out[j] >= -1.0 and out[j] <= 1.0,
-                "FFI GRU forward pass must produce finite tanh outputs in [-1, 1]")
+                "RMSNorm Residual GRU forward pass must produce finite tanh outputs in [-1, 1]")
         end
 
-        -- Run 1 fast ES generation & verify checkpoint save/load roundtrip
         local opt = NNEngine.newESOptimizer(w, 777)
+        opt.hallOfFame[2] = NNEngine.cloneWeights(w)
+        opt.hofStats[2] = { wins = 5, games = 10 }
+        local pIdx = NNEngine.selectPFSPIndex(opt, 12345)
+        assert(pIdx >= 1 and pIdx <= 2, "PFSP selector must return valid Hall-of-Fame index")
+
+        -- 52e2. Exact finite-difference gradient check for NNEngine.backwardStep (verifies RMSNorm, GRU, Skip & Output Jacobians!)
+        local gBrain = NNEngine.newBrain(NNEngine.newWeights(31415))
+        for i = 0, layout.nIn - 1 do gBrain.inp[i] = math.sin(i * 0.37) * 0.6 end
+        for i = 0, layout.nGru - 1 do gBrain.h[i] = math.cos(i * 0.51) * 0.3 end
+        local gTarget = ffi.new("float[12]")
+        local gLW = ffi.new("float[12]")
+        for j = 0, 11 do gTarget[j] = math.sin(j * 0.8 + 0.2) * 0.7; gLW[j] = 1.0 end
+        local gBuf = ffi.new("float[?]", layout.totalParams)
+        NNEngine.forward(gBrain)
+        NNEngine.backwardStep(gBrain, gTarget, gLW, gBuf, true)
+        local checkIndices = {
+            { "w1", layout.w1 + 17 }, { "lnGain", layout.lnGain + 5 },
+            { "wz", layout.wz + 23 }, { "wr", layout.wr + 41 },
+            { "wh", layout.wh + 61 }, { "wOut", layout.wOut + 11 },
+            { "wSkip", layout.wSkip + 36 }, { "bOut", layout.bOut + 7 },
+        }
+        local epsFD = 1e-3
+        local hInit = ffi.new("float[?]", layout.nGru)
+        for i = 0, layout.nGru - 1 do hInit[i] = math.cos(i * 0.51) * 0.3 end
+        local function evalLossAt(idx, delta)
+            local saved = gBrain.weights[idx]
+            gBrain.weights[idx] = saved + delta
+            for i = 0, layout.nGru - 1 do gBrain.h[i] = hInit[i] end
+            local o = NNEngine.forward(gBrain)
+            local Lsum = 0.0
+            for j = 0, 11 do local d = o[j] - gTarget[j]; Lsum = Lsum + 0.5 * d * d end
+            gBrain.weights[idx] = saved
+            return Lsum
+        end
+        for _, entry in ipairs(checkIndices) do
+            local name, idx = entry[1], entry[2]
+            local fd = (evalLossAt(idx, epsFD) - evalLossAt(idx, -epsFD)) / (2 * epsFD)
+            local an = gBuf[idx]
+            local err = math.abs(fd - an)
+            local tol = math.max(1e-3, math.abs(fd) * 0.05)
+            assert(err <= tol, string.format("Analytical gradient mismatch on %s (idx=%d): an=%.6f fd=%.6f err=%.6f", name, idx, an, fd, err))
+        end
+
+        -- 52f. Run 1 fast ES generation & verify checkpoint v2 roundtrip (temporarily backing up any existing checkpoint)
+        local origLoveBin = (love and love.filesystem and love.filesystem.getInfo and love.filesystem.getInfo("ai_brain_v2.bin")) and love.filesystem.read("ai_brain_v2.bin") or nil
+        local origLoveMeta = (love and love.filesystem and love.filesystem.getInfo and love.filesystem.getInfo("ai_brain_v2_meta.lua")) and love.filesystem.read("ai_brain_v2_meta.lua") or nil
+        local origBin = io.open("ai_brain_v2.bin", "rb")
+        local origBinBytes = origBin and origBin:read("*a") or nil
+        if origBin then origBin:close() end
+        local origMeta = io.open("ai_brain_v2_meta.lua", "r")
+        local origMetaStr = origMeta and origMeta:read("*a") or nil
+        if origMeta then origMeta:close() end
+
         local origPairs = Constants.NN_ES_PAIRS
         local origSecs = Constants.NN_EPISODE_SECONDS
         Constants.NN_ES_PAIRS = 2
@@ -977,31 +1101,198 @@ local function runV231Tests(testHub)
         Constants.NN_ES_PAIRS = origPairs
         Constants.NN_EPISODE_SECONDS = origSecs
         assert(opt.gen == 1 and meanFit == meanFit and genBest == genBest,
-            "OpenAI ES trainer must complete a full generation on real Platformero physics")
+            "OpenAI ES trainer must complete a full generation on real 8-biome physics")
 
         local loadedW, meta = NNEngine.loadCheckpoint()
-        assert(loadedW ~= nil and meta ~= nil and meta.gen == 1,
-            "Binary FFI checkpoint must save and reload cleanly")
-        -- Remove temporary test checkpoint files so repo stays clean
-        os.remove("ai_brain_v1.bin")
-        -- Regression test: pressing 'r' in WatchLab must rebind resetDemoEpisode to the new lab.opt (not stale closure)
+        assert(loadedW ~= nil and meta ~= nil and meta.gen == 1 and meta.version == 2,
+            "Binary FFI v2 checkpoint must save and reload cleanly")
+
+        -- 52g. Watch Lab reset, biome cycling [B], crouch tag & 1.0x Charge regen regression checks
         local wLab = NNTrainer.newWatchLab()
         NNTrainer.handleWatchKey(wLab, "r")
         wLab.opt.gen = 42
         wLab.resetDemoEpisode()
         assert(wLab.agentNN.weights == wLab.opt.mean, "WatchLab resetDemoEpisode must bind live lab.opt.mean after pressing R")
-        assert(wLab.agent.tags and wLab.agent.tags.canCrouch == true, "Neural Lab fighters must have tags.canCrouch=true so crouch output is active")
-        -- Regression test: stepBoutTick must regen Charge at exact 1.0x (never 2.0x double-tick)
-        wLab.agent.energy = 10
-        local expectedRegen = (wLab.agent.energyRegen or (wLab.agent.maxEnergy * Constants.CHARGE_REGEN_RATIO_PER_SEC)) * (1/30)
-        NNTrainer.stepBoutTick(wLab.world, wLab.ctx, { wLab.agent, wLab.opponent }, wLab.agent, wLab.opponent, wLab.agentNN, wLab.oppNN, 1, wLab.visitedTiles, 1/30)
-        assert(math.abs((wLab.agent.energy - 10) - expectedRegen) < 1e-4, "Neural Lab stepBoutTick must regen Charge at exact 1.0x (not 2x)")
-        local wBeforeX = wLab.world.spawnA.x
-        wLab.opt.gen = 43
-        wLab.resetDemoEpisode()
-        assert(wLab.world.spawnA.x ~= wBeforeX or wLab.world.planetLevel ~= nil, "WatchLab must roll fresh arenas as lab.opt.gen advances")
-        os.remove("ai_brain_v1.bin")
-        os.remove("ai_brain_v1_meta.lua")
+        NNTrainer.handleWatchKey(wLab, "b")
+        assert(wLab.biomeLockIdx == 1 and wLab.world.archetype == NNTrainer.ARENA_ARCHETYPES[1],
+            "WatchLab [B] key must cycle and lock preview biome")
+        local testHumanoid = NNTrainer.buildArenaWorld(99, 1, "frontier_hills")
+        local rFighter = CreatureMod.GearedCreature.new({
+            x = testHumanoid.spawnA.x, y = testHumanoid.spawnA.y, w = 24, h = 52,
+            tags = { canCrouch = true }, level = 1, baseHP = 100, baseMass = 100,
+            faction = "hostile",
+        })
+        rFighter:recalculateStats(); rFighter.hp = 100; rFighter.energy = 10
+        local expectedRegen = rFighter.energyRegen * (1 / 30)
+        local rOpp = CreatureMod.GearedCreature.new({
+            x = testHumanoid.spawnB.x, y = testHumanoid.spawnB.y, w = 24, h = 52,
+            tags = { canCrouch = true }, level = 1, baseHP = 100, baseMass = 100,
+            faction = "corporate",
+        })
+        rOpp:recalculateStats(); rOpp.hp = 100; rOpp.energy = 100
+        local rNN = NNEngine.newBrain(w)
+        NNTrainer.stepBoutTick(testHumanoid, { world = testHumanoid, projectiles = {}, enemies = {}, guards = {} }, { rFighter, rOpp }, rFighter, rOpp, rNN, nil, 1, {}, 1 / 30)
+        assert(math.abs((rFighter.energy - 10) - expectedRegen) < 1e-4, "Neural Lab stepBoutTick must regen Charge at exact 1.0x (not 2x)")
+
+        -- 52h. Future-Proofing: Pit/Overhang Feelers, Ecological Drives/Multi-Entity, Net2Net Migration & Breeding
+        local fWorld = NNTrainer.buildArenaWorld(123, 1, "subterranean_cavern", 1, 1.0)
+        for tx = 4, 14 do WorldGrid.setTile(fWorld, tx, 20, Tiles.ID.ROCK) end
+        for tx = 4, 14 do
+            WorldGrid.setTile(fWorld, tx, 19, Tiles.ID.EMPTY)
+            WorldGrid.setTile(fWorld, tx, 18, Tiles.ID.EMPTY)
+        end
+        WorldGrid.setTile(fWorld, 10, 18, Tiles.ID.ROCK) -- 1-tile-high crouch overhang right at head height!
+        local fActor = {
+            x = 9 * 32 + 12, y = 20 * 32, w = 24, h = 52, standingHeight = 52, facing = 1,
+            hp = 80, maxHP = 100, energy = 50, maxEnergy = 100, mass = 100, faction = "hostile",
+            tags = { canCrouch = true },
+            drives = { hunt = 0.1, survive = 0.9, forage = 0.8, social = 0.5 },
+            ecoWaypoint = { x = 12 * 32, y = 19 * 32, kind = "forage" },
+        }
+        local apex = { x = 15 * 32, y = 20 * 32, h = 52, hp = 100, maxHP = 100, vx = -100, vy = 0, faction = "corporate" }
+        local fBrain = NNEngine.newBrain(w)
+        NNSensors.encode(fWorld, fActor, { enemies = { apex }, guards = {}, projectiles = {} }, nil, false, 0, 0, 0, fBrain)
+        assert(fBrain.inp[37] == 1.0, "Low head overhang must trigger feeler_head_overhang_fwd [37] == +1.0")
+        assert(math.abs(fBrain.inp[40] - (-0.8)) < 1e-4 and math.abs(fBrain.inp[41] - 0.8) < 1e-4,
+            "Ecological drives (hunt/survive) must encode cleanly into [40..41]")
+        assert(fBrain.inp[63] == 1.0, "Visible secondary hostile threat must populate [60..63]")
+        assert(fBrain.inp[67] == 1.0 and fBrain.inp[66] == -1.0, "Forage waypoint must populate [64..67] with role -1.0")
+        -- Pit hazard feeler check
+        WorldGrid.setTile(fWorld, 10, 20, Tiles.ID.HAZARD)
+        NNSensors.encode(fWorld, fActor, { projectiles = {} }, nil, false, 0, 0, 0, fBrain)
+        assert(fBrain.inp[34] == -1.0, "Hazard pit ahead must trigger feeler_floor_near_fwd [34] == -1.0")
+
+        -- Exact Function-Preserving Net2Net Patch Migration into an expanded future schema (132 -> 56 -> GRU40 -> 15)
+        local oldW, oldL = NNEngine.newWeights(9001)
+        local newL = NNEngine.buildLayoutFor(132, 56, 40, 15)
+        local newInNames, newOutNames = {}, {}
+        for i = 1, 8 do newInNames[i] = "future_sensor_pre_" .. i end
+        for i = 1, #NNSensors.INPUT_CHANNELS do newInNames[#newInNames + 1] = NNSensors.INPUT_CHANNELS[i] end
+        for i = 1, 8 do newInNames[#newInNames + 1] = "future_sensor_post_" .. i end
+        for j = 1, #NNSensors.OUTPUT_CHANNELS do newOutNames[j] = NNSensors.OUTPUT_CHANNELS[j] end
+        newOutNames[13] = "gadget_shield"; newOutNames[14] = "gadget_blink"; newOutNames[15] = "eco_mate"
+        local migW = NNEngine.migrateWeights(oldW, oldL, NNSensors.INPUT_CHANNELS, NNSensors.OUTPUT_CHANNELS, newL, newInNames, newOutNames)
+        local bOld = NNEngine.newBrainForLayout(oldW, oldL)
+        local bNew = NNEngine.newBrainForLayout(migW, newL)
+        for i = 0, oldL.nIn - 1 do
+            local val = math.sin(i * 0.43 + 0.1) * 0.75
+            bOld.inp[i] = val
+            bNew.inp[8 + i] = val -- shifted by 8 inserted pre-channels!
+        end
+        for i = 0, 7 do bNew.inp[i] = 0.9; bNew.inp[8 + oldL.nIn + i] = -0.9 end
+        for j = 0, oldL.nGru - 1 do bOld.h[j] = math.cos(j * 0.3) * 0.25; bNew.h[j] = bOld.h[j] end
+        local oOld = NNEngine.forward(bOld)
+        local oNew = NNEngine.forward(bNew)
+        local maxDiff = 0.0
+        for j = 0, oldL.nOut - 1 do
+            local d = math.abs(oOld[j] - oNew[j])
+            if d > maxDiff then maxDiff = d end
+        end
+        assert(maxDiff < 1e-5, string.format("Net2Net cross-patch migration must preserve all prior outputs (<1e-5), got %.7f", maxDiff))
+        assert(oNew[12] < 0 and oNew[13] < 0 and oNew[14] < 0, "Brand-new gadget outputs must default safely off (< 0)")
+
+        -- Coherent Neuro-Genetic Breeding (brain weights + trait genome)
+        local parentB = NNEngine.newWeights(7777)
+        local childW = NNEngine.breedWeights(oldW, parentB, 2026)
+        local diffCount = 0
+        for i = 0, oldL.totalParams - 1 do
+            assert(childW[i] == childW[i] and math.abs(childW[i]) < 1e4, "Bred child weights must be finite")
+            if math.abs(childW[i] - oldW[i]) > 1e-6 then diffCount = diffCount + 1 end
+        end
+        assert(diffCount > 1000, "Bred offspring brain must inherit variation from both parents")
+        local childG = NNEngine.breedGenome(
+            { massMult = 0.8, walkSpeedMult = 1.2, forageDrive = 0.9, socialDrive = 0.2 },
+            { massMult = 1.4, walkSpeedMult = 0.9, forageDrive = 0.3, socialDrive = 0.8 },
+            2027
+        )
+        assert(childG.massMult >= 0.35 and childG.massMult <= 2.50 and childG.forageDrive >= 0 and childG.forageDrive <= 1,
+            "Bred genome traits must remain bounded inside valid ecological/physical ranges")
+
+        -- 52i. v0.27.1 Edge-of-Screen & Long-Range Retaliation + Test Arena Zone 7 Exit Regression
+        do
+            local Factions = require("src.config.factions")
+            local AIBrain = require("src.entities.ai_brain")
+            local EnemySpawner = require("src.entities.enemy_spawner")
+            local TestArenaGenerator = require("src.world.test_arena_generator")
+            local flatW = {
+                W = 120, H = 40, TILE = Constants.TILE_SIZE,
+                tiles = WorldGrid.newByteGrid(120, 40),
+                bg = WorldGrid.newByteGrid(120, 40),
+                floatingPlatforms = {},
+            }
+            for tx = 0, flatW.W - 1 do WorldGrid.setTile(flatW, tx, 24, Tiles.ID.TURF) end
+            local eState = GameState.new(271)
+            local ePlayer = PlayerStats.newPlayer(eState)
+            ePlayer.x, ePlayer.y = 600, 24 * 32
+            for _, distPx in ipairs({ 750, 920 }) do
+                local raider = CreatureMod.GearedCreature.new({
+                    x = 600 + distPx, y = 24 * 32, w = 24, h = 52, standingHeight = 52,
+                    tags = { humanoid = true, canWalk = true, canJump = true, canCrouch = true },
+                    level = 1, baseHP = 100, baseMass = 100, faction = Factions.ID.HOSTILE,
+                    brain = AIBrain.new("raider"),
+                })
+                raider:recalculateStats(); raider.hp = 100; raider.energy = 100; raider.onGround = true
+                raider.kind = "raider"; raider.aiBehavior = "ranged_kite"; raider.baseShootCd = 1.0
+                raider.animTime = 0; raider.hitFlash = 0; raider.slowTimer = 0
+                local rCtx = { world = flatW, enemies = { raider }, guards = {}, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
+                local startX = raider.x
+                for _ = 1, 60 do CreatureAI.updateAll(rCtx, eState, ePlayer, 1 / 30, nil) end
+                assert(raider.brain.state == AIBrain.GOALS.ENGAGE and #rCtx.projectiles >= 1 and raider.x < startX,
+                    "Edge-of-screen raider at " .. distPx .. "px must wake, engage, advance, and fire back")
+            end
+            -- Long-range attacker beyond screen corner (1050px) triggers immediate retaliation via notifyDamagedBy
+            local sniperTarget = CreatureMod.GearedCreature.new({
+                x = 600 + 1050, y = 24 * 32, w = 24, h = 52, standingHeight = 52,
+                tags = { humanoid = true, canWalk = true, canJump = true, canCrouch = true },
+                level = 1, baseHP = 100, baseMass = 100, faction = Factions.ID.HOSTILE,
+                brain = AIBrain.new("raider"),
+            })
+            sniperTarget:recalculateStats(); sniperTarget.hp = 100; sniperTarget.energy = 100; sniperTarget.onGround = true
+            sniperTarget.kind = "raider"; sniperTarget.aiBehavior = "ranged_kite"; sniperTarget.baseShootCd = 1.0
+            sniperTarget.animTime = 0; sniperTarget.hitFlash = 0; sniperTarget.slowTimer = 0
+            sniperTarget.brain:notifyDamagedBy(ePlayer)
+            assert(sniperTarget.brain.lastSeenX == ePlayer.x and sniperTarget.brain.memoryTimer > 0,
+                "notifyDamagedBy must immediately record attacker position and wake memory")
+            local sCtx = { world = flatW, enemies = { sniperTarget }, guards = {}, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
+            local sStartX = sniperTarget.x
+            for _ = 1, 45 do CreatureAI.updateAll(sCtx, eState, ePlayer, 1 / 30, nil) end
+            assert(sniperTarget.brain.target == ePlayer and #sCtx.projectiles >= 1 and sniperTarget.x < sStartX,
+                "Enemy shot from 1050px must wake, target attacker, advance, and fire back")
+
+            -- Test Arena Zone 7 enemies must clear x=148 divider curb and retaliate when shot from Zone 6
+            local savedNN = NNTrainer.campaignEnabled
+            NNTrainer.campaignEnabled = false
+            local taWorld = TestArenaGenerator.generate(nil)
+            local taEnemies = EnemySpawner.populatePlanet(taWorld, taWorld.node)
+            local taPlayer = PlayerStats.newPlayer(eState)
+            taPlayer.x, taPlayer.y = 135 * 32, 48 * 32
+            for _, en in ipairs(taEnemies) do if en.brain then en.brain:notifyDamagedBy(taPlayer) end end
+            local taCtx = { world = taWorld, enemies = taEnemies, guards = {}, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
+            for _ = 1, 120 do CreatureAI.updateAll(taCtx, eState, taPlayer, 1 / 30, nil) end
+            local anyCrossed = false
+            for _, en in ipairs(taEnemies) do
+                if en.x < 148 * 32 then anyCrossed = true end
+            end
+            assert(anyCrossed and #taCtx.projectiles >= 1,
+                "Test Arena Zone 7 enemies must cross x=148 divider curb and shoot back when engaged from Zone 6")
+            NNTrainer.campaignEnabled = savedNN
+        end
+
+        -- Restore original trained checkpoint in BOTH local dir and love.filesystem
+        if origLoveBin then
+            love.filesystem.write("ai_brain_v2.bin", origLoveBin)
+            love.filesystem.write("ai_brain_v2_meta.lua", origLoveMeta or "")
+        elseif love and love.filesystem and love.filesystem.remove then
+            love.filesystem.remove("ai_brain_v2.bin")
+            love.filesystem.remove("ai_brain_v2_meta.lua")
+        end
+        if origBinBytes then
+            local f = io.open("ai_brain_v2.bin", "wb"); if f then f:write(origBinBytes); f:close() end
+            local fm = io.open("ai_brain_v2_meta.lua", "w"); if fm then fm:write(origMetaStr or ""); fm:close() end
+        else
+            os.remove("ai_brain_v2.bin")
+            os.remove("ai_brain_v2_meta.lua")
+        end
     end
 
     -- 53. v0.25.2 Gear Randomization Rules:
@@ -1364,7 +1655,7 @@ local function runV256AuditTests(state, player, testHub)
 end
 
 function SmokeAndTests.runUnitTests()
-    print("=== RUNNING STARSTRIDER TEST SUITE (v0.26.8) ===")
+    print("=== RUNNING STARSTRIDER TEST SUITE (v0.27.0) ===")
     local state = GameState.new(1234)
     local player = PlayerStats.newPlayer(state)
 

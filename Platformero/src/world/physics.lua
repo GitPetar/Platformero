@@ -254,7 +254,7 @@ end
 -- so releasing or canceling the tether at ANY instant preserves 100% of
 -- upward winch momentum and tangential swing momentum!
 
-local function solveTetherConstraint(body, dt)
+local function solveTetherConstraint(body, dt, world)
     local tether = body.tether
     if not tether then return end
 
@@ -267,7 +267,7 @@ local function solveTetherConstraint(body, dt)
     local attachX = body.x
     local attachY = body.y + offsetY
 
-    local outX = WorldGrid.shortestHorizontalDistance(attachX, tether.anchorX)
+    local outX = WorldGrid.shortestHorizontalDistance(attachX, tether.anchorX, world)
     local outY = attachY - tether.anchorY
     local dist = math.sqrt(outX * outX + outY * outY)
 
@@ -485,7 +485,7 @@ function Physics.sampleGravityFieldAccel(world, cx, cy)
                     if def.gravSign ~= 0 and def.gravAccel > 0 then
                         local tileCx = (tx + 0.5) * tilePx
                         local tileCy = (ty + 0.5) * tilePx
-                        local dx = WorldGrid.shortestHorizontalDistance(tileCx, cx)
+                        local dx = WorldGrid.shortestHorizontalDistance(tileCx, cx, world)
                         local dy = tileCy - cy
                         local dist = math.sqrt(dx * dx + dy * dy)
                         if dist > 1 and dist <= maxDistPx then
@@ -574,7 +574,7 @@ local function resolveHorizontalSubstep(world, entity, dt, contact)
     local halfWidth = entity.w * 0.5
     local bounce = entity.restitution or 0
 
-    entity.x = WorldGrid.wrapPixelX(entity.x + entity.vx * dt)
+    entity.x = WorldGrid.wrapPixelX(entity.x + entity.vx * dt, world)
 
     local leftTile = math.floor((entity.x - halfWidth) / tilePx)
     local rightTile = math.floor((entity.x + halfWidth - 0.01) / tilePx)
@@ -595,7 +595,7 @@ local function resolveHorizontalSubstep(world, entity, dt, contact)
                 if Physics.tryShatterTile(world, rightTile, tileY, absKE, contact) then
                     break
                 end
-                entity.x = WorldGrid.wrapPixelX(rightTile * tilePx - halfWidth - 0.01)
+                entity.x = WorldGrid.wrapPixelX(rightTile * tilePx - halfWidth - 0.01, world)
                 if effE > 0 then
                     entity.vx = -entity.vx * effE
                 else
@@ -620,7 +620,7 @@ local function resolveHorizontalSubstep(world, entity, dt, contact)
                 if Physics.tryShatterTile(world, leftTile, tileY, absKE, contact) then
                     break
                 end
-                entity.x = WorldGrid.wrapPixelX((leftTile + 1) * tilePx + halfWidth + 0.01)
+                entity.x = WorldGrid.wrapPixelX((leftTile + 1) * tilePx + halfWidth + 0.01, world)
                 if effE > 0 then
                     entity.vx = -entity.vx * effE
                 else
@@ -645,13 +645,13 @@ local function dampHorizontalByJumpWork(entity)
     entity.vx = (entity.vx > 0 and newSpeed or -newSpeed)
 end
 
-local function resolveVerticalSubstep(world, entity, dt, dropThroughPlatforms, jumpHeld, contact)
+local function resolveVerticalSubstep(world, entity, dt, dropThroughPlatforms, jumpHeld, contact, effGravity)
     local tilePx = Constants.TILE_SIZE
     local halfWidth = entity.w * 0.5
     local bounce = entity.restitution or 0
     local previousBottom = entity.y
     local legAbsorbSpeed = (entity.jumpVel and entity.jumpVel > 0) and (entity.jumpVel * Constants.SAFE_LANDING_JUMP_MULT) or 0
-    local restThreshold = Constants.GRAVITY * (entity.gravityScale or 1.0) * dt
+    local restThreshold = (effGravity ~= nil and effGravity or Constants.GRAVITY) * (entity.gravityScale or 1.0) * dt
 
     entity.y = entity.y + entity.vy * dt
 
@@ -773,7 +773,7 @@ local function resolveStairsAndElevator(world, entity, previousBottom, dropThrou
 
     if world.elevator and entity.vy >= 0 then
         local elevator = world.elevator
-        local withinX = math.abs(WorldGrid.shortestHorizontalDistance(entity.x, elevator.x)) <= (elevator.w + entity.w) * 0.5 - 2
+        local withinX = math.abs(WorldGrid.shortestHorizontalDistance(entity.x, elevator.x, world)) <= (elevator.w + entity.w) * 0.5 - 2
         if withinX and previousBottom <= elevator.y + 6 and entity.y >= elevator.y then
             entity.y = elevator.y
             entity.vy = 0
@@ -804,7 +804,7 @@ function Physics.hasCeilingClearance(world, x, bottomY, width, targetHeight)
 end
 
 -- Moves an AABB body through the tile grid with automatic anti-tunneling substeps.
-function Physics.moveAndCollide(world, entity, dt, dropThroughPlatforms, jumpHeld)
+function Physics.moveAndCollide(world, entity, dt, dropThroughPlatforms, jumpHeld, effGravity)
     Physics.ensureBody(entity)
     local safeDt = clamp(safeNum(dt, 0), 0, MAX_STEP_DT)
     local wasOnGround = entity.onGround and true or false
@@ -837,7 +837,7 @@ function Physics.moveAndCollide(world, entity, dt, dropThroughPlatforms, jumpHel
     for _ = 1, substeps do
         entity.onGround = false
         resolveHorizontalSubstep(world, entity, subDt, contact)
-        local prevBottom = resolveVerticalSubstep(world, entity, subDt, dropThroughPlatforms, jumpHeld, contact)
+        local prevBottom = resolveVerticalSubstep(world, entity, subDt, dropThroughPlatforms, jumpHeld, contact, effGravity)
         resolveStairsAndElevator(world, entity, prevBottom, dropThroughPlatforms)
         if entity.onGround then
             contact.onGround = true
@@ -884,18 +884,19 @@ function Physics.step(world, body, dt, options)
     local safeDt = clamp(safeNum(dt, 0), 0, MAX_STEP_DT)
     local opts = options or {}
 
+    local gravOverride = opts.gravityOverride ~= nil and opts.gravityOverride or (world and world.gravity)
     if not opts.skipForces then
         if world and not opts.skipTileFields then
             Physics.applyTileFieldForces(world, body, safeDt)
         end
-        Physics.integrateForces(body, safeDt, opts.gravityOverride)
+        Physics.integrateForces(body, safeDt, gravOverride)
     end
 
     if body.tether then
-        solveTetherConstraint(body, safeDt)
+        solveTetherConstraint(body, safeDt, world)
     end
 
-    return Physics.moveAndCollide(world, body, safeDt, opts.dropThroughPlatforms and true or false, opts.jumpHeld and true or false)
+    return Physics.moveAndCollide(world, body, safeDt, opts.dropThroughPlatforms and true or false, opts.jumpHeld and true or false, gravOverride)
 end
 
 -- Unified point-body step for bouncy projectiles (grenades) and particles.
@@ -929,7 +930,7 @@ function Physics.stepPoint(world, point, dt, options)
     local bounce = point.restitution or 0
     local hitWall, hitFloor = false, false
 
-    local nextX = WorldGrid.wrapPixelX(point.x + point.vx * safeDt)
+    local nextX = WorldGrid.wrapPixelX(point.x + point.vx * safeDt, world)
     local txX = math.floor(nextX / Constants.TILE_SIZE)
     local tyX = math.floor(point.y / Constants.TILE_SIZE)
     local tileXId = world and WorldGrid.getTile(world, txX, tyX) or 0

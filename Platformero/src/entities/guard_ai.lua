@@ -18,6 +18,8 @@ local PlayerCombat = require("src.player.player_combat")
 local AIPerception = require("src.entities.ai_perception")
 local AIBrain = require("src.entities.ai_brain")
 local AIController = require("src.entities.ai_controller")
+local NNEngine = require("src.ai.nn_engine")
+local NNTrainer = require("src.ai.nn_trainer")
 
 local GuardAI = {}
 
@@ -108,7 +110,38 @@ function GuardAI.updateAll(ctx, dt, assets)
             guard:tickTimers(dt)
 
             local brain = ensureGuardBrain(guard)
-            local target, hasLOS, dx, dy = brain:updatePerception(guard, ctx, nil, dt)
+            local target, hasLOS, dx, dy, dist = brain:updatePerception(guard, ctx, nil, dt)
+            local contact
+            if NNTrainer.campaignEnabled and NNTrainer.campaignWeights then
+                if not guard.nnBrain or guard.nnBrain.weights ~= NNTrainer.campaignWeights then
+                    guard.nnBrain = NNEngine.newBrain(NNTrainer.campaignWeights)
+                    NNEngine.resetBrain(guard.nnBrain)
+                end
+                local nnTarget, nnHasLOS, nnDx, nnDy, nnDist = target, hasLOS, dx, dy, dist
+                if not nnTarget and ctx.enemies then
+                    for ei = 1, #ctx.enemies do
+                        local en = ctx.enemies[ei]
+                        if en and (en.hp or 0) > 0 and Factions.isHostile(guard, en) then
+                            local eDx = WorldGrid.shortestHorizontalDistance(en.x, guard.x, ctx.world)
+                            local eDy = (en.y - (en.h or 52) * 0.5) - (guard.y - (guard.h or 52) * 0.5)
+                            if math.abs(eDx) <= Constants.NN_SIGHT_HALF_W and math.abs(eDy) <= Constants.NN_SIGHT_HALF_H then
+                                nnTarget = en
+                                nnDx, nnDy = eDx, eDy
+                                nnDist = math.sqrt(eDx * eDx + eDy * eDy)
+                                nnHasLOS = AIPerception.hasLineOfSight(ctx.world, guard.x, guard.y - (guard.h or 52) * 0.5, en.x, en.y - (en.h or 52) * 0.5)
+                                break
+                            end
+                        end
+                    end
+                end
+                local nnCmd
+                nnCmd, contact = NNTrainer.stepActorWithNN(ctx.world, guard, ctx, nnTarget, nnHasLOS, nnDx, nnDy, nnDist, guard.nnBrain, dt, { skipTimers = true, skipDamage = true })
+                guard.cmd = nnCmd
+                local fireRate = (guard.weapon and guard.weapon.rate) or Constants.TARGET_HIT_INTERVAL
+                AIController.updateWeaponWindup(guard, nnCmd.fire, dt, fireRate, function()
+                    return fireGuardWeapon(ctx, guard, guard.aimAngle, assets)
+                end)
+            else
             local goal = brain:decide(guard)
             local G = AIBrain.GOALS
             local postX = (guard.leashPost and guard.leashPost.x) or guard.postX or guard.x
@@ -217,7 +250,12 @@ function GuardAI.updateAll(ctx, dt, assets)
 
             AIController.updateStuckRecovery(guard, brain, cmd, dt)
             cmd.crouch = cmd.crouch or AIController.shouldCrouch(guard, ctx, cmd, cmd.fire)
-            local contact = AIController.executeGround(ctx.world, guard, cmd, dt, 1.0, Constants.CREATURE_GROUND_ACCEL)
+            contact = AIController.executeGround(ctx.world, guard, cmd, dt, 1.0, Constants.CREATURE_GROUND_ACCEL)
+            local fireRate = (guard.weapon and guard.weapon.rate) or Constants.TARGET_HIT_INTERVAL
+            AIController.updateWeaponWindup(guard, cmd.fire, dt, fireRate, function()
+                return fireGuardWeapon(ctx, guard, guard.aimAngle, assets)
+            end)
+            end
             -- Universal creature physics symmetry: Guards take identical fall, wall, ceiling & hazard damage.
             local guardMass = Physics.getMass(guard)
             local guardCushion = guard:getCollisionCushionSpeed()
@@ -253,11 +291,6 @@ function GuardAI.updateAll(ctx, dt, assets)
                 guard.vy = -(guard.jumpVel or Constants.JUMP_SPEED_BASE)
                 guard.onGround = false
             end
-
-            local fireRate = (guard.weapon and guard.weapon.rate) or Constants.TARGET_HIT_INTERVAL
-            AIController.updateWeaponWindup(guard, cmd.fire, dt, fireRate, function()
-                return fireGuardWeapon(ctx, guard, guard.aimAngle, assets)
-            end)
         end
     end
 end

@@ -22,7 +22,7 @@ function AIPerception.hasLineOfSight(world, x1, y1, x2, y2)
     if not world then
         return true
     end
-    local dx = WorldGrid.shortestHorizontalDistance(x2, x1)
+    local dx = WorldGrid.shortestHorizontalDistance(x2, x1, world)
     local dy = y2 - y1
     local dist = math.sqrt(dx * dx + dy * dy)
     if dist <= Constants.AI_LOS_STEP_PX then
@@ -36,7 +36,7 @@ function AIPerception.hasLineOfSight(world, x1, y1, x2, y2)
 
     -- Skip endpoints (step 0 and final step) so shooter/target bounding edges don't self-occlude
     for i = 1, steps - 1 do
-        local px = WorldGrid.wrapPixelX(x1 + stepX * i)
+        local px = WorldGrid.wrapPixelX(x1 + stepX * i, world)
         local py = y1 + stepY * i
         local tx = math.floor(px / tilePx)
         local ty = math.floor(py / tilePx)
@@ -77,16 +77,19 @@ function AIPerception.acquireTarget(actor, ctx, player, maxRange)
         if not Factions.isHostile(actor, candidate) then
             return
         end
-        local dx = WorldGrid.shortestHorizontalDistance(candidate.x or 0, ax)
+        local dx = WorldGrid.shortestHorizontalDistance(candidate.x or 0, ax, world)
         local dy = centerY(candidate) - ay
         local dSq = dx * dx + dy * dy
-        if dSq > rangeSq then
-            return
+        local isRecentAttacker = (candidate == recentAttacker)
+        if not isRecentAttacker then
+            if dSq > rangeSq or math.abs(dx) > Constants.NN_SIGHT_HALF_W or math.abs(dy) > Constants.NN_SIGHT_HALF_H then
+                return
+            end
         end
         local dist = math.sqrt(dSq)
         local los = AIPerception.hasLineOfSight(world, ax, ay, candidate.x or 0, centerY(candidate))
         -- Score prioritizes clear LOS, recent attackers, and closer hostiles
-        local score = (range - dist) + (los and 260 or 0) + (candidate == recentAttacker and 180 or 0)
+        local score = (range - dist) + (los and 260 or 0) + (isRecentAttacker and 180 or 0)
         if score > bestScore then
             bestScore = score
             bestTarget = candidate
@@ -171,7 +174,7 @@ function AIPerception.senseGroundTerrain(world, body, moveDir)
 
     local halfW = (body.w or 24) * 0.5
     -- Look ahead early enough (0.85 tiles) so creatures jump BEFORE toes slam into steps
-    local probeX = WorldGrid.wrapPixelX((body.x or 0) + moveDir * (halfW + tilePx * 0.85))
+    local probeX = WorldGrid.wrapPixelX((body.x or 0) + moveDir * (halfW + tilePx * 0.85), world)
     local probeTx = math.floor(probeX / tilePx)
     local footTy = math.floor(((body.y or 0) - 2) / tilePx)
 
@@ -255,7 +258,7 @@ function AIPerception.senseFlyingAvoidance(world, body, desiredDirX)
         { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 },
     }
     for _, dir in ipairs(dirs) do
-        local px = WorldGrid.wrapPixelX(cx + dir[1] * d)
+        local px = WorldGrid.wrapPixelX(cx + dir[1] * d, world)
         local py = cy + dir[2] * d
         if WorldGrid.isSolid(world, math.floor(px / tilePx), math.floor(py / tilePx)) then
             sx = sx - dir[1]
@@ -267,7 +270,7 @@ function AIPerception.senseFlyingAvoidance(world, body, desiredDirX)
     local climbDirY = 0
     if desiredDirX and desiredDirX ~= 0 then
         local dir = desiredDirX > 0 and 1 or -1
-        local aheadTx = math.floor(WorldGrid.wrapPixelX(cx + dir * (d + 8)) / tilePx)
+        local aheadTx = math.floor(WorldGrid.wrapPixelX(cx + dir * (d + 8), world) / tilePx)
         local curTy = math.floor(cy / tilePx)
         if WorldGrid.isSolid(world, aheadTx, curTy) then
             blockedAhead = true
@@ -307,7 +310,7 @@ function AIPerception.findFlyingLOSAltitude(world, body, target)
     local by = centerY(body)
     local tx = target.x or 0
     local ty = centerY(target)
-    local btx = math.floor(WorldGrid.wrapPixelX(bx) / tilePx)
+    local btx = math.floor(WorldGrid.wrapPixelX(bx, world) / tilePx)
     local bty = math.floor(by / tilePx)
 
     for step = 2, 7, 2 do

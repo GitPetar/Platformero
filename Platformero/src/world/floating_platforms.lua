@@ -43,13 +43,13 @@ function FloatingPlatforms.updateAll(world, dt)
     for i = 1, #plats do
         local plat = plats[i]
         local invM = 1 / math.max(1, plat.mass)
-        local dx = WorldGrid.shortestHorizontalDistance(plat.homeX, plat.x)
+        local dx = WorldGrid.shortestHorizontalDistance(plat.homeX, plat.x, world)
         local dy = plat.homeY - plat.y
         local fx = plat.kHoriz * dx - plat.cHoriz * plat.vx
         local fy = plat.kSpring * dy - plat.cDamp * plat.vy
         plat.vx = plat.vx + fx * invM * dt
         plat.vy = plat.vy + fy * invM * dt
-        plat.x = WorldGrid.wrapPixelX(plat.x + plat.vx * dt)
+        plat.x = WorldGrid.wrapPixelX(plat.x + plat.vx * dt, world)
         plat.y = plat.y + plat.vy * dt
     end
 end
@@ -66,7 +66,7 @@ function FloatingPlatforms.resolveBody(world, body, dt, dropThroughPlatforms, ju
     local plats = world.floatingPlatforms
     for i = 1, #plats do
         local plat = plats[i]
-        local dx = math.abs(WorldGrid.shortestHorizontalDistance(body.x, plat.x))
+        local dx = math.abs(WorldGrid.shortestHorizontalDistance(body.x, plat.x, world))
         if dx <= (plat.w * 0.5 + halfW - 4) then
             if (body.vy or 0) >= (plat.vy or 0) - Constants.FLOAT_PLAT_LAND_TOLERANCE_VY and prevBottom <= plat.y + Constants.FLOAT_PLAT_SNAP_ABOVE and body.y >= plat.y - 2 and body.y <= plat.y + plat.h + Constants.FLOAT_PLAT_SNAP_BELOW then
                 local pMass = math.max(1, plat.mass)
@@ -94,10 +94,11 @@ function FloatingPlatforms.resolveBody(world, body, dt, dropThroughPlatforms, ju
                 -- Stand on platform: apply body's gravitational weight onto platform
                 body.y = plat.y
                 body.vy = plat.vy
-                body.x = WorldGrid.wrapPixelX(body.x + plat.vx * dt)
+                body.x = WorldGrid.wrapPixelX(body.x + plat.vx * dt, world)
                 body.onGround = true
                 body._standingPlatform = plat
-                plat.vy = plat.vy + (bMass * Constants.GRAVITY / pMass) * dt
+                local effGrav = (world and world.gravity) or Constants.GRAVITY
+                plat.vy = plat.vy + (bMass * effGrav / pMass) * dt
                 return true
             end
         end

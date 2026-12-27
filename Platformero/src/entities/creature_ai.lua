@@ -228,6 +228,41 @@ local function solveEnemyAim(enemy, target, muzzleX, muzzleY, fallbackDx, fallba
 end
 
 local function updateFlyingEnemy(ctx, gameState, enemy, player, target, hasLOS, goal, dx, dy, dist, slowMult, dt, assets, sepVx)
+    if NNTrainer.campaignEnabled and NNTrainer.campaignWeights then
+        if not enemy.nnBrain or enemy.nnBrain.weights ~= NNTrainer.campaignWeights then
+            enemy.nnBrain = NNEngine.newBrain(NNTrainer.campaignWeights)
+            NNEngine.resetBrain(enemy.nnBrain)
+        end
+        local nnTarget, nnHasLOS, nnDx, nnDy, nnDist = target, hasLOS, dx, dy, dist
+        if not nnTarget then
+            local cand = nil
+            local brain = enemy.brain
+            if brain and (brain.attackerTimer or 0) > 0 and brain.lastAttacker and (brain.lastAttacker.hp or 0) > 0 then
+                cand = brain.lastAttacker
+            elseif player and (player.hp or 0) > 0 and Factions.canDamage(enemy, player) then
+                local pDx = WorldGrid.shortestHorizontalDistance(player.x, enemy.x, ctx.world)
+                local pDy = (player.y - (player.h or 52) * 0.5) - (enemy.y - (enemy.h or 24) * 0.5)
+                if math.abs(pDx) <= Constants.NN_SIGHT_HALF_W and math.abs(pDy) <= Constants.NN_SIGHT_HALF_H then
+                    cand = player
+                end
+            end
+            if cand then
+                local cDx = WorldGrid.shortestHorizontalDistance(cand.x, enemy.x, ctx.world)
+                local cDy = (cand.y - (cand.h or 52) * 0.5) - (enemy.y - (enemy.h or 24) * 0.5)
+                nnTarget = cand
+                nnDx, nnDy = cDx, cDy
+                nnDist = math.sqrt(cDx * cDx + cDy * cDy)
+                nnHasLOS = AIPerception.hasLineOfSight(ctx.world, enemy.x, enemy.y - (enemy.h or 24) * 0.5, cand.x, cand.y - (cand.h or 52) * 0.5)
+            end
+        end
+        local cmd, contact = NNTrainer.stepActorWithNN(ctx.world, enemy, ctx, nnTarget, nnHasLOS, nnDx, nnDy, nnDist, enemy.nnBrain, dt, { skipTimers = true, skipDamage = true })
+        handleTileCollisionDamage(ctx, gameState, player, enemy, contact, assets)
+        local fireRate = (enemy.baseShootCd and enemy.baseShootCd > 0) and enemy.baseShootCd or Constants.TARGET_HIT_INTERVAL
+        AIController.updateWeaponWindup(enemy, cmd.fire, dt, fireRate, function()
+            return fireEnemyVolley(ctx, enemy, enemy.x, enemy.y - 12, enemy.aimAngle, enemy.pellets or 1, 0.16, { 1.0, 0.35, 0.25 }, false)
+        end)
+        return
+    end
     local G = AIBrain.GOALS
     local brain = enemy.brain
     do
@@ -255,7 +290,7 @@ local function updateFlyingEnemy(ctx, gameState, enemy, player, target, hasLOS, 
                 targetDirX = (brain and brain.strafeDir or 1) * 0.55
             end
         elseif goal == G.INVESTIGATE_LAST_SEEN and brain and brain.lastSeenX ~= nil then
-            local invDx = WorldGrid.shortestHorizontalDistance(brain.lastSeenX, enemy.x)
+            local invDx = WorldGrid.shortestHorizontalDistance(brain.lastSeenX, enemy.x, ctx.world)
             targetDirX = invDx >= 0 and 1 or -1
         else
             -- Active patrol sweep when idle
@@ -311,7 +346,7 @@ local function updateFlyingEnemy(ctx, gameState, enemy, player, target, hasLOS, 
     handleTileCollisionDamage(ctx, gameState, player, enemy, contact, assets)
 
     enemy.aimAngle = solveEnemyAim(enemy, target, enemy.x, enemy.y - 12, dx, dy)
-    local wantFire = (goal == G.ENGAGE and target ~= nil and hasLOS and dist < 520)
+    local wantFire = (goal == G.ENGAGE and target ~= nil and hasLOS and (dist <= Constants.NN_SIGHT_RADIUS or (brain and target == brain.lastAttacker)))
     local fireRate = (enemy.baseShootCd and enemy.baseShootCd > 0) and enemy.baseShootCd or Constants.TARGET_HIT_INTERVAL
     AIController.updateWeaponWindup(enemy, wantFire, dt, fireRate, function()
         local pellets = enemy.pellets or 1
@@ -334,7 +369,7 @@ local function updateOmegaBoss(ctx, gameState, player, enemy, target, hasLOS, dx
     enemy.slamCd = (enemy.slamCd or 4) - dt
     enemy.aimAngle = solveEnemyAim(enemy, target, enemy.x, enemy.y - 56, dx, dy)
 
-    if target and hasLOS and enemy.shootCd <= 0 and dist < 700 then
+    if target and hasLOS and enemy.shootCd <= 0 and dist <= Constants.NN_SIGHT_RADIUS then
         local shotCount = enemy.phase == 1 and 3 or 5
         if fireEnemyVolley(ctx, enemy, enemy.x, enemy.y - 56, enemy.aimAngle, shotCount, 0.16, { 1.0, 0.25, 0.92 }, false) then
             enemy.shootCd = enemy.phase == 3 and 0.95 or (enemy.phase == 2 and 1.3 or 1.65)
@@ -356,30 +391,44 @@ local function updateOmegaBoss(ctx, gameState, player, enemy, target, hasLOS, dx
 end
 
 local function updateGroundEnemy(ctx, gameState, player, enemy, target, hasLOS, goal, dx, dy, dist, slowMult, dt, assets, sepVx)
-    if NNTrainer.campaignEnabled and NNTrainer.campaignWeights and not enemy.isBoss then
+    if NNTrainer.campaignEnabled and NNTrainer.campaignWeights and not enemy.isOmega then
         if not enemy.nnBrain or enemy.nnBrain.weights ~= NNTrainer.campaignWeights then
             enemy.nnBrain = NNEngine.newBrain(NNTrainer.campaignWeights)
             NNEngine.resetBrain(enemy.nnBrain)
         end
-        -- Ensure [F8] neural creatures match full 1920x1080 player-parity sight (+/-960 x +/-540 px)
+        -- Full 1920x1080 player-parity sight (+/-960 x +/-540 px) + immediate retaliation against recent attacker
         local nnTarget, nnHasLOS, nnDx, nnDy, nnDist = target, hasLOS, dx, dy, dist
-        if not nnTarget and player and (player.hp or 0) > 0 and Factions.canDamage(enemy, player) then
-            local pDx = WorldGrid.shortestHorizontalDistance(player.x, enemy.x)
-            local pDy = (player.y - (player.h or 52) * 0.5) - (enemy.y - (enemy.h or 52) * 0.5)
-            if math.abs(pDx) <= Constants.NN_SIGHT_HALF_W and math.abs(pDy) <= Constants.NN_SIGHT_HALF_H then
-                nnTarget = player
-                nnDx, nnDy = pDx, pDy
-                nnDist = math.sqrt(pDx * pDx + pDy * pDy)
-                nnHasLOS = AIPerception.hasLineOfSight(ctx.world, enemy.x, enemy.y - (enemy.h or 52) * 0.5, player.x, player.y - (player.h or 52) * 0.5)
+        if not nnTarget then
+            local cand = nil
+            local brain = enemy.brain
+            if brain and (brain.attackerTimer or 0) > 0 and brain.lastAttacker and (brain.lastAttacker.hp or 0) > 0 then
+                cand = brain.lastAttacker
+            elseif player and (player.hp or 0) > 0 and Factions.canDamage(enemy, player) then
+                local pDx = WorldGrid.shortestHorizontalDistance(player.x, enemy.x, ctx.world)
+                local pDy = (player.y - (player.h or 52) * 0.5) - (enemy.y - (enemy.h or 52) * 0.5)
+                if math.abs(pDx) <= Constants.NN_SIGHT_HALF_W and math.abs(pDy) <= Constants.NN_SIGHT_HALF_H then
+                    cand = player
+                end
+            end
+            if cand then
+                local cDx = WorldGrid.shortestHorizontalDistance(cand.x, enemy.x, ctx.world)
+                local cDy = (cand.y - (cand.h or 52) * 0.5) - (enemy.y - (enemy.h or 52) * 0.5)
+                nnTarget = cand
+                nnDx, nnDy = cDx, cDy
+                nnDist = math.sqrt(cDx * cDx + cDy * cDy)
+                nnHasLOS = AIPerception.hasLineOfSight(ctx.world, enemy.x, enemy.y - (enemy.h or 52) * 0.5, cand.x, cand.y - (cand.h or 52) * 0.5)
             end
         end
         local cmd, contact = NNTrainer.stepActorWithNN(ctx.world, enemy, ctx, nnTarget, nnHasLOS, nnDx, nnDy, nnDist, enemy.nnBrain, dt, { skipTimers = true, skipDamage = true })
         handleTileCollisionDamage(ctx, gameState, player, enemy, contact, assets)
-        local muzzleY = enemy.y + AIController.shoulderOffsetY(enemy)
-        local fireRate = (enemy.weapon and enemy.weapon.rate) or ((enemy.baseShootCd and enemy.baseShootCd > 0) and enemy.baseShootCd or Constants.TARGET_HIT_INTERVAL)
-        AIController.updateWeaponWindup(enemy, cmd.fire and nnTarget ~= nil, dt, fireRate, function()
-            return fireEnemyVolley(ctx, enemy, enemy.x, muzzleY, enemy.aimAngle, enemy.pellets or 1, 0.18, { 1.0, 0.3, 0.25 }, false)
-        end)
+        if not (enemy.aiBehavior == "melee_leap" or enemy.kind == "stalker") then
+            local muzzleY = enemy.y + AIController.shoulderOffsetY(enemy)
+            local fireRate = (enemy.weapon and enemy.weapon.rate) or ((enemy.baseShootCd and enemy.baseShootCd > 0) and enemy.baseShootCd or Constants.TARGET_HIT_INTERVAL)
+            AIController.updateWeaponWindup(enemy, cmd.fire, dt, fireRate, function()
+                local color = enemy.isBoss and { 1.0, 0.72, 0.2 } or { 1.0, 0.3, 0.25 }
+                return fireEnemyVolley(ctx, enemy, enemy.x, muzzleY, enemy.aimAngle, enemy.pellets or (enemy.isBoss and 3 or 1), 0.18, color, false)
+            end)
+        end
         return
     end
     local G = AIBrain.GOALS
@@ -452,9 +501,9 @@ local function updateGroundEnemy(ctx, gameState, player, enemy, target, hasLOS, 
             cmd.climbTargetX = target.x
             cmd.climbTargetY = target.y - (target.h or 32)
         end
-        cmd.fire = (canShoot and goal == G.ENGAGE and hasLOS and dist < 480)
+        cmd.fire = (canShoot and goal == G.ENGAGE and hasLOS and (dist <= Constants.NN_SIGHT_RADIUS or (brain and target == brain.lastAttacker)))
     elseif goal == G.INVESTIGATE_LAST_SEEN and brain and brain.lastSeenX ~= nil then
-        local invDx = WorldGrid.shortestHorizontalDistance(brain.lastSeenX, enemy.x)
+        local invDx = WorldGrid.shortestHorizontalDistance(brain.lastSeenX, enemy.x, ctx.world)
         cmd.moveDir = invDx >= 0 and 1 or -1
         cmd.speedScale = 0.75
         enemy.facing = cmd.moveDir
@@ -518,7 +567,7 @@ function CreatureAI.updateAll(ctx, gameState, player, dt, assets)
             enemy.burnTimer = 0
             enemy.burnDps = 0
 
-            local dx = WorldGrid.shortestHorizontalDistance(player.x, enemy.x)
+            local dx = WorldGrid.shortestHorizontalDistance(player.x, enemy.x, ctx.world)
             local dy = (player.y - 26) - (enemy.y - enemy.h * 0.5)
             local dist = math.sqrt(dx * dx + dy * dy)
 
@@ -528,8 +577,9 @@ function CreatureAI.updateAll(ctx, gameState, player, dt, assets)
             local target, hasLOS, tDx, tDy, tDist = enemy.brain:updatePerception(enemy, ctx, player, dt)
             local goal = enemy.brain:decide(enemy)
 
-            local wakeDist = (NNTrainer.campaignEnabled and NNTrainer.campaignWeights) and Constants.NN_SIGHT_RADIUS or 860
-            if dist <= wakeDist or target ~= nil or goal == AIBrain.GOALS.INVESTIGATE_LAST_SEEN then
+            local wakeDist = math.max(Constants.NN_SIGHT_RADIUS, 1150)
+            local recentlyHit = (enemy.brain and (enemy.brain.attackerTimer or 0) > 0)
+            if dist <= wakeDist or target ~= nil or goal == AIBrain.GOALS.INVESTIGATE_LAST_SEEN or recentlyHit then
                 enemy.animTime = enemy.animTime + dt * 6
                 local sepVx = AIBrain.computeAllySeparationX(enemy, ctx.enemies)
                 if enemy.flying then
@@ -546,7 +596,7 @@ function CreatureAI.updateAll(ctx, gameState, player, dt, assets)
                     if not other or (other.hp or 0) <= 0 or enemy.hp <= 0 or not Factions.canCollide(other, enemy) then
                         return
                     end
-                    local cdx = WorldGrid.shortestHorizontalDistance(other.x, enemy.x)
+                    local cdx = WorldGrid.shortestHorizontalDistance(other.x, enemy.x, ctx.world)
                     local cdy = (other.y - (other.h or 52) * 0.5) - (enemy.y - enemy.h * 0.5)
                     if math.abs(cdx) >= (enemy.w + (other.w or 24)) * Constants.BODY_COLLISION_OVERLAP_RATIO
                         or math.abs(cdy) >= (enemy.h + (other.h or 52)) * Constants.BODY_COLLISION_OVERLAP_RATIO then

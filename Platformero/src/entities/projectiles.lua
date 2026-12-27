@@ -48,7 +48,7 @@ local function checkHitEnemies(ctx, gameState, player, proj, assets)
     for i = 1, #enemies do
         local enemy = enemies[i]
         if enemy.hp > 0 and Factions.canDamage(proj, enemy) and not (proj.hitIds and proj.hitIds[enemy]) then
-            local dx = WorldGrid.shortestHorizontalDistance(proj.x, enemy.x)
+            local dx = WorldGrid.shortestHorizontalDistance(proj.x, enemy.x, ctx.world)
             local dy = proj.y - (enemy.y - enemy.h * 0.5)
             if math.abs(dx) < enemy.w * 0.5 + proj.r and math.abs(dy) < enemy.h * 0.5 + proj.r then
                 if proj.pierce then
@@ -71,7 +71,7 @@ local function checkHitPlayer(ctx, gameState, player, proj, assets)
     if not player or (player.hp or 0) <= 0 or not Factions.canDamage(proj, player) or (proj.hitIds and proj.hitIds[player]) then
         return false
     end
-    local dx = WorldGrid.shortestHorizontalDistance(proj.x, player.x)
+    local dx = WorldGrid.shortestHorizontalDistance(proj.x, player.x, ctx.world)
     local dy = proj.y - (player.y - player.h * 0.5)
     if math.abs(dx) >= player.w * 0.5 + proj.r or math.abs(dy) >= player.h * 0.5 + proj.r then
         return false
@@ -91,7 +91,7 @@ local function checkHitGuards(ctx, proj, assets)
     for i = 1, #guards do
         local guard = guards[i]
         if guard.hp > 0 and Factions.canDamage(proj, guard) and not (proj.hitIds and proj.hitIds[guard]) then
-            local dx = WorldGrid.shortestHorizontalDistance(proj.x, guard.x)
+            local dx = WorldGrid.shortestHorizontalDistance(proj.x, guard.x, ctx.world)
             local dy = proj.y - (guard.y - guard.h * 0.5)
             if math.abs(dx) < guard.w * 0.5 + proj.r and math.abs(dy) < guard.h * 0.5 + proj.r then
                 if proj.pierce then
@@ -150,7 +150,7 @@ function Projectiles.updateAll(ctx, gameState, player, dt, assets)
             local subDy = dispY / steps
 
             for _ = 1, steps do
-                proj.x = WorldGrid.wrapPixelX(proj.x + subDx)
+                proj.x = WorldGrid.wrapPixelX(proj.x + subDx, ctx.world)
                 proj.y = proj.y + subDy
 
                 if checkHitEnemies(ctx, gameState, player, proj, assets)
@@ -172,7 +172,7 @@ function Projectiles.updateAll(ctx, gameState, player, dt, assets)
                         break
                     elseif tid == Tiles.ID.BOUNCY_WALL and (proj.bounces or 0) < Constants.PROJECTILE_MAX_BOUNCES then
                         -- Perfectly elastic ricochet off Bouncy Wall
-                        local prevX = WorldGrid.wrapPixelX(proj.x - subDx)
+                        local prevX = WorldGrid.wrapPixelX(proj.x - subDx, ctx.world)
                         local prevY = proj.y - subDy
                         local prevTx = math.floor(prevX / Constants.TILE_SIZE)
                         local prevTy = math.floor(prevY / Constants.TILE_SIZE)
@@ -192,7 +192,7 @@ function Projectiles.updateAll(ctx, gameState, player, dt, assets)
                 -- Dynamic floating platform momentum transfer
                 if ctx.world and ctx.world.floatingPlatforms then
                     for _, plat in ipairs(ctx.world.floatingPlatforms) do
-                        local pdx = WorldGrid.shortestHorizontalDistance(proj.x, plat.x)
+                        local pdx = WorldGrid.shortestHorizontalDistance(proj.x, plat.x, ctx.world)
                         if math.abs(pdx) <= plat.w * 0.5 and proj.y >= plat.y and proj.y <= plat.y + plat.h then
                             local pm = proj.projMass or Constants.BALLISTIC_MASS
                             local invPlatM = 1 / math.max(1, plat.mass or Constants.FLOAT_PLAT_DEFAULT_MASS)

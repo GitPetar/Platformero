@@ -370,3 +370,72 @@ Both **enemies** and **planet-power chests** (`src/config/loot_tables.lua`, `src
 - **Zero Arbitrary Stats / Zero Magic Numbers**: Never hardcode per-creature HP, mass, attack charge, or movement speeds in `enemy_spawner.lua`, and never inflate HP or damage to "compensate" for low mass.
 - **Justified Multipliers Only**: Every creature is defined in `src/config/creatures.lua`. Any multiplier other than `1.0` MUST include a written `justification` right next to it (for example: *Probe: Has the advantage of flying, so `hpMult = 0.80`; small and light chassis, so `massMult = 0.70`*).
 - **Data-Driven New Creatures**: Adding a new entry to `Creatures.LIST` in `src/config/creatures.lua` automatically makes the new creature spawn on planets, use its configured AI & visual rig/tint, fight with equal-power scaling, and drop loot without touching any other code.
+
+---
+
+## v0.27.0 Addendum — Universal Continual-Learning Neural Architecture (`src/ai/`)
+
+### 1. RMSNorm Residual-Skip GRU Forward Pass (`14,372` float32 params)
+Dimensions: `NN_INPUT_SIZE = 116`, `NN_HIDDEN_SIZE = 44`, `NN_GRU_SIZE = 32`, `NN_OUTPUT_SIZE = 12`.
+
+$$
+z_1 = W_1 x + b_1, \qquad r_{\text{rms}} = \frac{1}{\sqrt{\frac{1}{H}\sum_{j=1}^{H} z_{1,j}^2 + 10^{-5}}}, \qquad h_1 = \tanh(z_1 \cdot r_{\text{rms}} \odot \gamma)
+$$
+
+$$
+z_t = \sigma(W_z [h_1; h_{t-1}] + b_z), \qquad r_t = \sigma(W_r [h_1; h_{t-1}] + b_r)
+$$
+
+$$
+\tilde{h}_t = \tanh(W_h [h_1; r_t \odot h_{t-1}] + b_h), \qquad h_t = (1 - z_t) \odot h_{t-1} + z_t \odot \tilde{h}_t
+$$
+
+$$
+y_t = \tanh(W_{\text{out}} h_t + W_{\text{skip}} x + b_{\text{out}})
+$$
+
+Exact parameter count:
+$$
+116\cdot 44 + 44 + 44 + 3\cdot((44+32)\cdot 32 + 32) + 12\cdot 32 + 12\cdot 116 + 12 = 14{,}372\;\text{floats}\;(57{,}488\;\text{bytes})
+$$
+
+### 2. Function-Preserving Cross-Patch Net2Net Migration (`NNEngine.migrateWeights`)
+When a future patch widens the hidden layer $H_{\text{old}} \to H_{\text{new}}$ with new rows zero-initialized ($z_{1,j}=0, \gamma_j=0$ for $j \ge H_{\text{old}}$), RMSNorm invariance holds by rescaling surviving gains:
+
+$$
+\gamma^{\text{new}}_j = \gamma^{\text{old}}_j \cdot \sqrt{\frac{H_{\text{old}}}{H_{\text{new}}}}
+$$
+
+Because $\sum_{j=1}^{H_{\text{new}}} z_{1,j}^2 = \sum_{j=1}^{H_{\text{old}}} z_{1,j}^2$, the normalized pre-activation matches identically on Frame 0 (measured `maxAbsDiff = 1.04e-07` for `v0.27 -> v0.28`). Newly added output biases default to $-0.65$ (safely below `NN_THRESH_UTILITY = 0.35`).
+
+### 3. Prior-Anchored Continual Learning (`--patch-train=N`)
+During post-patch fine-tuning relative to prior anchor weights $w_{\text{anchor}}$ (`NN_ANCHOR_DECAY = 0.004`, variance floor $\epsilon = 0.025$):
+
+$$
+w \leftarrow w - \eta \cdot \lambda_{\text{anchor}} (w - w_{\text{anchor}}) \pm \eta \cdot \frac{\hat{m}}{\sqrt{\hat{v}} + \epsilon}
+$$
+
+(`+` for ES ascent, `-` for DAgger replay descent). Non-regressing checkpoint promotion scores:
+
+$$
+\text{valScore} = \text{valFit} + 250 \cdot \text{valDmg} + 250 \cdot \text{valWin}
+$$
+
+### 4. Anti-Pacifist Timeout Penalty (Opt-In During ES Search)
+When `rewardOpts.antiPacifist == true` and both fighters survive to timeout (`NN_EPISODE_SECONDS = 11.0`):
+
+$$
+R_{\text{ap}} = R - \left(1 - \min(1,\, 2.5 \cdot f_{\text{dmg}})\right) \cdot 180
+$$
+
+Leaves `computeEpisodeReward` exact for unit test `#52d` when `antiPacifist` is unset.
+
+### 5. Coherent Neuro-Genetic Breeding (`NNEngine.breedWeights`, `NNEngine.breedGenome`)
+Per functional neuron/gate/output unit, draw $t = \operatorname{clip}(-{\alpha} + u(1 + 2\alpha),\, 0,\, 1)$ ($\alpha = 0.25$) and blend weights/traits as $c = t \cdot A + (1 - t) \cdot B + \xi$, with sparse Gaussian mutation (`mutationRate = 0.08`, `mutationSigma = 0.02` for weights; `0.06` for trait genomes clamped to `[0, 1]` drives and `[0.35, 2.50]` multipliers).
+
+### 6. Key `v0.27.0–v0.27.1` Neural & Sight Constants (`src/config/constants.lua`)
+- `NN_SIGHT_HALF_W = 960`, `NN_SIGHT_HALF_H = 540`, `NN_SIGHT_RADIUS = sqrt(960^2 + 540^2) ≈ 1101.45 px`
+- `AI_CREATURE_DETECT_RANGE = NN_SIGHT_RADIUS`, `GUARD_DETECT_RANGE = NN_SIGHT_RADIUS` (fair `1920x1080` viewport parity across rule-based & neural AI, plus immediate `recentAttacker` retaliation at any range)
+- `NN_INPUT_SIZE = 116`, `NN_HIDDEN_SIZE = 44`, `NN_GRU_SIZE = 32`, `NN_OUTPUT_SIZE = 12`
+- `NN_THRESH_JUMP = 0.20`, `NN_THRESH_CROUCH = 0.30`, `NN_THRESH_DROP = 0.40`, `NN_THRESH_GRAPPLE = 0.35`, `NN_THRESH_UTILITY = 0.35`
+- `NN_ANCHOR_DECAY = 0.004`, `NN_VAL_ARENAS = 8`, `NN_ES_PAIRS = 20`, `NN_EVAL_ARENAS = 4`, `NN_EPISODE_SECONDS = 11.0`

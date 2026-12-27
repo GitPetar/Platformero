@@ -10,7 +10,8 @@ function love.conf(t)
     t.window.vsync = 1
 
     for _, v in ipairs(arg or {}) do
-        if v == "--test" then
+        if v == "--test" or v == "--train" or v == "--distill" or v == "--patch-train"
+            or (type(v) == "string" and (v:match("^%-%-train%-gens=%d+$") or v:match("^%-%-distill%-epochs=%d+$") or v:match("^%-%-patch%-train=%d+$"))) then
             t.modules.window = false
             t.modules.graphics = false
             t.modules.audio = false

@@ -9,19 +9,34 @@ function WorldGrid.newByteGrid(width, height)
     return ffi.new("uint8_t[?]", width * height)
 end
 
-function WorldGrid.wrapTileX(tileX)
-    return tileX % Constants.WORLD_WIDTH_TILES
+function WorldGrid.wrapTileX(tileX, world)
+    local w = (world and world.W) or Constants.WORLD_WIDTH_TILES
+    if world and world.noWrap then
+        if tileX < 0 then return 0 elseif tileX >= w then return w - 1 else return tileX end
+    end
+    return tileX % w
 end
 
-function WorldGrid.wrapPixelX(pixelX)
-    return pixelX % Constants.WORLD_WIDTH_PIXELS
+function WorldGrid.wrapPixelX(pixelX, world)
+    local tilePx = (world and world.TILE) or Constants.TILE_SIZE
+    local pixelW = (world and world.W) and (world.W * tilePx) or Constants.WORLD_WIDTH_PIXELS
+    if world and world.noWrap then
+        if pixelX < 0 then return 0 elseif pixelX > pixelW then return pixelW else return pixelX end
+    end
+    return pixelX % pixelW
 end
 
--- Shortest signed horizontal distance from pointB to pointA on a wrapping planet.
-function WorldGrid.shortestHorizontalDistance(pointA, pointB)
-    local delta = (pointA - pointB) % Constants.WORLD_WIDTH_PIXELS
-    if delta > Constants.WORLD_HALF_WIDTH_PIXELS then
-        delta = delta - Constants.WORLD_WIDTH_PIXELS
+-- Shortest signed horizontal distance from pointB to pointA on a wrapping planet (or direct difference on bounded arenas).
+function WorldGrid.shortestHorizontalDistance(pointA, pointB, world)
+    if world and world.noWrap then
+        return pointA - pointB
+    end
+    local tilePx = (world and world.TILE) or Constants.TILE_SIZE
+    local pixelW = (world and world.W) and (world.W * tilePx) or Constants.WORLD_WIDTH_PIXELS
+    local halfW = pixelW * 0.5
+    local delta = (pointA - pointB) % pixelW
+    if delta > halfW then
+        delta = delta - pixelW
     end
     return delta
 end

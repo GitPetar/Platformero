@@ -21,16 +21,26 @@ local AIController = {}
 function AIController.newCommand()
     return {
         moveDir = 0,
+        moveY = 0,
         speedScale = 1.0,
         sepVx = 0,
         jump = false,
+        jumpHeld = false,
+        jumpPressed = false,
         crouch = false,
         dropThrough = false,
         wantClimb = false,
+        grappleHold = false,
+        grappleRelease = false,
+        tetherReel = nil,
+        tetherPump = 0,
+        gliderActive = nil,
+        allowHorizontalGrapple = false,
         climbTargetX = nil,
         climbTargetY = nil,
         aimAngle = 0,
         fire = false,
+        utility = false,
     }
 end
 
@@ -127,20 +137,95 @@ function AIController.executeGround(world, actor, cmd, dt, slowMult, groundAccel
         speed = speed * Constants.HUMANOID_CROUCH_SPEED_RATIO
     end
 
-    -- Exact same horizontal locomotion, crouch-bracing, recoil-slide & air-slingshot conservation as Player!
-    Physics.applyCreatureHorizontalMotor(actor, cmd.moveDir or 0, speed, dt, cmd.sepVx)
+    -- Tick wall-kick coyote window identically to PlayerMovement
+    actor.wallCoyote = math.max(0, (actor.wallCoyote or 0) - dt)
+    if actor.onGround then
+        actor.wallCoyote = 0
+    end
 
-    if cmd.jump and actor.onGround and not isCrouching then
-        actor.vy = -(actor.jumpVel or Constants.JUMP_SPEED_BASE)
+    -- Handle jump-release off taut grapple tether (exact Player parity!)
+    local jumpHeld = (cmd.jumpHeld or cmd.jump) and true or false
+    local jumpEdge = (cmd.jumpPressed ~= nil) and cmd.jumpPressed or (cmd.jump and not actor._prevJumpHeld)
+    actor._prevJumpHeld = jumpHeld
+    actor._jumpHeld = jumpHeld
+
+    local didTetherJump = false
+    if actor.tether and jumpEdge and (cmd.tetherReel or 0) <= 0 and (actor.tether.isTaut or actor.onGround) then
+        local jv = actor.jumpVel or Constants.JUMP_SPEED_BASE
+        actor.tether = nil
+        actor.aiGrappleTimer = 0
+        actor.aiGrappleCd = Constants.AI_GRAPPLE_COOLDOWN * 0.5
+        actor.vy = math.min(actor.vy or 0, 0) - jv * Constants.GRAPPLE_RELEASE_JUMP_FACTOR
         actor.onGround = false
+        didTetherJump = true
+    end
+
+    -- Exact same horizontal locomotion, crouch-bracing, recoil-slide & air-slingshot conservation as Player!
+    local canSwingPump = actor.tether ~= nil and (not actor.onGround) and (actor.tether.isTaut == true)
+    if not canSwingPump then
+        Physics.applyCreatureHorizontalMotor(actor, cmd.moveDir or 0, speed, dt, cmd.sepVx)
+    end
+
+    if not didTetherJump and not isCrouching then
+        if cmd.jump and actor.onGround then
+            -- Newton's 3rd Law: push dynamic floating platform downward on jump-off
+            if actor._standingPlatform then
+                local plat = actor._standingPlatform
+                local pMass = Physics.getMass(actor)
+                local platMass = math.max(1, plat.mass or Constants.FLOAT_PLAT_DEFAULT_MASS)
+                plat.vy = (plat.vy or 0) + (pMass * (actor.jumpVel or Constants.JUMP_SPEED_BASE)) / platMass
+                actor._standingPlatform = nil
+            end
+            actor.vy = -(actor.jumpVel or Constants.JUMP_SPEED_BASE)
+            actor.onGround = false
+        elseif jumpEdge and (actor.wallCoyote or 0) > 0 and (actor.wallTouchDir or 0) ~= 0 then
+            -- Energy-conserving Wall-Kick identical to PlayerMovement
+            local jv = actor.jumpVel or Constants.JUMP_SPEED_BASE
+            local hShare = Constants.WALL_KICK_HORIZONTAL_SHARE
+            actor.vx = -actor.wallTouchDir * jv * math.sqrt(hShare)
+            actor.vy = math.min(actor.vy or 0, -jv * math.sqrt(1 - hShare))
+            actor.wallCoyote = 0
+            actor.wallTouchDir = 0
+        end
     end
 
     AIController.updateTraversalPack(world, actor, cmd, dt)
     AIController.updateGrapple(world, actor, cmd, dt)
 
     local dropThrough = cmd.dropThrough and true or false
-    local contact = Physics.step(world, actor, dt, { dropThroughPlatforms = dropThrough })
-    FloatingPlatforms.resolveBody(world, actor, dt, dropThrough, false)
+    local contact = Physics.step(world, actor, dt, { dropThroughPlatforms = dropThrough, jumpHeld = jumpHeld })
+    FloatingPlatforms.resolveBody(world, actor, dt, dropThrough, jumpHeld)
+
+    -- Track mid-air wall touch for Wall-Kick & store proprioceptive contact feedback for neural sensors
+    if contact.hitWall and not actor.onGround and (contact.wallDir or 0) ~= 0 then
+        actor.wallTouchDir = contact.wallDir
+        actor.wallCoyote = Constants.WALL_KICK_COYOTE_SECONDS
+    end
+    actor._lastContact = contact
+    return contact
+end
+
+-- Executes a virtual flying movement command (Probes / aerial creatures) through unified Physics (0G).
+function AIController.executeFlying(world, actor, cmd, dt, slowMult)
+    local motorRatio = actor.motorMassRatio or ((actor.baseMass or Constants.MASS_BASE) / Physics.getMass(actor))
+    local maxSpeed = (actor.speed or Constants.WALK_SPEED_BASE) * (slowMult or 1.0)
+    local moveX = (cmd.moveDir or 0) * (cmd.speedScale or 1.0)
+    local moveY = (cmd.moveY or 0)
+    local targetVx = moveX * maxSpeed + (cmd.sepVx or 0)
+    Physics.accelerateTowardsX(actor, targetVx, Constants.CREATURE_FLY_ACCEL_X * motorRatio, dt)
+
+    local maxVy = Constants.CREATURE_FLY_MAX_VY * math.sqrt(motorRatio)
+    local targetVy = moveY * maxVy
+    local vyDiff = targetVy - (actor.vy or 0)
+    local maxVyStep = Constants.CREATURE_FLY_ACCEL_Y * motorRatio * dt
+    if math.abs(vyDiff) <= maxVyStep then
+        actor.vy = targetVy
+    else
+        actor.vy = (actor.vy or 0) + (vyDiff > 0 and maxVyStep or -maxVyStep)
+    end
+
+    local contact = Physics.step(world, actor, dt, { gravityOverride = 0 })
+    actor._lastContact = contact
     return contact
 end
 
@@ -173,7 +258,14 @@ function AIController.updateTraversalPack(world, actor, cmd, dt)
             actor.jetpacking = true
         end
     elseif pack.sub == "glider" then
-        if (actor.vy or 0) > (actor.jumpVel or Constants.JUMP_SPEED_BASE) * 0.65 then
+        local explicit = (cmd and cmd.gliderActive ~= nil)
+        local shouldGlide
+        if explicit then
+            shouldGlide = cmd.gliderActive
+        else
+            shouldGlide = (actor.vy or 0) > (actor.jumpVel or Constants.JUMP_SPEED_BASE) * 0.65
+        end
+        if shouldGlide then
             if Physics.applyGliderAerodynamics(actor, pack.liftCoeff, pack.dragCoeff) then
                 actor.gliding = true
             end
@@ -192,11 +284,36 @@ function AIController.updateGrapple(world, actor, cmd, dt)
 
     if actor.tether then
         actor.aiGrappleTimer = (actor.aiGrappleTimer or 0) + dt
+        if cmd and cmd.grappleRelease then
+            actor.tether = nil
+            actor.aiGrappleTimer = 0
+            actor.aiGrappleCd = math.min(Constants.AI_GRAPPLE_COOLDOWN, hook.cooldown or 0.55)
+            return
+        end
         local shoulderY = actor.y + AIController.shoulderOffsetY(actor)
-        local dx = WorldGrid.shortestHorizontalDistance(actor.tether.anchorX, actor.x)
+        local dx = WorldGrid.shortestHorizontalDistance(actor.tether.anchorX, actor.x, world)
         local dy = actor.tether.anchorY - shoulderY
         local dist = math.sqrt(dx * dx + dy * dy)
-        if dist <= Constants.GRAPPLE_MIN_ROPE_LENGTH + 18 or actor.aiGrappleTimer >= Constants.AI_GRAPPLE_MAX_DURATION then
+        local maxLen = hook.range or 300
+        -- Dynamic reel & tangential pendulum swing pumping from virtual controller (player parity!)
+        local reelCmd = (cmd and cmd.tetherReel)
+        if reelCmd ~= nil then
+            if reelCmd > 0 then
+                actor.tether.reelSpeed = (hook.pullSpeed or 420) * reelCmd
+            elseif reelCmd < 0 then
+                actor.tether.reelSpeed = (hook.pullSpeed or 420) * Constants.GRAPPLE_REEL_OUT_RATIO * reelCmd
+            else
+                actor.tether.reelSpeed = 0
+            end
+        end
+        if cmd and cmd.tetherPump and cmd.tetherPump ~= 0 and not actor.onGround and actor.tether.isTaut then
+            actor.tether.tangentialForce = cmd.tetherPump * (hook.swingForce or Constants.GRAPPLE_SWING_FORCE)
+        else
+            actor.tether.tangentialForce = 0
+        end
+        if dist > maxLen * Constants.GRAPPLE_SNAP_RANGE_MULT
+            or (reelCmd == nil and dist <= Constants.GRAPPLE_MIN_ROPE_LENGTH + 18)
+            or (reelCmd == nil and actor.aiGrappleTimer >= Constants.AI_GRAPPLE_MAX_DURATION) then
             actor.tether = nil
             actor.aiGrappleTimer = 0
             actor.aiGrappleCd = Constants.AI_GRAPPLE_COOLDOWN
@@ -212,22 +329,23 @@ function AIController.updateGrapple(world, actor, cmd, dt)
     local startY = (actor.y or 0) + AIController.shoulderOffsetY(actor)
     local targetX = cmd.climbTargetX or (startX + (actor.facing or 1) * 96)
     local targetY = cmd.climbTargetY or (startY - 140)
-    local aimAngle = math.atan2(targetY - startY, WorldGrid.shortestHorizontalDistance(targetX, startX))
+    local aimAngle = math.atan2(targetY - startY, WorldGrid.shortestHorizontalDistance(targetX, startX, world))
     local dirX, dirY = math.cos(aimAngle), math.sin(aimAngle)
-    if dirY > -0.20 then
+    if not (cmd and cmd.allowHorizontalGrapple) and dirY > -0.20 then
         dirY = -0.65
         local len = math.sqrt(dirX * dirX + dirY * dirY)
         dirX, dirY = dirX / len, dirY / len
     end
 
     local maxRange = hook.range or 300
+    local retractX, retractY, retractDist = nil, nil, nil
     for dist = 28, maxRange, 14 do
-        local px = WorldGrid.wrapPixelX(startX + dirX * dist)
+        local px = WorldGrid.wrapPixelX(startX + dirX * dist, world)
         local py = startY + dirY * dist
         local tx = math.floor(px / Constants.TILE_SIZE)
         local ty = math.floor(py / Constants.TILE_SIZE)
         local mode = WorldGrid.getGrappleMode(world, tx, ty)
-        if mode == "impact" or mode == "retract" then
+        if mode == "impact" then
             actor.tether = {
                 anchorX = px,
                 anchorY = py,
@@ -235,7 +353,7 @@ function AIController.updateGrapple(world, actor, cmd, dt)
                 length = dist,
                 minLength = Constants.GRAPPLE_MIN_ROPE_LENGTH,
                 maxLength = maxRange,
-                reelSpeed = hook.pullSpeed or 420,
+                reelSpeed = (cmd and cmd.tetherReel ~= nil) and ((hook.pullSpeed or 420) * cmd.tetherReel) or (hook.pullSpeed or 420),
                 pullForce = hook.pullForce or Constants.GRAPPLE_BASE_PULL_FORCE,
                 tangentialForce = 0,
                 damping = Constants.GRAPPLE_SWING_DAMPING,
@@ -244,7 +362,26 @@ function AIController.updateGrapple(world, actor, cmd, dt)
             actor.aiGrappleTimer = 0
             actor.onGround = false
             return
+        elseif mode == "retract" and not retractX then
+            retractX, retractY, retractDist = px, py, dist
         end
+    end
+    if retractX then
+        actor.tether = {
+            anchorX = retractX,
+            anchorY = retractY,
+            offsetY = AIController.shoulderOffsetY(actor),
+            length = retractDist,
+            minLength = Constants.GRAPPLE_MIN_ROPE_LENGTH,
+            maxLength = maxRange,
+            reelSpeed = (cmd and cmd.tetherReel ~= nil) and ((hook.pullSpeed or 420) * cmd.tetherReel) or (hook.pullSpeed or 420),
+            pullForce = hook.pullForce or Constants.GRAPPLE_BASE_PULL_FORCE,
+            tangentialForce = 0,
+            damping = Constants.GRAPPLE_SWING_DAMPING,
+            isTaut = true,
+        }
+        actor.aiGrappleTimer = 0
+        actor.onGround = false
     end
 end
 

@@ -142,9 +142,12 @@ function TestArenaGenerator.generate(assets)
     -- ZONE 7 (x = 148..164): SAFE COMBAT & STOMP TRAINING YARD
     -- =========================================================================
     fillBox(world, 148, ARENA_GROUND_Y, 164, ARENA_GROUND_Y, Tiles.ID.METAL)
-    -- Low divider wall so training enemies stay in Zone 7 until you jump over
-    fillBox(world, 148, ARENA_GROUND_Y - 4, 148, ARENA_GROUND_Y - 1, Tiles.ID.RUIN)
-    fillBox(world, 152, ARENA_GROUND_Y - 5, 160, ARENA_GROUND_Y - 5, Tiles.ID.CATWALK)
+    -- Jumpable 1-tile divider curb + flanking step catwalks so armored Zone 7 enemies climb out & fight back
+    fillBox(world, 148, ARENA_GROUND_Y - 1, 148, ARENA_GROUND_Y - 1, Tiles.ID.RUIN)
+    fillBox(world, 145, ARENA_GROUND_Y - 2, 147, ARENA_GROUND_Y - 2, Tiles.ID.CATWALK)
+    fillBox(world, 149, ARENA_GROUND_Y - 2, 151, ARENA_GROUND_Y - 2, Tiles.ID.CATWALK)
+    fillBox(world, 152, ARENA_GROUND_Y - 3, 160, ARENA_GROUND_Y - 3, Tiles.ID.CATWALK)
+    fillBox(world, 160, ARENA_GROUND_Y - 2, 162, ARENA_GROUND_Y - 2, Tiles.ID.CATWALK)
     world.spawnMarkers = {
         { x = 154 * tilePx, y = ARENA_GROUND_Y * tilePx, kind = "stalker" },
         { x = 160 * tilePx, y = ARENA_GROUND_Y * tilePx, kind = "raider" },

@@ -63,7 +63,7 @@ AIBrain.PROFILES = {
         leashWeight = 0.85,
     },
     guardian = {
-        detectRange = 640,
+        detectRange = Constants.NN_SIGHT_RADIUS,
         preferredRange = 240,
         retreatRange = 110,
         aggression = 0.88,
@@ -71,7 +71,7 @@ AIBrain.PROFILES = {
         leashWeight = 0.0,
     },
     boss = {
-        detectRange = 760,
+        detectRange = Constants.NN_SIGHT_RADIUS,
         preferredRange = 260,
         retreatRange = 130,
         aggression = 0.96,
@@ -121,6 +121,9 @@ function AIBrain:notifyDamagedBy(attacker)
     end
     self.lastAttacker = attacker
     self.attackerTimer = Constants.AI_THREAT_MEMORY_DURATION
+    self.lastSeenX = attacker.x
+    self.lastSeenY = attacker.y
+    self.memoryTimer = math.max(self.memoryTimer or 0, Constants.AI_THREAT_MEMORY_DURATION)
 end
 
 -- Runs Stage 1 (Sensors) & Stage 2 (Memory) for any creature.

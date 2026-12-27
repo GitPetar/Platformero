@@ -181,7 +181,23 @@ local function spawnFromDefinition(def, x, y, level, stats, rng, opts)
     enemy.animTime = isBoss and 0 or (rng:next() * 10)
     enemy.variant = rng:int(0, 1)
     enemy.powerRoll = opts.powerVariance or 1.0
-    return finalizeCreature(enemy, weapon, armor)
+    enemy = finalizeCreature(enemy, weapon, armor)
+    -- Ensure geared enemies never spawn with a weapon whose per-shot Charge exceeds their suit Charge pool
+    if weapon and (weapon.energy or 0) > enemy.maxEnergy * 0.90 then
+        local wSub = weapon.sub or "gun"
+        for attempt = 1, 16 do
+            local cand = ItemFactory.makeWeapon(itemSeed + attempt * 37, 1, 1.0, false, "ranged", wSub, level)
+            if (cand.energy or 0) <= enemy.maxEnergy * 0.90 then
+                weapon = cand
+                break
+            end
+        end
+        if (weapon.energy or 0) > enemy.maxEnergy * 0.90 then
+            weapon = ItemFactory.makeWeapon(itemSeed + 777, 1, 1.0, false, "ranged", wSub, math.max(1, math.floor(level * 0.5)))
+        end
+        enemy = finalizeCreature(enemy, weapon, armor)
+    end
+    return enemy
 end
 
 local function makeStandardEnemy(marker, distanceScale, rng)
