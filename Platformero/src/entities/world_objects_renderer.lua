@@ -9,6 +9,7 @@ local Constants = require("src.config.constants")
 local Fuels = require("src.config.fuels")
 local ItemsData = require("src.config.items_data")
 local WorldGrid = require("src.world.world_grid")
+local FloatingPlatforms = require("src.world.floating_platforms")
 local SkeletonRig = require("src.assets.skeleton_rig")
 local SkeletonRenderer = require("src.entities.skeleton_renderer")
 
@@ -280,7 +281,9 @@ local function drawSingleEnemy(enemy, assets, sx, sy, time)
         statusTint = enemy.tint
     end
 
-    local recovFrac = math.min(1, (enemy.shootAnimTimer or 0) / 0.26)
+    local recovFrac = math.min(1, (enemy.shootAnimTimer or 0) / math.max(0.05, enemy.shootAnimTotal or 0.26))
+    local windupFrac = ((enemy.windupTimer or 0) > 0 and (enemy.windupTotal or 0) > 0)
+        and math.max(0, math.min(1, 1 - (enemy.windupTimer / enemy.windupTotal))) or 0
     local aim = enemy.aimAngle or (enemy.facing == 1 and 0 or math.pi)
     local rig = enemy.visualRig or enemy.kind
 
@@ -289,11 +292,12 @@ local function drawSingleEnemy(enemy, assets, sx, sy, time)
         local pose = SkeletonRig.solveHumanoid({
             x = sx, y = sy, scale = 1.0, facing = enemy.facing,
             vx = enemy.vx, vy = enemy.vy, onGround = enemy.onGround,
+            crouching = enemy.crouching,
             aimAngle = aim, animTime = enemy.animTime, idleTime = time or 0,
-            recoveryFrac = recovFrac, hasWeapon = true, weapon = wpn,
+            windupFrac = windupFrac, recoveryFrac = recovFrac, hasWeapon = true, weapon = wpn,
         })
         SkeletonRenderer.drawHumanoid(pose, "raider", {
-            tint = statusTint, armorWeightRoll = 2.4, weapon = wpn, muzzleFlash = (enemy.shootAnimTimer or 0) > 0.18 and 0.06 or 0,
+            tint = statusTint, armorWeightRoll = 2.4, weapon = wpn, muzzleFlash = recovFrac > 0.65 and 0.06 or 0,
         })
     elseif rig == "guardian" then
         love.graphics.setColor(1.0, 0.82, 0.42, 0.20)
@@ -302,11 +306,12 @@ local function drawSingleEnemy(enemy, assets, sx, sy, time)
         local pose = SkeletonRig.solveHumanoid({
             x = sx, y = sy, scale = 1.16, facing = enemy.facing,
             vx = enemy.vx, vy = enemy.vy, onGround = enemy.onGround,
+            crouching = enemy.crouching,
             aimAngle = aim, animTime = enemy.animTime, idleTime = time or 0,
-            recoveryFrac = recovFrac, hasWeapon = true, weapon = wpn,
+            windupFrac = windupFrac, recoveryFrac = recovFrac, hasWeapon = true, weapon = wpn,
         })
         SkeletonRenderer.drawHumanoid(pose, "guardian", {
-            tint = statusTint, armorWeightRoll = 4.2, weapon = wpn, muzzleFlash = (enemy.shootAnimTimer or 0) > 0.18 and 0.07 or 0,
+            tint = statusTint, armorWeightRoll = 4.2, weapon = wpn, muzzleFlash = recovFrac > 0.65 and 0.07 or 0,
         })
     elseif rig == "boss" then
         local pose = SkeletonRig.solveArchitectBoss({
@@ -327,6 +332,15 @@ local function drawSingleEnemy(enemy, assets, sx, sy, time)
             animTime = enemy.animTime, aimAngle = aim,
         })
         SkeletonRenderer.drawDrone(pose, statusTint)
+    end
+
+    -- Readable pre-shot windup telegraph glint
+    if windupFrac > 0 then
+        local tx = sx + math.cos(aim) * 20
+        local ty = sy - (enemy.crouching and 20 or 32) + math.sin(aim) * 16
+        love.graphics.setColor(1.0, 0.45, 0.22, 0.35 + 0.55 * windupFrac)
+        love.graphics.circle("line", tx, ty, 3 + 7 * (1 - windupFrac))
+        love.graphics.circle("fill", tx, ty, 2 + 2.5 * windupFrac)
     end
 
     -- Elemental status shimmer (cryo frost ring)
@@ -416,13 +430,73 @@ local function drawProjectilesAndEffects(ctx, assets, cameraX, cameraY, screenWi
     end
 end
 
+
+local function drawSingleGuard(guard, sx, sy, time)
+    if guard.onGround then
+        love.graphics.setColor(0, 0, 0, 0.30)
+        love.graphics.ellipse("fill", sx, sy + 1, guard.w * 0.65, 4.5)
+    end
+    local statusTint = (guard.hitFlash or 0) > 0 and { 1.0, 0.55, 0.55 } or (guard.tint or { 0.38, 0.88, 1.0 })
+    local recovFrac = math.min(1, (guard.shootAnimTimer or 0) / math.max(0.05, guard.shootAnimTotal or 0.26))
+    local windupFrac = ((guard.windupTimer or 0) > 0 and (guard.windupTotal or 0) > 0)
+        and math.max(0, math.min(1, 1 - (guard.windupTimer / guard.windupTotal))) or 0
+    local aim = guard.aimAngle or (guard.facing == 1 and 0 or math.pi)
+    local wpn = guard.weapon or { kind = "ranged", sub = "gun", elemColor = { 0.40, 0.94, 1.0 } }
+    if guard.tether then
+        local tdx = WorldGrid.shortestHorizontalDistance(guard.tether.anchorX, guard.x)
+        local tdy = guard.tether.anchorY - (guard.y + (guard.tether.offsetY or -34))
+        love.graphics.setLineWidth(2)
+        love.graphics.setColor(0.42, 0.94, 1.0, 0.85)
+        love.graphics.line(sx, sy + (guard.tether.offsetY or -34), sx + tdx, sy + (guard.tether.offsetY or -34) + tdy)
+        love.graphics.setLineWidth(1)
+    end
+    if guard.jetpacking then
+        love.graphics.setColor(1.0, 0.62, 0.18, 0.85)
+        love.graphics.polygon("fill", sx - guard.facing * 8, sy - 20, sx - guard.facing * 14, sy - 4, sx - guard.facing * 4, sy - 6)
+    end
+    local pose = SkeletonRig.solveHumanoid({
+        x = sx, y = sy, scale = 1.0, facing = guard.facing,
+        vx = guard.vx, vy = guard.vy, onGround = guard.onGround,
+        crouching = guard.crouching,
+        aimAngle = aim, animTime = guard.animTime or 0, idleTime = time or 0,
+        windupFrac = windupFrac, recoveryFrac = recovFrac, hasWeapon = true, weapon = wpn,
+    })
+    SkeletonRenderer.drawHumanoid(pose, "raider", {
+        tint = statusTint,
+        armorWeightRoll = (guard.armor and guard.armor.weightRoll) or 2.8,
+        weapon = wpn,
+        muzzleFlash = recovFrac > 0.65 and 0.06 or 0,
+    })
+
+    -- Friendly Guard badge & cyan HP bar
+    local barW = 34
+    local bx = sx - barW * 0.5
+    local by = sy - guard.h - 14
+    local hpRatio = math.max(0, math.min(1, (guard.hp or 0) / math.max(1, guard.maxHP or 1)))
+    love.graphics.setColor(0.05, 0.09, 0.15, 0.85)
+    love.graphics.rectangle("fill", bx - 1, by - 1, barW + 2, 6, 2, 2)
+    love.graphics.setColor(0.24, 0.92, 0.96, 0.95)
+    love.graphics.rectangle("fill", bx, by, barW * hpRatio, 4, 1, 1)
+    love.graphics.setColor(0.58, 0.96, 1.0, 0.95)
+    love.graphics.printf("GUARD Lv." .. tostring(guard.level or 1), sx - 44, by - 13, 88, "center")
+end
+
 function WorldObjectsRenderer.drawAll(ctx, assets, cameraX, cameraY, screenWidth, screenHeight, time)
-    if ctx.world.isHub then
+    FloatingPlatforms.drawAll(ctx.world, cameraX, cameraY, screenWidth, screenHeight, time)
+    if ctx.world.isHub or ctx.world.isTestArena then
         drawHubInterior(ctx.world, assets, cameraX, cameraY, screenWidth, time)
     end
     drawPortals(ctx, cameraX, cameraY, screenWidth, time)
     drawChests(ctx, assets, cameraX, cameraY, screenWidth)
     drawLootDrops(ctx, cameraX, cameraY, screenWidth)
+
+    for _, guard in ipairs(ctx.guards or {}) do
+        local sx = worldToScreenX(guard.x, cameraX, screenWidth)
+        local sy = guard.y - cameraY
+        if sx > -120 and sx < screenWidth + 120 then
+            drawSingleGuard(guard, sx, sy, time)
+        end
+    end
 
     for _, enemy in ipairs(ctx.enemies) do
         local sx = worldToScreenX(enemy.x, cameraX, screenWidth)

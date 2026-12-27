@@ -16,6 +16,7 @@ local CATEGORIES = {
     { id = "weapon",  weight = 5, cap = 4 },
     { id = "armor",   weight = 3, cap = 3 },
     { id = "grapple", weight = 2, cap = 2 },
+    { id = "pack",    weight = 2, cap = 2 },
 }
 
 local function hashKey(str)
@@ -31,6 +32,8 @@ local function rollItemForCategory(catId, seed, threat)
         return ItemFactory.makeWeapon(seed, threat, nil, false)
     elseif catId == "armor" then
         return ItemFactory.makeArmor(seed, threat, nil)
+    elseif catId == "pack" then
+        return ItemFactory.makePack(seed, threat, nil, false)
     else
         return ItemFactory.makeGrappleHook(seed, threat, nil, false)
     end
@@ -42,7 +45,7 @@ function VendorStock.generateStock(seed, threatLevel, budgetOverride)
     local budget = budgetOverride or math.floor(Constants.VENDOR_BASE_BUDGET * math.pow(threat, 1.0) + 0.5)
     local remaining = budget
     local rng = Random.new(seed or 404)
-    local counts = { weapon = 0, armor = 0, grapple = 0 }
+    local counts = { weapon = 0, armor = 0, grapple = 0, pack = 0 }
     local items = {}
 
     for _ = 1, 24 do
@@ -80,7 +83,8 @@ function VendorStock.generateStock(seed, threatLevel, budgetOverride)
         else
             local fallback = chosen.id == "weapon" and ItemFactory.makeWeapon(itemSeed + 1, 1, 1.0, false)
                 or (chosen.id == "armor" and ItemFactory.makeArmor(itemSeed + 1, 1, 1.0)
-                or ItemFactory.makeGrappleHook(itemSeed + 1, 1, 1.0, false))
+                or (chosen.id == "pack" and ItemFactory.makePack(itemSeed + 1, 1, 1.0, false)
+                or ItemFactory.makeGrappleHook(itemSeed + 1, 1, 1.0, false)))
             local fbSticker = math.max(1, fallback.value or 60)
             if fbSticker <= remaining then
                 items[#items + 1] = fallback

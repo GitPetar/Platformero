@@ -43,7 +43,7 @@ function GameState.new(seed)
         },
         equipped = {
             armor = ItemFactory.makeArmor(seed + 22, 1, 1, "light", 1, 1.4),
-            grapple = ItemFactory.makeGrappleHook(seed + 55, 1, 1, false, "cable", 1),
+            grapple = ItemFactory.makeGrappleHook(seed + 55, 1, 1, false, "cable", 1, 3.0),
         },
         backpack = {
             { kind = "item", item = ItemFactory.makeWeapon(seed + 44, 1, 1, false, "ranged", "laser", 1, 3.0) },
@@ -187,7 +187,7 @@ function GameState.normalizeLoaded(state)
     if not state.weaponSlots[1] then
         state.weaponSlots[1] = ItemFactory.makeWeapon((state.seed or 1) + 11, 1, 1, false, "ranged", "gun", 1, 3.0)
     end
-    for _, slotName in ipairs({ "armor", "grapple" }) do
+    for _, slotName in ipairs({ "armor", "grapple", "pack" }) do
         state.equipped[slotName] = migrateItem(state.equipped[slotName])
     end
     for i = #state.backpack, 1, -1 do

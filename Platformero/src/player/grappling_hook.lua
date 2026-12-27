@@ -1,22 +1,23 @@
 -- =============================================================================
--- PENDULUM GRAPPLING HOOK (UNIFIED PHYSICS TETHER CONTROLLER)
--- Manages hook firing, raycast aim indicator, latching, and release.
--- All pendulum swing, winch reeling, and momentum conservation are simulated
--- by the unified Physics engine (src/world/physics.lua) via player.tether —
--- zero position teleportation, so canceling mid-pull preserves 100% momentum!
+-- PENDULUM GRAPPLING HOOK (v0.23.0 — IMPACT SOLID / RETRACT PLATFORM+BG / ENEMY)
+-- Hold Grapple [F] / Middle Mouse to extend; release to retract.
+--   - Solid walls latch ON IMPACT during extension.
+--   - Platforms (CATWALK) & Grapple-Anchor BG / Tree Trunks latch ON RETRACTION.
+--   - Living enemies can be grappled into a two-body Newtonian tether!
+-- All rope tension, winch reeling, and momentum conservation are simulated
+-- inside src/world/physics.lua (zero position teleportation).
 -- =============================================================================
 
 local Constants = require("src.config.constants")
+local Factions = require("src.config.factions")
 local WorldGrid = require("src.world.world_grid")
 local AssetLoader = require("src.assets.asset_loader")
 local Effects = require("src.entities.effects")
 
 local GrapplingHook = {}
 
-local SHOULDER_OFFSET_Y = -34
-
 local function playerShoulderPosition(player)
-    local offsetY = (player and player.crouching) and Constants.PLAYER_CROUCH_SHOULDER_Y or Constants.PLAYER_STANDING_SHOULDER_Y
+    local offsetY = (player and player.crouching) and Constants.HUMANOID_CROUCH_SHOULDER_Y or Constants.HUMANOID_STANDING_SHOULDER_Y
     return player.x, player.y + offsetY
 end
 
@@ -28,6 +29,7 @@ function GrapplingHook.reset(player)
     player.grapple.traveled = 0
     player.grapple.ropeLength = 0
     player.grapple.isTaut = false
+    player.grapple.targetBody = nil
 end
 
 function GrapplingHook.isLatched(player)
@@ -39,25 +41,62 @@ function GrapplingHook.release(player, giveJumpBoost, assets)
     if not grapple then return end
 
     local wasLatched = grapple.state == "latched"
+    local wasTaut = (player.tether and player.tether.isTaut) or grapple.isTaut
     grapple.state = "idle"
     grapple.traveled = 0
     grapple.isTaut = false
+    grapple.targetBody = nil
     player.tether = nil -- Velocity is untouched: 100% of winch & swing momentum carries through!
 
-    -- Slingshot release on Jump: keep ALL horizontal & upward momentum, plus a jump kick.
-    if wasLatched and giveJumpBoost then
-        -- Mass-scaled jump-off derived strictly from player.jumpVel (zero flat magic impulse).
-        player.vy = math.min(player.vy, -player.jumpVel * Constants.GRAPPLE_RELEASE_JUMP_FACTOR)
+    if wasLatched and giveJumpBoost and (wasTaut or player.onGround) then
+        player.vy = math.min(player.vy, 0) - player.jumpVel * Constants.GRAPPLE_RELEASE_JUMP_FACTOR
+        player.onGround = false
         player.jumpsUsed = 1
         AssetLoader.playSound(assets, "jump")
     end
+end
+
+local function attachTether(ctx, player, hookItem, anchorX, anchorY, assets, targetBody)
+    local grapple = player.grapple
+    local shoulderX, shoulderY = playerShoulderPosition(player)
+    local dx = WorldGrid.shortestHorizontalDistance(anchorX, shoulderX)
+    local dy = anchorY - shoulderY
+    local latchDist = math.sqrt(dx * dx + dy * dy)
+    local ropeLen = math.max(Constants.GRAPPLE_MIN_ROPE_LENGTH, math.min(hookItem.range, latchDist))
+
+    grapple.state = "latched"
+    grapple.tipX = anchorX
+    grapple.tipY = anchorY
+    grapple.ropeLength = ropeLen
+    grapple.isTaut = true
+    grapple.targetBody = targetBody
+    player.jumpsUsed = 0
+
+    player.tether = {
+        anchorX = anchorX,
+        anchorY = anchorY,
+        targetBody = targetBody,
+        offsetY = player.crouching and Constants.HUMANOID_CROUCH_SHOULDER_Y or Constants.HUMANOID_STANDING_SHOULDER_Y,
+        length = ropeLen,
+        minLength = Constants.GRAPPLE_MIN_ROPE_LENGTH,
+        maxLength = hookItem.range,
+        reelSpeed = 0,
+        pullForce = hookItem.pullForce or Constants.GRAPPLE_BASE_PULL_FORCE,
+        tangentialForce = 0,
+        damping = Constants.GRAPPLE_SWING_DAMPING,
+        isTaut = true,
+    }
+
+    Effects.spawnParticles(ctx, anchorX, anchorY, hookItem.color or { 0.4, 0.9, 1.0 }, 10, 140)
+    if ctx and ctx.onShake then ctx.onShake(3.0, 0.08) end
+    AssetLoader.playSound(assets, "grapple_latch")
 end
 
 function GrapplingHook.fireOrRelease(ctx, gameState, player, aimAngle, assets)
     local grapple = player.grapple
     local hookItem = gameState.equipped and gameState.equipped.grapple
 
-    if grapple.state == "latched" or grapple.state == "shooting" then
+    if grapple.state == "latched" or grapple.state == "shooting" or grapple.state == "retracting" then
         GrapplingHook.release(player, false, assets)
         return true
     end
@@ -81,6 +120,7 @@ function GrapplingHook.fireOrRelease(ctx, gameState, player, aimAngle, assets)
     grapple.dirY = math.sin(aimAngle)
     grapple.traveled = 0
     grapple.isTaut = false
+    grapple.targetBody = nil
     grapple.cooldown = hookItem.cooldown or 0.55
     player.tether = nil
 
@@ -88,29 +128,57 @@ function GrapplingHook.fireOrRelease(ctx, gameState, player, aimAngle, assets)
     return true
 end
 
--- Raycasts along aimAngle up to hookItem.range to find a valid solid/catwalk latch point.
+-- Raycasts along aimAngle up to hookItem.range to find a valid impact or retract latch point.
 function GrapplingHook.findAimAnchor(world, player, hookItem, aimAngle)
-    if not world or not hookItem then return nil, nil, false end
+    if not world or not hookItem then return nil, nil, false, nil end
     local startX, startY = playerShoulderPosition(player)
     local dirX, dirY = math.cos(aimAngle), math.sin(aimAngle)
     local step = 10
     local maxRange = hookItem.range or 300
+    local retractX, retractY = nil, nil
 
     for dist = 16, maxRange, step do
         local px = WorldGrid.wrapPixelX(startX + dirX * dist)
         local py = startY + dirY * dist
         local tx = math.floor(px / Constants.TILE_SIZE)
         local ty = math.floor(py / Constants.TILE_SIZE)
-        if WorldGrid.isSolid(world, tx, ty) or WorldGrid.isPlatform(world, tx, ty) then
-            return px, py, true
+        local mode = WorldGrid.getGrappleMode(world, tx, ty)
+        if mode == "impact" then
+            return px, py, true, "impact"
+        elseif mode == "retract" and not retractX then
+            retractX, retractY = px, py
         end
     end
-    return WorldGrid.wrapPixelX(startX + dirX * maxRange), startY + dirY * maxRange, false
+    if retractX then
+        return retractX, retractY, true, "retract"
+    end
+    return WorldGrid.wrapPixelX(startX + dirX * maxRange), startY + dirY * maxRange, false, nil
 end
 
-local function updateShooting(ctx, player, hookItem, dt, assets)
+local function findHitEnemy(ctx, player, tipX, tipY)
+    if not ctx or not ctx.enemies then return nil end
+    for _, enemy in ipairs(ctx.enemies) do
+        if enemy.hp and enemy.hp > 0 and Factions.canCollide(player, enemy) then
+            local dx = WorldGrid.shortestHorizontalDistance(tipX, enemy.x)
+            local dy = tipY - (enemy.y - (enemy.h or 32) * 0.5)
+            if math.abs(dx) <= (enemy.w or 24) * 0.65 and math.abs(dy) <= (enemy.h or 32) * 0.65 then
+                return enemy
+            end
+        end
+    end
+    return nil
+end
+
+local function updateShooting(ctx, player, hookItem, dt, input, assets)
     local grapple = player.grapple
     local world = ctx.world
+
+    -- Release grapple button while extending -> immediately start retraction!
+    if input and input.grappleDown == false then
+        grapple.state = "retracting"
+        return
+    end
+
     local subSteps = Constants.GRAPPLE_SUBSTEPS
     local stepDistance = (hookItem.launchSpeed * dt) / subSteps
 
@@ -119,40 +187,18 @@ local function updateShooting(ctx, player, hookItem, dt, assets)
         grapple.tipY = grapple.tipY + grapple.dirY * stepDistance
         grapple.traveled = grapple.traveled + stepDistance
 
+        -- Check enemy latch (two-body tether)
+        local hitEnemy = findHitEnemy(ctx, player, grapple.tipX, grapple.tipY)
+        if hitEnemy then
+            attachTether(ctx, player, hookItem, hitEnemy.x, hitEnemy.y - (hitEnemy.h or 32) * 0.5, assets, hitEnemy)
+            return
+        end
+
+        -- Solid walls latch ON IMPACT during extension; platforms & grapple-BG pass through until retraction
         local tileX = math.floor(grapple.tipX / Constants.TILE_SIZE)
         local tileY = math.floor(grapple.tipY / Constants.TILE_SIZE)
-
-        if WorldGrid.isSolid(world, tileX, tileY) or WorldGrid.isPlatform(world, tileX, tileY) then
-            local shoulderX, shoulderY = playerShoulderPosition(player)
-            local dx = WorldGrid.shortestHorizontalDistance(grapple.tipX, shoulderX)
-            local dy = grapple.tipY - shoulderY
-            local latchDist = math.sqrt(dx * dx + dy * dy)
-            local ropeLen = math.max(Constants.GRAPPLE_MIN_ROPE_LENGTH, math.min(hookItem.range, latchDist))
-
-            grapple.state = "latched"
-            grapple.ropeLength = ropeLen
-            grapple.isTaut = true
-            player.onGround = false
-            player.jumpsUsed = 0
-
-            -- Attach unified physics tether constraint (solved inside Physics.step)
-            player.tether = {
-                anchorX = grapple.tipX,
-                anchorY = grapple.tipY,
-                offsetY = player.crouching and Constants.PLAYER_CROUCH_SHOULDER_Y or Constants.PLAYER_STANDING_SHOULDER_Y,
-                length = ropeLen,
-                minLength = Constants.GRAPPLE_MIN_ROPE_LENGTH,
-                maxLength = hookItem.range,
-                reelSpeed = 0,
-                pullForce = hookItem.pullForce or Constants.GRAPPLE_BASE_PULL_FORCE,
-                tangentialForce = 0,
-                damping = Constants.GRAPPLE_SWING_DAMPING,
-                isTaut = true,
-            }
-
-            Effects.spawnParticles(ctx, grapple.tipX, grapple.tipY, hookItem.color or { 0.4, 0.9, 1.0 }, 10, 140)
-            if ctx.onShake then ctx.onShake(3.0, 0.08) end
-            AssetLoader.playSound(assets, "grapple_latch")
+        if WorldGrid.getGrappleMode(world, tileX, tileY) == "impact" then
+            attachTether(ctx, player, hookItem, grapple.tipX, grapple.tipY, assets, nil)
             return
         end
 
@@ -163,21 +209,45 @@ local function updateShooting(ctx, player, hookItem, dt, assets)
     end
 end
 
-local function updateRetracting(player, dt)
+local function updateRetracting(ctx, player, hookItem, dt, assets)
     local grapple = player.grapple
+    local world = ctx.world
     local shoulderX, shoulderY = playerShoulderPosition(player)
     local deltaX = WorldGrid.shortestHorizontalDistance(shoulderX, grapple.tipX)
     local deltaY = shoulderY - grapple.tipY
     local distance = math.sqrt(deltaX * deltaX + deltaY * deltaY)
-    local step = Constants.GRAPPLE_RETRACT_SPEED * dt
+    local totalStep = Constants.GRAPPLE_RETRACT_SPEED * dt
 
-    if distance <= step or distance < 12 then
+    if distance <= totalStep or distance < 12 then
         grapple.state = "idle"
         return
     end
 
-    grapple.tipX = WorldGrid.wrapPixelX(grapple.tipX + (deltaX / distance) * step)
-    grapple.tipY = grapple.tipY + (deltaY / distance) * step
+    local subSteps = math.max(1, math.ceil(totalStep / Constants.GRAPPLE_RETRACT_SUBSTEP_PX))
+    local step = totalStep / subSteps
+    local dirX = deltaX / distance
+    local dirY = deltaY / distance
+
+    for _ = 1, subSteps do
+        grapple.tipX = WorldGrid.wrapPixelX(grapple.tipX + dirX * step)
+        grapple.tipY = grapple.tipY + dirY * step
+
+        -- On retraction: snag platforms (CATWALK), Grapple-Anchor BG, Pillars, Giant Tree Trunks!
+        local tileX = math.floor(grapple.tipX / Constants.TILE_SIZE)
+        local tileY = math.floor(grapple.tipY / Constants.TILE_SIZE)
+        local mode = WorldGrid.getGrappleMode(world, tileX, tileY)
+        if mode == "retract" then
+            attachTether(ctx, player, hookItem, grapple.tipX, grapple.tipY, assets, nil)
+            return
+        end
+
+        -- Also snag enemies on the way back
+        local hitEnemy = findHitEnemy(ctx, player, grapple.tipX, grapple.tipY)
+        if hitEnemy then
+            attachTether(ctx, player, hookItem, hitEnemy.x, hitEnemy.y - (hitEnemy.h or 32) * 0.5, assets, hitEnemy)
+            return
+        end
+    end
 end
 
 local function updateLatchedControls(player, hookItem, input, assets)
@@ -188,22 +258,30 @@ local function updateLatchedControls(player, hookItem, input, assets)
         return false
     end
 
-    -- 1. Pressing Jump (not Up!) slingshot-releases the rope with full swing velocity!
+    -- Release if latched enemy died
+    if tether.targetBody and (tether.targetBody.hp or 0) <= 0 then
+        GrapplingHook.release(player, false, assets)
+        return false
+    end
+
+    if tether.targetBody then
+        grapple.tipX = tether.targetBody.x
+        grapple.tipY = tether.targetBody.y - (tether.targetBody.h or 32) * 0.5
+    end
+
     if input.jumpPressed and not input.up then
         GrapplingHook.release(player, true, assets)
         return true
     end
 
-    -- 2. Safety snap if player somehow gets far beyond max cable range
     local shoulderX, shoulderY = playerShoulderPosition(player)
     local dx = WorldGrid.shortestHorizontalDistance(shoulderX, tether.anchorX)
     local dy = shoulderY - tether.anchorY
-    if math.sqrt(dx * dx + dy * dy) > hookItem.range * 1.65 then
+    if math.sqrt(dx * dx + dy * dy) > hookItem.range * Constants.GRAPPLE_SNAP_RANGE_MULT then
         GrapplingHook.release(player, false, assets)
         return false
     end
 
-    -- 3. Feed winch & swing pump controls into the unified Physics tether constraint
     tether.pullForce = hookItem.pullForce or Constants.GRAPPLE_BASE_PULL_FORCE
     if input.up then
         tether.reelSpeed = hookItem.pullSpeed
@@ -214,12 +292,13 @@ local function updateLatchedControls(player, hookItem, input, assets)
     end
 
     local steerX = (input.right and 1 or 0) - (input.left and 1 or 0)
-    tether.tangentialForce = steerX * Constants.GRAPPLE_SWING_FORCE
+    local canSwingPump = (not player.onGround) and (tether.isTaut == true)
+    tether.tangentialForce = canSwingPump and (steerX * (hookItem.swingForce or Constants.GRAPPLE_SWING_FORCE)) or 0
 
-    -- Mirror live solver state back onto player.grapple for HUD & rope renderer
     grapple.ropeLength = tether.length
     grapple.isTaut = tether.isTaut
-    return true
+    -- Yield horizontal control back to normal ground/air PlayerMovement whenever grounded or slack!
+    return canSwingPump
 end
 
 function GrapplingHook.update(ctx, gameState, player, dt, input, assets)
@@ -239,10 +318,10 @@ function GrapplingHook.update(ctx, gameState, player, dt, input, assets)
     end
 
     if grapple.state == "shooting" then
-        updateShooting(ctx, player, hookItem, dt, assets)
+        updateShooting(ctx, player, hookItem, dt, input, assets)
         return false
     elseif grapple.state == "retracting" then
-        updateRetracting(player, dt)
+        updateRetracting(ctx, player, hookItem, dt, assets)
         return false
     elseif grapple.state == "latched" then
         return updateLatchedControls(player, hookItem, input, assets)
@@ -251,7 +330,6 @@ function GrapplingHook.update(ctx, gameState, player, dt, input, assets)
     return false
 end
 
--- Draws the subtle grapple range ring and live anchor lock-on reticle when ready.
 function GrapplingHook.drawAimIndicator(world, player, gameState, cameraX, cameraY, screenWidth, aimAngle, time)
     local grapple = player.grapple
     local hookItem = gameState.equipped and gameState.equipped.grapple
@@ -265,10 +343,9 @@ function GrapplingHook.drawAimIndicator(world, player, gameState, cameraX, camer
     local startSY = shoulderY - cameraY
     local range = hookItem.range or 300
 
-    local anchorX, anchorY, hasAnchor = GrapplingHook.findAimAnchor(world, player, hookItem, aimAngle)
+    local anchorX, anchorY, hasAnchor, anchorMode = GrapplingHook.findAimAnchor(world, player, hookItem, aimAngle)
     local isReady = (grapple.cooldown or 0) <= 0
 
-    -- Subtle dashed range ring around player shoulder
     local segments = 36
     local ringAlpha = hasAnchor and 0.22 or 0.10
     love.graphics.setColor(0.40, 0.90, 1.0, isReady and ringAlpha or 0.06)
@@ -287,15 +364,17 @@ function GrapplingHook.drawAimIndicator(world, player, gameState, cameraX, camer
         local hitSX = startSX + dx
         local hitSY = startSY + dy
         local pulse = 1 + 0.15 * math.sin((time or 0) * 8)
+        local isRetract = anchorMode == "retract"
+        local rCol, gCol, bCol = isRetract and 1.0 or 0.32, isRetract and 0.82 or 0.96, isRetract and 0.28 or 0.82
 
-        love.graphics.setColor(0.32, 0.96, 0.82, 0.24)
+        love.graphics.setColor(rCol, gCol, bCol, 0.24)
         love.graphics.line(startSX, startSY, hitSX, hitSY)
 
         local r = 8 * pulse
-        love.graphics.setColor(0.25, 1.0, 0.78, 0.28)
+        love.graphics.setColor(rCol, gCol, bCol, 0.28)
         love.graphics.circle("fill", hitSX, hitSY, r + 3)
         love.graphics.setLineWidth(2)
-        love.graphics.setColor(0.35, 1.0, 0.85, 0.95)
+        love.graphics.setColor(rCol, gCol, bCol, 0.95)
         love.graphics.polygon("line", hitSX, hitSY - r, hitSX + r, hitSY, hitSX, hitSY + r, hitSX - r, hitSY)
         love.graphics.circle("fill", hitSX, hitSY, 2.5)
         love.graphics.setLineWidth(1)
@@ -322,7 +401,6 @@ function GrapplingHook.draw(player, gameState, cameraX, cameraY, screenWidth)
     local ropeAngle = math.atan2(deltaY, deltaX)
     local currentDist = math.sqrt(deltaX * deltaX + deltaY * deltaY)
 
-    -- Compute slight catenary sag when the rope is slack
     local isTaut = (player.tether and player.tether.isTaut) or grapple.isTaut
     local ropeLen = (player.tether and player.tether.length) or grapple.ropeLength or currentDist
     local slack = (grapple.state == "latched" and not isTaut) and math.max(0, ropeLen - currentDist) or 0

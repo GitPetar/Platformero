@@ -37,8 +37,10 @@ local UIScreens = require("src.ui.ui_screens")
 local Session = require("src.game.session")
 local Interactions = require("src.game.interactions")
 local SmokeAndTests = require("src.game.smoke_and_tests")
+local NNTrainer = require("src.ai.nn_trainer")
 
 local session = nil
+local watchLab = nil
 local smokeState = { active = false, shotMode = false, previewMode = false, frames = 0 }
 
 -- =============================================================================
@@ -48,8 +50,13 @@ function love.load(args)
     math.randomseed(os.time())
 
     local runTests = false
+    local runTrain = false
+    local runWatch = false
     for _, arg in ipairs(args or {}) do
         if arg == "--test" then runTests = true end
+        if arg == "--train" then runTrain = true end
+        if arg == "--watch" then runWatch = true end
+        if arg == "--neural" then NNTrainer.campaignEnabled = true end
         if arg == "--smoke-render" then smokeState.active = true end
         if arg == "--shot" then smokeState.active = true; smokeState.shotMode = true end
         if arg == "--preview-shots" then smokeState.active = true; smokeState.previewMode = true end
@@ -60,6 +67,17 @@ function love.load(args)
         love.event.quit(0)
         return
     end
+    if runTrain then
+        NNTrainer.runHeadless(0)
+        love.event.quit(0)
+        return
+    end
+    if runWatch then
+        love.graphics.setDefaultFilter("nearest", "nearest")
+        watchLab = NNTrainer.newWatchLab()
+        return
+    end
+    NNTrainer.reloadCampaignPolicy()
 
     love.graphics.setDefaultFilter("nearest", "nearest")
     local assets = AssetLoader.buildAll()
@@ -107,6 +125,11 @@ local function handleHubTurboliftKey(key)
 end
 
 function love.keypressed(key)
+    if watchLab then
+        if key == "escape" then love.event.quit(0); return end
+        NNTrainer.handleWatchKey(watchLab, key)
+        return
+    end
     if not session then return end
 
     -- Controls / Keybinds modal captures keys first when open.
@@ -132,6 +155,19 @@ function love.keypressed(key)
     if key == "f5" then
         session:save()
         session:toast("Game Saved!")
+        return
+    end
+    if key == "f8" then
+        local ok, meta = NNTrainer.reloadCampaignPolicy()
+        if not ok then
+            session:toast("No trained ai_brain_v1.bin yet — run `love . --train` or `--watch`!")
+        else
+            NNTrainer.campaignEnabled = not NNTrainer.campaignEnabled
+            local label = NNTrainer.campaignEnabled
+                and string.format("AI Brain: NEURAL GRU (Gen %d, Stage %d)", meta.gen or 0, meta.stage or 1)
+                or "AI Brain: UTILITY (Rule-Based)"
+            session:toast(label)
+        end
         return
     end
 
@@ -163,6 +199,9 @@ function love.keypressed(key)
 
         local player = session.player
         local state = session.state
+        if session.suppressFireUntilRelease and not love.mouse.isDown(1) then
+            session.suppressFireUntilRelease = false
+        end
         if Keybinds.isActionKey(state, "interact", key) then
             Interactions.handleInteractKey(session)
         elseif Keybinds.isActionKey(state, "grapple", key) then
@@ -170,7 +209,8 @@ function love.keypressed(key)
         elseif Keybinds.isActionKey(state, "heal", key) then
             if state.stims > 0 and player.hp < player.maxHP then
                 state.stims = state.stims - 1
-                player.hp = math.min(player.maxHP, player.hp + math.floor(player.maxHP * 0.45))
+                PlayerStats.recalculate(state, player) -- drinking a stim immediately sheds its weight!
+                player.hp = math.min(player.maxHP, player.hp + math.floor(player.maxHP * Constants.STIM_HEAL_FRACTION))
                 session:toast("Used Health Stim!")
                 AssetLoader.playSound(session.assets, "cash")
             end
@@ -202,7 +242,10 @@ function love.mousepressed(x, y, button)
     end
 
     if button == 1 then
-        if UIButtons.handleClick(x, y) then return end
+        if UIButtons.handleClick(x, y) then
+            session.suppressFireUntilRelease = true
+            return
+        end
         if session.titleOpen or not session.state then return end
 
         if session:isMapActive() and not session.pauseOpen and not session.deathModal and not session.invOpen then
@@ -216,6 +259,7 @@ end
 function love.mousereleased(x, y, button)
     if session and button == 1 then
         session.mapDragging = false
+        session.suppressFireUntilRelease = false
     end
 end
 
@@ -230,6 +274,11 @@ end
 
 function love.wheelmoved(wx, wy)
     if not session or session.titleOpen or not session.state then return end
+    if session.invOpen or (session.state.location == "ship" and session.uiTab == "cargo") then
+        local maxScroll = math.max(0, #(session.state.backpack or {}) - Constants.BACKPACK_VISIBLE_ROWS)
+        session.backpackScroll = math.max(0, math.min(maxScroll, (session.backpackScroll or 0) - (wy > 0 and 1 or -1)))
+        return
+    end
     if session:isMapActive() and not session.pauseOpen and not session.deathModal and not session.invOpen then
         session.mapZoom = math.max(1.8, math.min(14, session.mapZoom * (wy > 0 and 1.15 or 0.87)))
     end
@@ -239,6 +288,10 @@ end
 -- LÖVE LIFECYCLE: UPDATE
 -- =============================================================================
 function love.update(dt)
+    if watchLab then
+        NNTrainer.updateWatchLab(watchLab, math.min(dt, 0.05))
+        return
+    end
     if not session then return end
     dt = math.min(0.05, dt)
 
@@ -281,10 +334,11 @@ function love.update(dt)
             up = Keybinds.isActionDown(state, "up"),
             down = Keybinds.isActionDown(state, "down"),
             jumpPressed = session.player._jumpQueued,
-            jumpHeld = Keybinds.isActionDown(state, "jump") or Keybinds.isActionDown(state, "up"),
+            jumpHeld = Keybinds.isActionDown(state, "jump"),
             grapplePressed = session.player._grappleQueued,
+            grappleDown = Keybinds.isActionDown(state, "grapple") or love.mouse.isDown(3),
             dash = Keybinds.isActionDown(state, "dash"),
-            fire = (not isHub) and love.mouse.isDown(1),
+            fire = (not isHub) and (not session.suppressFireUntilRelease) and love.mouse.isDown(1),
             alt = (not isHub) and love.mouse.isDown(2),
             aimAngle = aimAngle,
         }
@@ -303,6 +357,10 @@ end
 -- LÖVE LIFECYCLE: DRAW
 -- =============================================================================
 function love.draw()
+    if watchLab then
+        NNTrainer.drawWatchLab(watchLab)
+        return
+    end
     if not session then return end
     UIButtons.clear()
     local sw, sh = love.graphics.getDimensions()

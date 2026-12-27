@@ -189,11 +189,37 @@ ItemsData.GRAPPLE_TYPES = {
     },
 }
 
+-- Traversal Backpacks: Jetpack (burns Ship Jump Fuel LY for clutch thrust) & Glider (real aerodynamic lift)
+ItemsData.PACK_TYPES = {
+    {
+        id = "jetpack",
+        sub = "jetpack",
+        name = "Clutch Jetpack",
+        bulk = 4,
+        mass = 8,
+        thrustForce = Constants.JETPACK_THRUST_FORCE,
+        fuelPerSec = Constants.JETPACK_FUEL_LY_PER_SEC,
+        color = { 1.00, 0.58, 0.22 },
+    },
+    {
+        id = "glider",
+        sub = "glider",
+        name = "Aero Glider Wing",
+        bulk = 2,
+        mass = 4,
+        liftCoeff = Constants.GLIDER_LIFT_COEFF,
+        dragCoeff = Constants.GLIDER_INDUCED_DRAG_COEFF,
+        color = { 0.34, 0.92, 0.98 },
+    },
+}
+
 -- Loaner armory catalog (charged to Pixels or Debt; returned to armory on death)
 ItemsData.LOANER_CATALOG = {
-    { slotType = "weapon",  kind = "ranged", sub = "gun",   name = "Loaner Gun",        rent = 20 },
-    { slotType = "weapon",  kind = "ranged", sub = "laser", name = "Loaner Laser Gun",  rent = 35 },
-    { slotType = "grapple", kind = "cable",  sub = "cable", name = "Loaner Cable Hook", rent = 25 },
+    { slotType = "weapon",  kind = "ranged", sub = "gun",     name = "Loaner Gun",        rent = 20 },
+    { slotType = "weapon",  kind = "ranged", sub = "laser",   name = "Loaner Laser Gun",  rent = 35 },
+    { slotType = "grapple", kind = "cable",  sub = "cable",   name = "Loaner Cable Hook", rent = 25 },
+    { slotType = "pack",    kind = "pack",   sub = "jetpack", name = "Loaner Jetpack",    rent = 40 },
+    { slotType = "pack",    kind = "pack",   sub = "glider",  name = "Loaner Glider",     rent = 30 },
 }
 
 return ItemsData

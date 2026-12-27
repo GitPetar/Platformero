@@ -114,7 +114,13 @@ local function interactOnPlanet(session)
     for _, portal in ipairs(ctx.world.portals or {}) do
         if math.abs(WorldGrid.shortestHorizontalDistance(portal.x, player.x)) < 52
             and math.abs(portal.y - player.y) < 76 then
-            if not ctx.unlocked[portal.id] then
+            if portal.isArenaReset then
+                session:enterTestArena()
+                session:toast("Test Arena Reset & Vitals Restored!")
+            elseif portal.isArenaExit then
+                session.titleOpen = true
+                session:toast("Returned to Main Menu.")
+            elseif not ctx.unlocked[portal.id] then
                 ctx.unlocked[portal.id] = true
                 session:toast("Beam Portal Unlocked: " .. portal.label .. "!")
                 AssetLoader.playSound(session.assets, "portal")

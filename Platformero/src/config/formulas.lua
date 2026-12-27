@@ -244,16 +244,17 @@ end
 -- 4. Armor, Movement Work & Body Drag
 -- -----------------------------------------------------------------------------
 
--- Effective Armor Rating from Armor Quality, incoming Penetration, and Total Mass:
---   AR = AR_BASE * (TotalQ / (Pen + TotalQ)) * (TotalMass / MASS_BASE).
-function Formulas.armorRating(totalQuality, penetration, totalMass)
+-- Effective Armor Rating from Armor Quality, incoming Penetration, and Naked+Armor Mass ONLY:
+--   AR = AR_BASE * (TotalQ / (Pen + TotalQ)) * (nakedPlusArmorMass / MASS_BASE).
+-- NEVER pass weapon, grapple, pack, or backpack mass here!
+function Formulas.armorRating(totalQuality, penetration, nakedPlusArmorMass)
     local q = math.max(0, totalQuality or Constants.ARMOR_QUALITY_BASE)
     local pen = math.max(0, penetration or Constants.PENETRATION_BASE)
     local denom = pen + q
     if denom <= 0 then
         return 0
     end
-    return Constants.AR_BASE * (q / denom) * (math.max(MIN_MASS, totalMass or Constants.MASS_BASE) / Constants.MASS_BASE)
+    return Constants.AR_BASE * (q / denom) * (math.max(MIN_MASS, nakedPlusArmorMass or Constants.MASS_BASE) / Constants.MASS_BASE)
 end
 
 -- Equipped armor mass added at integer Gear Level L:

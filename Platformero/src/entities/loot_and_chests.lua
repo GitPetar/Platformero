@@ -12,6 +12,7 @@ local ShipFuel = require("src.galaxy.ship_fuel")
 local EnemySpawner = require("src.entities.enemy_spawner")
 local WorldGrid = require("src.world.world_grid")
 local Physics = require("src.world.physics")
+local PlayerStats = require("src.player.player_stats")
 local Effects = require("src.entities.effects")
 
 local LootAndChests = {}
@@ -72,6 +73,7 @@ function LootAndChests.updateLootDrops(ctx, gameState, player, dt, assets)
                 table.remove(ctx.loot, index)
             elseif drop.payload.kind == "stim" then
                 gameState.stims = gameState.stims + (drop.payload.amount or 1)
+                PlayerStats.recalculate(gameState, player) -- picked-up stims immediately add carry weight
                 Effects.spawnText(ctx, player.x, player.y - 54, "+1 Health Stim", { 1, 0.45, 0.55 })
                 Effects.spawnSpriteFx(ctx, "fxPickup", drop.x, drop.y - 8, 0.28, 1.3)
                 AssetLoader.playSound(assets, "cash")

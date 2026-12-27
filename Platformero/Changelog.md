@@ -1,3 +1,348 @@
+## v0.26.8 — Final Project + ML Sweep: 2x Charge Regen Fix, Deduplication, Zero Magic Numbers & Plain-English Docs
+- **Fixed 2x Neural Lab Charge Regen Bug (`src/ai/nn_trainer.lua`)**: Removed duplicate `agent:tickEnergy(dt)` / `opponent:tickEnergy(dt)` calls in `evaluateCandidate` and `updateWatchLab` (since `tickTimers(dt)` already ticks Charge once). Neural Lab fighters now regenerate Charge at exact `1.0x` campaign parity, verified by a new regression test in `smoke_and_tests.lua`.
+- **Deduplicated Training & Watch Lab Loop (`src/ai/nn_trainer.lua`)**: Extracted shared `NNTrainer.stepBoutTick(...)` so headless training and the live Watch Lab execute the exact same physics, firing, opponent curriculum, and reward-tracking code path.
+- **Hoisted All Remaining ML Magic Numbers (`src/config/constants.lua`, `nn_engine.lua`, `nn_sensors.lua`, `nn_trainer.lua`)**: Moved all velocity norms, action deadzones/thresholds, grapple aim scales, sparring bot ranges/jitter/speeds, validation arena count, EMA alpha, LR decay, and HoF pool limits into `constants.lua`.
+- **Plain-English Comments & Full Doc Sync (`nn_engine.lua`, `nn_sensors.lua`, `nn_trainer.lua`, `creature.lua`, `Alignment.md`, `TODO.md`)**: Added simple plain-English guides at the top of every ML module, fixed a stale `collision cooldown` comment in `creature.lua`, removed duplicate open bullets in `TODO.md`, and logged all `v0.25.14–v0.26.8` completed milestones.
+- **Logic Audit Confirmed**: Verified strict AR mass separation (`nakedPlusArmorMass` ONLY across every call site in `src/`), 0 `PLAYER_*`/`ENEMY_*`/`enemy_ai`/`damageEnemy` hits, and all 63/63 unit tests passing (`v0.26.8`).
+
+## v0.26.7 — Alignment & Sim-to-Real Bug Audit Fix Pass
+- **Fixed Dead Crouch Output in Neural Lab (`src/ai/nn_trainer.lua`)**: `spawnArenaFighter` now sets `tags = { canCrouch = true }` and `standingHeight = Constants.HUMANOID_STANDING_HEIGHT` so neural agents can physically crouch during training to duck headshots and brace 2.5x ballistic recoil.
+- **Fixed Campaign `[F8]` 1920x1080 Sight Parity (`src/entities/creature_ai.lua`)**: Expanded neural creature wake radius to `Constants.NN_SIGHT_RADIUS` (~1101 px) and wired on-screen player target visibility (`+/-960 x +/-540 px`) when `[F8]` neural mode is active.
+- **Zero Residual `ENEMY_*` / `PLAYER_*` / `damageEnemy` Drift**: Renamed `LootTables.ENEMY_PROFILES` -> `LootTables.CREATURE_PROFILES` (`loot_tables.lua`, `loot_budget.lua`), `damageEnemyFn` -> `damageCreatureFn` (`player_combat.lua`), and fixed stale `PLAYER_CROUCH_HEIGHT` assertion text (`smoke_and_tests.lua`).
+- **Watch Lab & Docs Sync (`src/ai/nn_trainer.lua`, `Alignment.md`)**: Removed throwaway initial arena build in `newWatchLab`, added `VAL` readout to the Watch Lab HUD, and updated `Alignment.md` to reflect `v0.25.16` non-overhead collision cushioning and the `v0.26.6` `12,225`-param Residual GRU architecture.
+- **Verification**: All 63/63 unit tests passing (`v0.26.7`) and mechanical alignment scan confirmed 0 stale `PLAYER_*`/`ENEMY_*`/`enemy_ai`/`damageEnemy` references across `src/`.
+
+## v0.26.6 — Residual Sensor-to-Output Skip, Paired Box-Muller, O(1) Raycast LUT & Held-Out Validation
+- **Residual Sensor-to-Output Skip Connection (`src/ai/nn_engine.lua`)**: Added a direct `72 -> 9` (`648`-param) linear skip path (`out = tanh(wOut*h + wSkip*inp + bOut)`, `12,225` total params, ~49 KB checkpoint) so aiming, hazard-jumping, and projectile-dodging reflexes learn in 1 hop while the GRU handles temporal memory, leading, and tactics. Added smooth inverse-time LR decay (`0.02 / (1 + gen * 0.0005)`) for fast early takeoff and stable long-run convergence.
+- **2x Faster ES Sampling & O(1) Vision Raycasts (`src/ai/nn_engine.lua`, `src/ai/nn_sensors.lua`)**: Replaced single-sample Box-Muller with paired Box-Muller (2 Gaussians per `log`/`sqrt`) in `sampleCandidate` and `applyESUpdate`, and precomputed an O(1) `TILE_CLASS` lookup table for the 16-ray viewport sensor loop.
+- **Balanced L/R Spawn Parity & Realistic Curriculum (`src/ai/nn_trainer.lua`)**: Enforced strict Left/Right spawn parity across the 2 CRN arenas (`Arena 0`: L->R, `Arena 1`: R->L) so every ES gradient is horizontally symmetric; added deterministic Stage 1/2 sparring bot aim sway (`0.14 rad` / `0.04 rad`) to smooth early combat learning.
+- **6-Arena Held-Out Validation & AdamW Step Persistence (`src/ai/nn_trainer.lua`, `src/ai/nn_engine.lua`)**: Added `NNTrainer.evaluateValidation(opt)` every 10 gens (3 L->R + 3 R->L fixed held-out arenas) to track unbiased `valFit`/`valDmg`/`valWin` and update `opt.best` strictly on real generalization gains; persisted `opt.step` and `valFit` in checkpoints.
+- **Verification**: All 63/63 unit tests passing (`v0.26.6`); 30-gen headless benchmark showed monotonic held-out validation climb (`-72.1 -> -4.3 -> +8.3`) with `0%` benchmark deaths from Gen 20 onward.
+
+## v0.26.5 — 2.6x Faster Compact GRU, Aspect-Ratio-True Aim Sensors & Checkpoint NaN/Inf Safety
+- **Compact High-SNR Recurrent Brain (`src/config/constants.lua`, `src/ai/nn_engine.lua`)**: Trimmed `72 -> 64 -> GRU 64 -> 9` (`30,025` params) to `72 -> 48 -> GRU 32 -> 9` (`11,577` params, ~46 KB checkpoint) — 2.6x faster forward passes and 2.6x higher ES gradient SNR. Reinvested speed into `NN_ES_PAIRS = 24` (96 rollouts/gen), `NN_ES_SIGMA = 0.05`, and `NN_ES_LR = 0.012`. Head-to-head 30-gen benchmark on 8 unseen arenas jumped from `4.1%` dmg / `0%` wins to `9.7%` dmg / `13%` wins.
+- **Aspect-Ratio-True Unit Target Direction (`src/ai/nn_sensors.lua`)**: Replaced 16:9-stretched `(dx/960, dy/540)` in `inp[18..19]` with scale-invariant unit direction `(dx/dist, dy/dist)` (strictly zeroed when outside the `1920x1080` screen), making target aiming a clean linear map while preserving full distance in `inp[22]`.
+- **Stability & Checkpoint Safety (`src/ai/nn_engine.lua`, `src/ai/nn_trainer.lua`)**: Added zero-variance tie-skip guard in `applyESUpdate`, switched `opt.best` tracking to smooth multi-generation `opt.emaFit` (preventing single-arena flukes), and added `finiteOr()` sanitization in `saveCheckpoint` so `-inf`/`NaN` can never corrupt `ai_brain_v1_meta.lua`.
+- **Verification**: All 63/63 unit tests passing (`v0.26.5`).
+
+## v0.26.4 — S-Tier Patch-Proof ML Reward Architecture, Auto-Annealing & League Self-Play
+- **Projectile Closest-Approach Aiming Funnel (`src/ai/nn_trainer.lua`, `src/config/constants.lua`)**: Replaced uncapped `+1` per-shot spam with a smooth physics gradient tracking each missed projectile's minimum approach distance to the opponent (`+2.0 * (1 - minDist/250)` divided by pellet count, capped at `+15`/ep). Works under any future gravity, drag, or weapon-speed patch with zero hardcoded angle assumptions.
+- **Potential-Based Hunting (PBRS)**: Added mathematically un-hackable telescoping potential `Φ(end) - Φ(start)` (`+4/100px`, capped `±20`) strictly outside `500 px` combat range (zero bias inside `500 px`, never penalizes long-range kills).
+- **Capped Air+Ground Exploration & Effective Grapple Displacement**: Rewarded every unique visited grid tile including air (`+2`/tile, capped at `+36`/ep) and effective tethered grapple swings displacing `>= 128 px` (`+2`/swing, capped at `+12`/ep, immune to attach/detach click spam).
+- **Competence-Gated Auto-Annealing & Adaptive Death Penalty**: Shaping automatically scales `1.0 -> 0.0` as rolling `emaDmgFrac -> 75%` (and wakes back up if a future patch temporarily hurts accuracy). Death penalty ramps from `-400` (positive-EV early combat) to `-800` (full survival priority) between `25%` and `65%` rolling win rate. Gated `+400` kill credit on `>= 5%` actual damage dealt so opponent pit suicides no longer inject fake `+400` noise.
+- **Centered Gen-0 Action Thresholds & Stage 3 League Self-Play (`src/ai/nn_sensors.lua`, `src/ai/nn_trainer.lua`, `src/ai/nn_engine.lua`)**: Centered `fire` (`> 0.0`), `jump` (`> 0.10`), and `wantClimb` (`> 0.15`) so Gen-0 networks fire, jump, and grapple immediately; upgraded Stage 3 to deterministic CRN League Self-Play (50% latest self / 35% Hall-of-Fame / 15% scripted bot); persisted `emaDmgFrac` & `emaWinRate` in checkpoints and Watch Lab HUD.
+- **Verification**: All 63/63 unit tests passing; empirically verified 15-generation headless LuaJIT benchmark (clean early combat hits by Gen 5, zero NaNs, zero suicide-kill noise).
+
+## v0.26.3 (Pro-Grade ML Engine + CreatureAI Rename)
+- **Renamed `src/entities/enemy_ai.lua` → `src/entities/creature_ai.lua` (`CreatureAI`, `CreatureAI.damageCreature`)**: Aligns module naming with the universal `Player == Creature` architecture across all callers (`projectiles.lua`, `world_simulator.lua`, `nn_trainer.lua`, `smoke_and_tests.lua`).
+- **Fixed Campaign `[F8]` Double-Damage & Double-Timer Bug (`src/entities/creature_ai.lua`, `src/ai/nn_trainer.lua`)**:
+  - `NNTrainer.stepActorWithNN` now accepts `{ skipTimers, skipDamage }` so `[F8]` neural campaign enemies no longer tick timers twice or take 2× wall/fall/ceiling/hazard damage, and now fire at their real equipped weapon rate.
+- **Faster, More Stable Deep GRU + OpenAI ES (`src/ai/nn_engine.lua`, `src/ai/nn_trainer.lua`, `src/config/constants.lua`)**:
+  - Switched optimizer to **AdamW** (decoupled weight decay) to prevent weight drift over 10,000+ generations.
+  - Initialized GRU update-gate bias `bz = -1.0` for smooth temporal memory from Gen 0, precomputed `rh = rGate * h` once per tick in `NNEngine.forward`, and reused zero-allocation FFI scratch brains across headless ES rollouts.
+  - Upgraded to **Multi-Arena Common Random Numbers (`NN_EVAL_ARENAS = 2`)** so every ES candidate is averaged across 2 distinct randomized arenas per generation (64 rollouts/gen, 2× cleaner gradients), and persisted `emaFit` & `stageGens` in checkpoint metadata.
+- **Upgraded Live Watch Lab HUD (`src/ai/nn_trainer.lua`)**:
+  - Added live bout telemetry (`Score`, `Dealt`, `Taken`, `Tiles`, `Shots`, `Time`, `EMA`, `Arena Lv`, `GUN/LASER` tags), fixed Stage 1 `"BOT (SLOW)"` label, and added a **`[V]` toggle** rendering the agent's 16 live `1920×1080` vision rays color-coded by tile category.
+
+## v0.26.2 (Watch Lab Reset Closure Bugfix)
+- **Fixed `R`-Key Reset Closure Bug (`src/ai/nn_trainer.lua`)**:
+  - `resetDemoEpisode()` inside `NNTrainer.newWatchLab()` previously captured the initial local `opt` variable instead of reading `lab.opt`. Pressing `R` replaced `lab.opt`, leaving `resetDemoEpisode()` permanently stuck on the old `opt.gen` (same arena every bout) and old `opt.mean` (identical bot behavior every bout). Now reads `lab.opt` live on every reset and saves `lab.opt.mean` on `S`.
+- **Tests (`src/game/smoke_and_tests.lua`)**: Added regression test verifying `handleWatchKey(wLab, "r")` rebinds `lab.agentNN.weights` to the new `lab.opt.mean` and rolls fresh arenas as `lab.opt.gen` advances (`63/63` passing).
+
+## v0.26.1 (Critical ML Training Fixes: ES Policy Bug, CRN Arenas & Exploration/Shooting Nudges)
+- **Fixed Frozen-Brain Bug (`src/ai/nn_engine.lua`, `src/ai/nn_trainer.lua`)**:
+  - Previously, `saveCheckpoint` and `--watch` used `opt.best` (which froze onto a single lucky early-generation rollout outlier and even sampled `opt.mean` *after* Adam mutated it). Now OpenAI ES saves and watches **`opt.mean`** (the true trained policy) and tracks `opt.best` by highest `meanFit`.
+- **Fixed Cross-Arena Rank Noise (`src/ai/nn_trainer.lua`)**:
+  - Switched each ES generation to **Common Random Numbers (CRN)**: all 16 antithetic pairs within a generation compete on the exact same randomized arena/gear seed (with a brand-new random arena every generation), so centered rank-shaping compares brains fairly instead of easy-vs-hard arena luck.
+  - Added a 30-gen rolling EMA guard (`opt.emaFit`) so a single fluke arena cannot prematurely skip Stage 1 or Stage 2.
+- **Added Exploration & Shooting Nudges (`src/config/constants.lua`, `src/ai/nn_trainer.lua`)**:
+  - `Constants.NN_REWARD_NEW_TILE = 1` (`+1` per newly visited tile per episode) and `Constants.NN_REWARD_SHOT_FIRED = 1` (`+1` per shot fired) to break early stand-still local optima and nudge agents to explore and shoot.
+
+## v0.26.0 (Machine Learning: Full Domain Randomization, Fair 1920x1080 Vision & Anchored Rewards)
+- **Fair Player-Parity Vision (`src/ai/nn_sensors.lua`, `src/config/constants.lua`)**:
+  - Expanded sensor vector to **72 normalized inputs** (`72 -> Dense 64 -> GRU 64 -> 9`, `30,025` float32 params) strictly bounded to the `1920x1080` screen viewport (`NN_SIGHT_HALF_W = 960`, `NN_SIGHT_HALF_H = 540`, diagonal `NN_SIGHT_RADIUS ≈ 1101.45 px`).
+  - Removed all non-player cheats (off-screen target coordinates, scripted `AIBrain` last-seen memory, and `AIPerception.senseGroundTerrain` cliff/hazard cheat flags).
+  - Added full player-HUD awareness (ballistic vs. laser weapon flag, fire readiness, charge affordability, windup telegraph, mass ratio, aim sin/cos), **16-direction raycasts** out to screen edges distinguishing solid/hazard/catwalk/physics tiles, and **3 nearest on-screen projectiles** normalized by `NN_PROJ_VEL_NORM = 1500` so `1,316 px/s` slugs never saturate.
+- **Full Domain Randomization & Exact Physics Fidelity (`src/ai/nn_trainer.lua`)**:
+  - `NNTrainer.buildArenaWorld(seed)` now procedurally randomizes `planetLevel` (`1..15`), terrain hills/valleys, hazard pits, cover pillars, catwalks, trees, physics tiles (`BOUNCY_WALL`, `ICE`, `MAG_RAIL`, `GRAV_PULL/PUSH_WALL`, `BRITTLE_ROCK`), floating platforms, and spawns (deterministic per `episodeSeed` so antithetic `+eps / -eps` pairs face identical worlds).
+  - `spawnArenaFighter` now uses canonical `Constants.HP_BASE` / `Constants.MASS_BASE` and randomizes level-matched stat tokens, ballistic/laser weapons, armor, glider, and grapple.
+  - Upgraded `stepArenaProjectiles` to full swept sub-stepping (zero tunneling), real kinetic impact energy (`Physics.projectileEnergyFromSpeed`), and `PROJECTILE_MIN_SPEED` despawn; upgraded Stage 1/2 sparring bot to use real weapon muzzle speed & gravity.
+- **Exact User Reward Function (`NNTrainer.computeEpisodeReward`)**:
+  - `-100 * (dmgTaken / maxHP)` (`-1` per `-1 HP` at 100 HP), `+200 * (dmgDealt / oppMaxHP)` (`+2` per `-1 enemy HP` at 100 HP), `-800` death, `+400` kill, `-1` per second elapsed — unified across all 3 curriculum stages.
+- **Verification**: All **63/63** unit tests pass (including off-screen invisibility, randomized arena variance, and exact reward checks); headless LuaJIT benchmark runs at **~0.39s / generation** (`16` antithetic pairs = `32` rollouts/gen).
+
+## v0.25.16 (Universal Non-Overhead Collision Cushioning & DAMAGE_PER_JOULE = 0.000003)
+- **Universal Non-Overhead Collision Cushioning (`creature.lua`, `world_simulator.lua`, `enemy_ai.lua`, `guard_ai.lua`, `nn_trainer.lua`)**:
+  - Added canonical `Creature:getCollisionCushionSpeed()` (`jumpVel * SAFE_LANDING_JUMP_MULT`) shared by Player, Enemies, Omega Boss, Hub Guards, and Neural Lab fighters.
+  - All non-overhead collisions — **floors, walls, and side creature-to-creature rams** — are now cushioned by each creature's bracing cushion speed.
+  - **Overhead impacts** — **ceiling slams** and **getting stomped on the head** — remain un-cushioned (`safeSpeed = 0`).
+- **Kinetic Damage Scaling (`src/config/constants.lua`)**:
+  - Raised `Constants.DAMAGE_PER_JOULE` from `0.000002` -> `0.000003` (+50% bullet & high-speed excess-energy damage; Lv.1 geared ballistic TTK now lands at ~1.80s @ 0 px / ~2.91s @ 480 px / ~4.04s @ 960 px).
+- **Tests (`src/game/smoke_and_tests.lua`)**: Added test #63 verifying `DAMAGE_PER_JOULE = 0.000003`, `Creature:getCollisionCushionSpeed()`, cushioned wall/floor/side impacts, and un-cushioned overhead impacts (`63/63` passing).
+
+## v0.25.15 (Simulated Ballistic & Laser Range Rebalance — Option 3)
+- **Simulation-Calibrated Projectile Constants (`src/config/constants.lua`)**:
+  - `Constants.JOULES_PER_CHARGE = 750000` (down from `1000000`; `DAMAGE_PER_JOULE = 0.000002` unchanged so wall damage stays safe).
+  - `Constants.BALLISTIC_MASS = 27`, `Constants.BALLISTIC_DRAG_COEFF = 0.0005` (grounded muzzle speed ~1,313 px/s, max arc range ~978 px under `GRAVITY = 1140`, ~66.6% KE retained at 400 px -> ~24.4 HP / ~4.1 hits at mid-range).
+  - `Constants.LASER_MASS = 30`, `Constants.LASER_DRAG_COEFF = 0.0012` (zero-gravity Probe/Laser bolts drop from 2,735 -> ~1,080 px/s and retain exact ~9.7%–10% damage at 960 px edge-of-screen).
+- **Test Update (`src/game/smoke_and_tests.lua`)**: Updated test #23b laser quadratic-drag despawn tick cap (`< 900` ticks at `dt = 0.02s`) to match `LASER_DRAG_COEFF = 0.0012` (~15.6s to slow from 800 to 50 px/s).
+
+## v0.25.14 (Ballistics Tuning: Heavier, Slower, Harder-Hitting Slugs)
+- **Doubled `Constants.JOULES_PER_CHARGE` (`500000` -> `1000000`) & Quadrupled `Constants.BALLISTIC_MASS` (`20` -> `80`)** in `src/config/constants.lua`:
+  - `DAMAGE_PER_JOULE` (`0.000002`) stays untouched, so wall/terrain collision damage does not increase.
+  - Ideal Lv.1 ballistic muzzle speed drops **29.3%** (`1291 px/s` -> `913 px/s`) since `v = sqrt(2 * 2E / 4m) = v_old / sqrt(2)`.
+  - Grounded Lv.1 ballistic raw HP damage against a 100 kg target rises **+33.3%** (`27.8` -> `37.0`) alongside punchier knockback and recoil; laser bolts (`LASER_MASS = 8`) also gain 2× muzzle energy (`1.41×` speed) from `JOULES_PER_CHARGE`.
+- **Test Hygiene (`src/game/smoke_and_tests.lua`)**:
+  - Updated test #21 (`AVERAGE_FIGHT_DURATION / (JOULES_PER_CHARGE * DAMAGE_PER_JOULE)`), test #23b (exact vector Galilean velocity inheritance accounting for airborne recoil energy split), and test #24d (`Constants.WEAPON_RAW_DPS_BASE * 1.5` instead of magic `40`).
+
+## v0.25.13 — World-Scale Hot-Loop Cache, Exact Platform Bounce Impulse & Hub Collision Parity
+- **Hot-Loop Speedup (`src/world/physics.lua`, `src/world/floating_platforms.lua`)**:
+  - Added O(1) memoization (`_cachedWorldLevel` / `_cachedWorldLevelScale`) to `Physics.getWorldLevelScale(world)` so tile fields and projectiles skip repeated `math.pow` calls every frame (auto-invalidates if `world.planetLevel` changes).
+  - Converted `FloatingPlatforms.updateAll`, `resolveBody`, and `drawAll` to numeric LuaJIT `for i = 1, #plats` loops.
+- **Physics & Parity Polish (`src/world/floating_platforms.lua`, `src/entities/world_simulator.lua`)**:
+  - Fixed active-bounce Newton's 3rd Law platform impulse (`bMass * |launchVy - body.vy|`) so the platform absorbs the full velocity change imparted to the jumper.
+  - Removed Player-only Hub collision immunity (`if not world.isHub`) in `world_simulator.lua` and replaced magic `/ 360` with `/ Constants.HEAVY_LANDING_SPEED`.
+- **Verification**: All `62/62` LuaJIT unit tests passing (`0` syntax errors, `0` global leaks, `0` missing/unused constants, `0` unused imports, `0` `PLAYER_*`/`ENEMY_*` constants across all `73` Lua files).
+
+## v0.25.12 — Zero ENEMY_* Constants & Universal Hostile Body-Collision Parity
+- **Zero `ENEMY_*` Constants (`constants.lua`, `projectiles.lua`, `enemy_ai.lua`, `enemy_spawner.lua`, `ai_perception.lua`, `ai_brain.lua`)**:
+  - Removed `Constants.ENEMY_PROJ_MASS` (`8`, a 10× heavier fallback used only when hitting Player/Guards); fallback now uses `Constants.BALLISTIC_MASS` universally.
+  - Renamed `ENEMY_FLY_ACCEL_X/Y`, `ENEMY_FLY_MAX_VY`, `ENEMY_FLY_Y_GAIN`, `ENEMY_RATING_VARIANCE_MIN/MAX`, and `AI_ENEMY_DETECT_RANGE` to universal `CREATURE_*` / `AI_CREATURE_*` constants.
+- **Universal Hostile Body Collisions & Melee Biting (`src/entities/creature_ai.lua`)**:
+  - Extracted `resolveHostileBodyContact` so kinetic ramming, stomping, and Stalker melee bites (with `attackCd` + Charge gating) run identically between Enemies and Hub Guards as well as Enemies and the Player.
+- **Regression Test `#62` (`smoke_and_tests.lua`)**:
+  - Asserts zero `PLAYER_*` / `ENEMY_*` / `AI_ENEMY_*` keys exist in `Constants` and verifies Stalker-vs-Guard melee bite parity (`62/62` tests passing).
+
+## v0.25.11 — Critical 60-FPS Contact-Damage Fix, Piercing Parity & Dead-Import Cleanup
+- **Critical Bug Fix — 60-FPS Contact-Damage Meatgrinder (`src/entities/creature_ai.lua`, `src/entities/creature.lua`, `src/player/player_movement.lua`)**:
+  - After removing Player post-hit `invuln` in `v0.25.8`, `enemy_ai.lua` body overlap could deal `enemy.shotEnergy` **60 times per second** with zero cooldown and zero Charge cost—even from stationary ranged Raiders.
+  - Fixed: ONLY melee creatures (`melee_leap` / Stalkers) perform contact bites, and they MUST obey `enemy.attackCd` (`enemy.attackInterval`, ticked uniformly in `Creature:tickTimers(dt)`) AND spend `enemy:spendEnergy(enemy.attackEnergyCost)`. Ranged creatures only deal physical kinetic ramming damage on real high-speed collisions (`RAM_MIN_CLOSING_SPEED = 180`, Omega Boss exemption removed).
+- **Piercing Projectile Symmetry (`src/entities/projectiles.lua`)**:
+  - Updated `checkHitPlayer` to support `proj.pierce` / `proj.hitIds` identically to `checkHitEnemies` and `checkHitGuards`.
+- **Dead-Import & Magic-Number Cleanup (`constants.lua`, `enemy_ai.lua`, `guard_ai.lua`, `grappling_hook.lua`, `smoke_and_tests.lua`)**:
+  - Removed all 4 unused `require` imports across the codebase (`0` unused imports, `0` unused constants across all `73` Lua files) and hoisted `Constants.RAM_MIN_CLOSING_SPEED = 180`.
+- **Regression Test `#61` (`smoke_and_tests.lua`)**:
+  - Verifies zero magic contact damage from ranged enemies, melee Stalker `attackCd` + Charge gating, and piercing projectile parity on the Player (`61/61` tests passing).
+
+## v0.25.10 — Unified Creature Horizontal Motor, Universal Recoil & Raider 1:1 Parity
+- **One Shared Horizontal Motor (`physics.lua`, `player_movement.lua`, `ai_controller.lua`)**:
+  - Extracted canonical `Physics.applyCreatureHorizontalMotor(body, moveDir, maxMoveSpeed, dt, sepVx)` used identically by both `PlayerMovement` and `AIController.executeGround`.
+  - AI creatures now conserve high-speed mid-air slingshot velocity (grapple launches, explosions, knockback) and yield to friction during `recoilLockTimer` identically to the Player.
+- **Universal Creature Recoil & Projectile Inheritance (`creature.lua`, `player_combat.lua`, `enemy_ai.lua`, `guard_ai.lua`, `nn_trainer.lua`)**:
+  - Added canonical `Creature:computeGroundBraceImpulse()` and `Creature:applyRecoilImpulse(recoilJx, recoilJy)` and ticked `recoilLockTimer` inside `Creature:tickTimers(dt)`.
+  - Wired Neural Lab (`fireArenaShot`), Campaign Enemies (including Omega Boss, removing its recoil exemption), Guards, and Player through the exact same energy-conserving recoil + `recoilLockTimer` + `Constants.PROJECTILE_INHERIT_VELOCITY` pipeline, and removed the magic `math.max(32, ...)` damage floor in `nn_trainer.lua`.
+- **Raider 1:1 Humanoid Parity (`src/config/creatures.lua`)**:
+  - Bumped Raider `walkSpeedMult` from `0.9` to `1.0` so Raiders match the Player 1:1 on every baseline stat.
+- **Regression Test `#60` (`smoke_and_tests.lua`)**:
+  - Verifies Raider `walkSpeedMult == 1.0`, AI mid-air slingshot conservation, and universal `Creature:applyRecoilImpulse` + `recoilLockTimer` sliding (`60/60` tests passing; `0` global leaks across all `73` Lua files).
+
+## v0.25.9 — Pure Newtonian Collisions (Removed COLLISION_DAMAGE_COOLDOWN)
+- **Removed Artificial Collision Cooldown (`constants.lua`, `creature.lua`, `player_movement.lua`, `smoke_and_tests.lua`)**:
+  - Deleted `Constants.COLLISION_DAMAGE_COOLDOWN` (`0.16s`) and `self.collisionDamageCd` completely. Every real high-speed wall, floor, or ceiling impact (including rapid corner pinball ricochets) now pays its full kinetic collision damage, filtered only by `COLLISION_MIN_HP_RATIO` (`5%` of `maxHP`).
+  - Added pinball double-impact assertion (`#59e`) to `smoke_and_tests.lua` (`59/59` tests passing).
+
+## v0.25.8 — Zero Player Invulnerability, Zero PLAYER_* Constants & Magic-Number Sweep
+- **Zero Post-Hit Invulnerability (`creature.lua`, `player_combat.lua`, `player_death.lua`, `player_renderer.lua`)**:
+  - Removed `player.invuln` from `PlayerCombat.damagePlayer` (`0.65s`) and `PlayerDeath.handleDeath` (`1.0s`), and removed `respectInvuln` from `Creature:takeDamage`. Every bullet/pellet/melee hit now lands identically on the Player and every other creature.
+  - Replaced `self.invuln` with `self.hazardCooldown` (`Constants.HAZARD_TICK_COOLDOWN = 0.65s`) inside `Creature:applyHazardContact` so spike-tile ticks are throttled equally on all creatures WITHOUT ever blocking bullets.
+  - Moved `collisionDamageCd` (`Constants.COLLISION_DAMAGE_COOLDOWN = 0.16s`) into `Creature:takeCollisionDamage` and added unified `Creature:tickTimers(dt)` shared by Player, Enemies, Guards, and Neural Lab fighters.
+- **Zero `PLAYER_*` Constants & Unified Creature Ground Acceleration (`constants.lua`, `creatures.lua`, `enemy_spawner.lua`, `ai_controller.lua`, `player_movement.lua`, `enemy_ai.lua`, `guard_ai.lua`, `nn_trainer.lua`)**:
+  - Eliminated all 11 `PLAYER_*` constants and legacy `ENEMY_GROUND_ACCEL` / `ENEMY_AIR_ACCEL` / `ENEMY_GROUND_FRICTION` / `ENEMY_BOSS_ACCEL` / `HAZARD_THREAT_DAMAGE` constants, replacing them with universal `CREATURE_*` and `HUMANOID_*` constants (`CREATURE_GROUND_ACCEL = 1180`, `CREATURE_GROUND_FRICTION = 1080`, `CREATURE_AIR_ACCEL = 540`, `CREATURE_AIR_BRAKE = 340`, `HUMANOID_STANDING_HEIGHT`, `HUMANOID_CROUCH_*`, `CREATURE_RECOIL_GROUND_LOCK`).
+  - Added explicit, justified `groundAccelMult` in `src/config/creatures.lua` (`raider = 1.0`, 4-legged `stalker = 1.15`, `drone = 1.0`, `guardian = 0.85`, `boss = 0.65`) wired into `Creature.new`, `enemy_spawner.lua`, `AIController.executeGround`, `PlayerMovement`, and `updateOmegaBoss`.
+- **Magic-Number Cleanup (`constants.lua`, `creature.lua`, `player_movement.lua`, `enemy_ai.lua`, `guard_ai.lua`, `main.lua`)**:
+  - Hoisted hardcoded literals into named constants: `HIT_FLASH_DURATION = 0.12`, `COLLISION_DAMAGE_COOLDOWN = 0.16`, `HAZARD_TICK_COOLDOWN = 0.65`, `HAZARD_REPULSION_X_RATIO = 0.45`, `BODY_COLLISION_OVERLAP_RATIO = 0.45`, `CREATURE_SLOW_SPEED_MULT = 0.55`, `STIM_HEAL_FRACTION = 0.45`, `MOTION_TRAIL_MIN_SPEED = 260` (`MOTION_TRAIL_MIN_SPEED_SQ`), and `MOTION_TRAIL_LIFETIME = 0.18`.
+- **Regression Test `#59` & Bytecode Audit (`smoke_and_tests.lua`)**:
+  - Asserts zero `PLAYER_*` keys exist in `Constants`, back-to-back hits both damage the Player, `hazardCooldown` never blocks bullets, and justified `groundAccelMult` values hold (`59/59` tests passing; `0` syntax errors, `0` global leaks, `0` missing constants across all `73` Lua files).
+
+## v0.25.7 — Universal Creature Hazard Symmetry & Weighted Inventory (Anti-Hoarder Mass)
+- **Universal Creature Hazard & Collision Symmetry (`physics.lua`, `creature.lua`, `world_simulator.lua`, `enemy_ai.lua`, `guard_ai.lua`, `nn_trainer.lua`)**:
+  - **Full-AABB Hazard Overlap (`src/world/physics.lua`)**: Added a universal AABB hazard overlap scan at the end of `Physics.moveAndCollide` so no creature (walking, jumping upward, moving sideways, or flying) can bypass spikes/lava.
+  - **Canonical `Creature:applyHazardContact` (`src/entities/creature.lua`)**: Extracted ONE shared hazard handler (`HAZARD_BASE_DAMAGE * worldScale`, `PENETRATION_BASE * worldScale`, `HAZARD_REPULSION_WORK * worldScale`, `HAZARD_INVULN_DURATION = 0.65s`) used identically by the Player, Ground Enemies, Flying Drones, Omega Boss, Hub Guards, and Neural Lab fighters.
+  - **Omega Boss & Guard Collision Parity (`enemy_ai.lua`, `guard_ai.lua`, `nn_trainer.lua`)**: Wired `updateOmegaBoss` into `handleTileCollisionDamage` (previously discarded `Physics.step` contact) and added unified fall/wall-slam/ceiling-slam collision damage to Guards and Neural Lab fighters.
+- **All Inventory Items Weighted — Punish 1,000-Potion Hoarders (`constants.lua`, `inventory.lua`, `player_stats.lua`, `main.lua`, `loot_and_chests.lua`, `ui_depot_panel.lua`, `ui_hospital_panel.lua`, `ui_cargo_panel.lua`, `session.lua`)**:
+  - **Weighted Health Stims (`Constants.STIM_MASS = 0.5 kg`)**: Added `Inventory.stimMass(gameState)` into `Inventory.backpackMass(gameState)` (1,000 stims = 500 kg encumbrance, zero AR inflation). Recalculates player mass immediately when stims are consumed, picked up, or bought at Depot/Hospital. Cargo UI now displays `Stims: N (X.X kg)`. Lowered Test Arena starter stims from `99` (49.5 kg) to `5` (2.5 kg).
+  - **Weighted Inactive Hotbar Weapons (`Inventory.inactiveWeaponSlotsMass`)**: Holstered weapons in inactive `weaponSlots` now count in `nonArmorEquipmentMass`, so swapping hotbar weapons conserves total carried mass while updating active penetration/fire-rate.
+- **Regression Test `#58` & Bytecode Audit (`smoke_and_tests.lua`)**:
+  - Verified Enemy/Guard hazard damage + knock-up + invuln, Guard fall damage, 1,000-stim 500 kg encumbrance with zero AR inflation, and hotbar weapon-swap mass conservation (`58/58` tests passing; `0` syntax errors, `0` global leaks, `0` missing constants across all `73` Lua files).
+
+## v0.25.6 — Mass-Aware Drag, Pack/Tile/Hazard Exponential Scaling & Swap Bugfix
+- **Jetpack & Glider Scaling (`src/items/item_factory.lua`)**: Scaled Jetpack `thrustForce` and Glider `liftCoeff`/`dragCoeff` exponentially with `2^(level/10)` (preserving Glider L/D ratio) so level-matched packs reliably lift level-matched armor.
+- **Newtonian Mass-Aware Drag Everywhere (`src/entities/projectiles.lua`, `src/ai/nn_trainer.lua`, `src/world/physics.lua`)**:
+  - Projectile quadratic drag now obeys `a_drag = F_drag / projMass` (anchored at `BALLISTIC_MASS` / `LASER_MASS`), so heavier high-level slugs conserve proportionally more momentum through air.
+  - Point-body drag (`Physics.stepPoint`) now scales inversely with `point.mass` when set.
+- **Exponential Planet-Level Tile & Hazard Scaling (`src/world/physics.lua`, `planet_generator.lua`, `floating_platforms.lua`, `world_simulator.lua`, `nn_trainer.lua`)**:
+  - Added canonical `Physics.getWorldLevel(world)` & `Physics.getWorldLevelScale(world)` (`2^((planetLevel - 1) / 10)`).
+  - Scaled Hazard damage, Hazard penetration, Hazard repulsion work, Gravity Push/Pull fields, Updraft thermal wind, Viscous Tar, Mag-Rail boost, Brittle Rock break energy, and Floating Platform mass/springs/damping by `worldLevelScale`.
+- **Bug Fix, Simplification & Speedups**:
+  - **Weapon Swap Mass Recalc Bug (`src/player/player_movement.lua`)**: Fixed `tickTimers` switching `player.activeSlot` without calling `PlayerStats.recalculate`, which left stale weapon mass/penetration active after a swap. Also removed per-frame `math.sqrt` in `updateMotionTrail`.
+  - **Shared Aerodynamics & Field Samplers (`src/world/physics.lua`, `player_movement.lua`, `ai_controller.lua`)**: Extracted `Physics.applyGliderAerodynamics` (used by both Player and AI), deduplicated `applyTileFieldForces` to call `sampleGravityFieldAccel`, and simplified `dampHorizontalByJumpWork`.
+  - **Clearer Names & Plain-English Comments (`src/items/item_factory.lua`, `physics.lua`, `floating_platforms.lua`, `world_simulator.lua`)**: Added unambiguous item aliases (`bonusPenetration`, `bonusArmorQuality`, `shotCooldownSec`, `shotsPerSec`, `chargeCost`, `muzzleDamage`) and crystal-clear comments.
+- **Regression Test `#57` (`smoke_and_tests.lua`)**: Verifies `2^(L/10)` pack scaling, mass-aware projectile drag, `4.0x` Lv.21 tile/platform/shatter scaling, and weapon-swap mass recalculation.
+
+## v0.25.5 — Codebase Logic Audit, Bug Fixes, Speedups & Doc Alignment
+- **Critical Bug Fixes**:
+  - **Weapon Mass Double-Scaling (`src/items/item_factory.lua`)**: Fixed duplicate `levelScale` and double random-roll multiplication in `ItemFactory.makeWeapon` that was scaling weapon mass as `2^(level/5)` (squared) instead of `2^(level/10)`. Added dedicated `pack` base sticker entry and updated weapon tooltips to display total Penetration (`PENETRATION_BASE + bonus`).
+  - **AI Glider 100× Under-Powered Lift/Drag (`src/entities/ai_controller.lua`)**: Added missing `Constants.MASS_BASE` factor and `_localWindY` updraft support so AI gliders match `PlayerMovement` 1:1.
+  - **Guard Combat Bugs (`src/entities/guard_ai.lua`)**: Fixed `fireGuardWeapon` passing bonus-only `wpn.penetration` (~15× under-penetration), fixed `guard.critDamage` (`nil` field -> canonical `Creature.rollCrit`), switched guard firing to energy-conserving `Formulas.solveShotRecoilAndSpeed`, and routed `GuardAI.damageGuard` through unified inelastic `Creature:takeDamage`.
+  - **Neural Lab Physics Fidelity (`src/ai/nn_trainer.lua`)**: Fixed arena shot penetration (`PENETRATION_BASE + bonus`) and replaced broken explicit linear projectile drag with implicit quadratic drag matching `projectiles.lua`.
+- **Cleanup, Simplification & Performance**:
+  - **`src/entities/projectiles.lua`**: Deduplicated 3× impact-damage/knockback blocks into `computeProjectileImpact`, eliminated per-substep `{}` allocation in `checkHitGuards`, added `pierce` support for guards, and removed 2 redundant `math.sqrt` calls per projectile per frame.
+  - **Dead Code Removal**: Deleted 4 unreferenced pre-refactor root monolith files (`data.lua`, `entities.lua`, `galaxy.lua`, `world.lua`, ~151 KB).
+  - **Docs Updated**: Brought `Alignment.md`, `TODO.md`, `Bugs.md`, and `Changelog.md` fully into sync with `v0.25.5`.
+- **Regression Test `#56` (`smoke_and_tests.lua`)**: Verifies linear `2^(level/10)` weapon mass scaling, `MASS_BASE`-scaled AI glider lift, and unified guard inelastic damage/knockback.
+
+## v0.25.4 — Strict AR Mass Separation & Explicit Mass Variable Naming
+- **Explicit Mass Separation (`src/entities/creature.lua`, `src/config/formulas.lua`, `src/player/player_stats.lua`, `src/entities/enemy_spawner.lua`)**:
+  - Renamed ambiguous mass parameters/fields to unmistakable identifiers: `nakedPlusArmorMass` (strictly `baseMass + equippedArmorMass`, used ONLY for `AR`), `nonArmorEquipmentMass` (`equippedWeaponMass + equippedGrappleMass + equippedPackMass`, physics ONLY), `backpackMass` (cargo ONLY), and `totalPhysicsMass` (`self.mass = nakedPlusArmorMass + nonArmorEquipmentMass + backpackMass`, physics ONLY).
+  - Fixed `Formulas.armorRating` and `Creature.armorRating` / `Creature.damageShare` to take `nakedPlusArmorMass` exclusively.
+  - Wired equipped `weapon.mass`, `grapple.mass`, and `pack.mass` consistently into `nonArmorEquipmentMass` → `totalPhysicsMass` across players, security guards, and geared NPCs while keeping `player.backpackMass` strictly cargo-only and guaranteeing zero AR inflation.
+- **Regression Test `#55` (`smoke_and_tests.lua`)**: Verifies heavy weapon + grapple + pack + backpack increases `self.mass` and slows movement speed while leaving `nakedPlusArmorMass`, `armorMassForAR`, and `armorRating` 100% unchanged for both NPCs and the Player.
+
+## v0.25.3 — AI Recovery Animation Scaling & Grapple Length-vs-Pull Tradeoff
+- **AI Post-Shot Recovery Scaling (`src/entities/ai_controller.lua`, `world_objects_renderer.lua`)**: AI kickback/recovery animation (`shootAnimTimer` / `shootAnimTotal`) now scales proportionally with `weapon.rate * (1 - AI_WINDUP_SCALE)` instead of a fixed `0.26s`, matching player weapon animation scaling.
+- **Grappling Hook Scaling & Tradeoff (`src/items/item_factory.lua`, `grappling_hook.lua`, `constants.lua`)**:
+  - **Length (`range`)**: No longer scales with level; strictly randomized around template range (`0.33x..1.67x`, floored at `GRAPPLE_MIN_RANGE = 110 px`).
+  - **Pull (`pullForce`, `pullSpeed`)**: Scales with level (`2^(level/10)`) **and divided by length ratio**—short hooks deliver explosive zip-pull force, long hooks trade pull for reach.
+  - **Swing (`swingForce`)**: Scales with level (`GRAPPLE_SWING_FORCE * 2^(level/10)`) so heavy high-level armor still swings crisply.
+- **Regression Test `#54` (`smoke_and_tests.lua`)**: Verifies AI recovery scaling, non-scaling grapple length, level-scaled pull/swing, and the inverse length-vs-pull tradeoff.
+
+## v0.25.2 — Gear Stat Randomization & Neural Domain Randomization
+- **Gear Stat Randomization (`src/items/item_factory.lua`)**:
+  - **Fixed with Level:** `armorQuality` and `penetration` remain strictly deterministic per level (`2^(level/10) * BASE - BASE`).
+  - **Level-Scaled + Randomized (`roll / GEAR_RANDOM_ROLL_MEAN` in `0.33x..1.67x`):** Armor `mass`, Weapon `energy` (charge cost), Weapon `projMass`, and Weapon/Grapple/Pack physical `mass`.
+  - **Randomized Firing Rate:** Weapon `rate` and `firingRate` now roll independently (`0.33x..1.67x` of template rate), displayed cleanly on item tooltips (`ROF` + `CHG` + `kg`).
+- **Neural Trainer Domain Randomization (`src/ai/nn_trainer.lua`)**: Randomizes weapon type, armor, jetpack/glider/none, and grapple loadouts per episode seed (paired via Common Random Numbers across each ES antithetic pair).
+- **Regression Test `#53` (`smoke_and_tests.lua`)**: Verifies fixed same-level Armor Quality & Penetration, randomized Mass/Charge/ProjMass/FiringRate, and level scaling.
+
+## v0.25.1 — Neural Lab Combat Pacing Fix
+- **3-Hit-to-Kill Arena Balance (`src/ai/nn_trainer.lua`, `constants.lua`)**: Lowered training arena fighter HP (`220 -> 85`), set minimum arena shot energy (`32` -> 3 clean hits to kill, matching Platformero's `TARGET_HITS_TO_KILL = 3`), raised `NN_EPISODE_SECONDS` (`9.0s -> 14.0s`), and added small LOS aim-alignment shaping (`+4.0` when firing within ~30° of the target) so OpenAI ES learns marksmanship and secures kills reliably in Stages 2 & 3.
+
+## v0.25.0 — Deep Recurrent Neural AI Lab (Pure LuaJIT FFI + OpenAI ES) & Anti-Stuck Overhaul
+- **Pure LuaJIT FFI Deep Recurrent Neural Engine (`src/ai/nn_engine.lua`, `nn_sensors.lua`, `nn_trainer.lua`, `constants.lua`, `main.lua`)**:
+  - Built a zero-allocation `float32` FFI recurrent network (`48` physics/raycast/projectile inputs → `64` hidden `tanh` → `64` **GRU recurrent memory** → `9` `AIController` virtual outputs, `28,489` parameters, `~114 KB` binary checkpoint, `< 0.3 ms/frame` at play-time).
+  - Implemented **OpenAI Evolution Strategies (ES)** with antithetic mirrored Gaussian perturbations, rank-centered fitness shaping, Adam momentum, L2 weight decay, and an automatic **3-Stage Curriculum + Hall-of-Fame Self-Play** running on Platformero's real Newtonian physics (`love . --train` headless overnight trainer, `love . --watch` live visual Evolution Lab with speed/stage/reset controls, and `[F8]` live in-game toggle to swap campaign enemies between the Utility Brain and trained Neural Brain).
+- **Anti-Stuck & Smart Flying Probe Overhaul (`ai_perception.lua`, `ai_controller.lua`, `enemy_ai.lua`, `guard_ai.lua`)**:
+  - **Flying Probes**: Added vertical wall-clearance scanning (`climbDirY`), LOS-seeking altitude adjustment (`findFlyingLOSAltitude`), active orbital strafing during `ENGAGE`, and horizontal `PATROL` sweeps instead of idling or nose-bumping walls.
+  - **Ground AI**: Added jumpable-gap detection (`gapJumpable`), low-overhang crouch-under (`crouchUnder`), periodic `NavGraph` repathing on `navTimer`, stationary `onCatwalk` detection, and automatic stuck detection + jump/climb unstick recovery (`AIController.updateStuckRecovery`).
+- **Regression Tests `#51` & `#52` (`smoke_and_tests.lua`)**: Verifies Probe wall-climb, jumpable-gap detection, stuck recovery, 28,489-param FFI GRU forward pass, OpenAI ES generation step, and binary checkpoint roundtrip.
+
+## v0.24.5 — Hotfix: AI Glider Induced Drag Constant
+- **Fixed Crash (`src/entities/ai_controller.lua`)**: Replaced undefined `Constants.GLIDER_INDUCED_DRAG_RATIO` with `pack.dragCoeff or Constants.GLIDER_INDUCED_DRAG_COEFF` (`dragMag = dragCoeff * speedSq`), matching `PlayerMovement` exactly.
+- **Codebase-Wide Constants Audit & Test Coverage (`smoke_and_tests.lua`)**: Verified `0` undefined `Constants.*` references across all 74 Lua files and added a direct AI Glider descent regression test to `#49`.
+
+## v0.24.4 — Creature AI Chunk 5: Platform Navigation Graph (Vertical Hunting)
+- **Pre-Baked Platform Navigation Graph (`src/world/nav_graph.lua`, `planet_generator.lua`, `test_arena_generator.lua`, `constants.lua`)**:
+  - Pre-bakes walkable tile spans (splitting long flat stretches at `NAV_MAX_SPAN_TILES = 12`) and dynamic `FloatingPlatforms` into a chunk-indexed (`NAV_CHUNK_TILES = 16`) directed graph with cylindrical world wrapping.
+  - Pre-computes typed traversal links (`walk`, `jump`, `drop`, `drop_through`, and `grapple` with detected hookable anchor coordinates on `TREE_TRUNK`/`GRAPPLE_BG`/solid ledges) plus bounded capability-gated A* (`NavGraph.findPath`, capped at `NAV_MAX_ASTAR_EXPANSIONS = 96`).
+- **Vertical Hunting in the 1-Brain Pipeline (`ai_brain.lua`, `ai_controller.lua`, `enemy_ai.lua`, `guard_ai.lua`)**:
+  - Added `AIController.followNavPath` with per-brain path caching (`NAV_REPATH_INTERVAL = 0.45s`), translating active graph edges directly into virtual controller inputs (`moveDir`, `jump`, `dropThrough`, `wantClimb`, `climbTargetX/Y`) so ground creatures and guards hunt across Giant Trees, Floating Platforms, and multi-tier caverns while guards respect `leashRange`.
+- **Regression Test `#50` (`smoke_and_tests.lua`)**: Verifies pre-baked planet `world.navGraph`, multi-tier ground->catwalk->floating-platform jump routing, capability-gated Giant Tree grapple climbs, and `drop_through` virtual controller execution.
+
+## v0.24.3 — Creature AI Chunk 4: Gear-Using AI & Archetype Combat Signatures
+- **Gear-Using AI (`src/entities/ai_controller.lua`, `guard_ai.lua`, `world_objects_renderer.lua`)**:
+  - **Clutch Jetpack**: Pack-equipped humanoids fire real upward Newtonian thrust to brake lethal falls/knockback or climb high ledges, using a grounded-regenerating burst budget (`AI_PACK_MAX_FUEL = 1.6s`), with flame rendering.
+  - **Aero Glider**: Glider-equipped humanoids deploy real 2D aerodynamic lift on steep descents.
+  - **Grapple Hook**: Grapple-equipped Guards and humanoids raycast for overhead anchors and attach real `actor.tether` winch constraints (`AI_GRAPPLE_COOLDOWN = 2.4s`), rendered with live tether lines.
+- **Archetype Signatures (`enemy_ai.lua`, `ai_brain.lua`, `ai_controller.lua`)**:
+  - **Stalker Coiled Pounce**: Enters a readable `0.26s` crouch-coil windup (`AI_POUNCE_WINDUP`) in `85..260 px` range before launching along a Newtonian ballistic intercept arc.
+  - **Probe Vertical Threat Dodging**: Flying Probes sense approaching altitude-matched shots (`AIController.senseFlyingThreatDodge`) and jink vertically out of the line of fire.
+  - **Boss Phase Utility Scaling**: Omega Boss ramps aggression and lowers caution across Phases 1–3.
+- **Regression Test `#49` (`smoke_and_tests.lua`)**: Verifies AI Jetpack fall braking, AI Grapple winch attachment, Stalker pounce windup & ballistic launch, and Probe vertical threat dodge.
+
+## v0.24.2 — Creature AI Chunk 3: Unified Virtual Controller, Tactical Crouch & Windup Telegraphs
+- **Stage 4 Virtual Controller (`src/entities/ai_controller.lua`, `constants.lua`)**:
+  - Routed AI ground movement, jumping, catwalk drop-through, crouching, and weapon firing through a single player-equivalent virtual input struct (`moveDir`, `jump`, `crouch`, `dropThrough`, `aimAngle`, `fire`).
+  - **Tactical Crouching**: Crouch-capable humanoids (`tags.canCrouch`) automatically duck incoming head-level hostile shots (`AI_DODGE_DETECT_RANGE = 260 px`, lowering hitbox `52 -> 30 px` with ceiling-clearance uncrouch) and crouch to brace heavy ballistic recoil (`PLAYER_CROUCH_BRACING_MULT`) when stationary.
+  - **Readable Pre-Shot Windup Telegraphs**: Ranged AI now winds up for `max(AI_MIN_WINDUP, rate * AI_WINDUP_SCALE)` before firing (canceling cleanly if LOS breaks), rendered with weapon windup pose + glowing muzzle telegraph ring in `world_objects_renderer.lua`.
+- **Regression Test `#48` (`smoke_and_tests.lua`)**: Verifies readable pre-shot windup timing, crouch-dodging an incoming head-level shot with zero damage, and automatic uncrouch after the threat passes.
+
+## v0.24.1 — Creature AI Chunk 2: Utility Decision Maker & Tactical State Machine
+- **Utility Decision Maker (`src/entities/ai_brain.lua`, `constants.lua`)**: Added `AIBrain:decide(actor)` scoring 6 universal tactical goals (`ENGAGE`, `REPOSITION_FOR_LOS`, `INVESTIGATE_LAST_SEEN`, `RECHARGE_COVER`, `HOLD_POST`, `PATROL`) using per-archetype weights (`aggression`, `caution`, `leashWeight`) and commitment hysteresis (`AI_STATE_SWITCH_BONUS = 0.08`).
+- **Tactical Combat & Memory Execution (`enemy_ai.lua`, `guard_ai.lua`)**:
+  - **Charge Recharge Cover**: Ranged creatures dropping below `AI_LOW_CHARGE_RATIO` (`22%`) retreat and hold fire until Charge recovers to `AI_RECHARGE_RESUME_RATIO` (`55%`).
+  - **Reposition for LOS**: Creatures with a blocked sightline actively close/flank and clear obstacles instead of standing idle or firing into walls.
+  - **Investigate Last-Seen**: When a seen target ducks out of range, creatures advance to `lastSeenX/Y` for `AI_MEMORY_DURATION` (`3.5s`) before returning to patrol or post.
+  - **Leash Pullback**: Guards pulled beyond `leashPost.range` prioritize `HOLD_POST` cleanly.
+- **Regression Test `#47` (`smoke_and_tests.lua`)**: Verifies `ENGAGE`, `RECHARGE_COVER` + Charge hysteresis, `REPOSITION_FOR_LOS`, `INVESTIGATE_LAST_SEEN`, and `HOLD_POST` leash pullback.
+
+## v0.24.0 — Creature AI Chunk 1: Tags, Shared Brain, Unified Perception, Ballistic Aim & Feelers
+- **AI Roadmap & Architecture (`TODO.md`)**: Documented the 5-chunk shallow-composition + 1-shared-brain AI roadmap.
+- **Capability Tags & Brain Components (`creature.lua`, `player_stats.lua`, `enemy_spawner.lua`)**: Added capability `tags` (`humanoid`, `canWalk`, `canJump`, `canFly`, `canCrouch`, `isBoss`) and `brain` / `leashPost` components to Player, Enemies, and Landing-Pad Guards.
+- **Unified Perception & Ballistics (`src/entities/ai_perception.lua`, `src/entities/ai_brain.lua`, `constants.lua`)**:
+  - Fast stepped tile-grid **Line-of-Sight (LOS)** raycast so creatures stop wasting Charge shooting into solid walls.
+  - Unified `Factions.isHostile` target acquisition (`player` + `guards` + `enemies`) with short-term target & attacker threat memory — enemies now actively detect and fight Landing-Pad Guards (and vice versa).
+  - 2-iteration Newtonian **velocity-lead & gravity-arc ballistic aim solver** (pure lead for zero-g lasers, elevated gravity arc for ballistic guns).
+  - Physics-derived **ground terrain feelers** (clearable wall height from `jumpVel^2 / (2g)`, `HAZARD` & cliff avoidance, `CATWALK` drop-through) and 4-way **flying obstacle avoidance** for Probes.
+  - **Soft behavioral ally separation** so same-faction creatures fan out instead of stacking on top of each other.
+- **Regression Test `#46` (`smoke_and_tests.lua`)**: Verifies LOS raycast, ballistic/laser lead aiming, ground feelers, enemy-vs-guard mutual targeting, and ally separation.
+
+## v0.23.6 — Faction System (No Friendly Fire & No Same-Faction Creature Collision)
+- **Central Faction Registry (`src/config/factions.lua`)**: Added `Factions.ID` (`CORPORATE`, `HOSTILE`, `NEUTRAL`) with `Factions.get`, `Factions.isSameFaction`, `Factions.isHostile`, `Factions.canCollide`, and `Factions.canDamage` (with backward-compatible fallback for legacy untagged test tables).
+- **Universal Faction Assignment (`creature.lua`, `player_stats.lua`, `enemy_spawner.lua`, `player_combat.lua`, `guard_ai.lua`, `enemy_ai.lua`)**:
+  - Player and Landing-Pad Security Guards are assigned `CORPORATE`; planet enemies and bosses are assigned `HOSTILE`.
+  - Every spawned projectile carries its shooter's `faction`.
+- **Disabled Same-Faction Friendly Fire & Creature Collision (`physics.lua`, `projectiles.lua`, `enemy_ai.lua`, `guard_ai.lua`, `grappling_hook.lua`)**:
+  - `Physics.resolvePairCollision` returns `0, 0` immediately for same-faction creatures (zero impulse, zero velocity change).
+  - `Projectiles.updateAll` uses unified `Factions.canDamage(proj, target)` hit checks across enemies, guards, and player so same-faction shots pass cleanly through allies.
+  - Enemy AI contact collision/damage, aggro checks, guard threat selection, and grappling-hook creature latching all respect faction allegiance.
+- **Regression Test `#45` (`smoke_and_tests.lua`)**: Verifies faction assignments, zero same-faction pair collision, zero same-faction friendly fire across `CORPORATE` and `HOSTILE`, and full cross-faction collision & projectile damage.
+
+## v0.23.5 — Portal Auto-Fire Fix & 2 Level+10 Landing-Pad Security Guards
+- **Fixed Accidental Shot on Portal / Menu Entry (`main.lua`, `session.lua`)**: Added `session.suppressFireUntilRelease` when transitioning into a walkable world (`beamDown`, `enterHub`, `enterTestArena`) or clicking UI buttons so held left-click from a menu/portal click never fires a weapon until released.
+- **2 Humanoid Landing-Pad Guards (`src/entities/guard_ai.lua`, `enemy_spawner.lua`, `world_simulator.lua`, `projectiles.lua`, `world_objects_renderer.lua`, `constants.lua`)**:
+  - Every planet landing platform now spawns 2 friendly humanoid `GearedCreature` guards (`GUARD_COUNT = 2`) at `planetLevel + 10` (`GUARD_LEVEL_BONUS = 10`) with full randomized level-matched gear (`weapon`, `armor`, `grapple`, `pack`) and level-distributed stats.
+  - Guards hold the landing perimeter (`GUARD_LEASH_RANGE = 420 px`), aim and engage approaching enemies (`GUARD_DETECT_RANGE = 560 px`) with real kinetic/laser shots and 1:1 recoil, take real enemy fire, and display a distinct cyan `GUARD Lv.X` badge and HP bar.
+
+## v0.23.4 — Grappling Hook Physics Fixes (Ground Speed, Slack & Pendulum Geometry)
+- **Fixed Grounded Hook Speed Exploit (`grappling_hook.lua`, `physics.lua`)**: Standing/running on the ground while latched no longer bypasses `PlayerMovement` or fires `GRAPPLE_SWING_FORCE` (`75 kN`) as a frictionless horizontal booster; normal ground walk speed and surface friction apply while the winch and passive taut cable still act physically.
+- **Fixed Slack-Rope & Horizontal-Rope Thruster Bugs (`physics.lua`, `grappling_hook.lua`, `constants.lua`)**: Pendulum swing pumping now only engages when airborne, taut (`dist >= length - GRAPPLE_TAUT_SLACK_MARGIN`), and hanging below the anchor (`ny > GRAPPLE_PENDULUM_MIN_NY`), using the continuous tangent `(ny, -nx)` with no sign-flip glitch. Slack airborne movement also yields back to normal air/jetpack/glider controls, and Space release-jump only triggers when grounded or pushing off a taut rope.
+- **Regression Test `#43` (`smoke_and_tests.lua`)**: Verifies normal ground walk speed while hooked, zero vertical thruster on horizontal ropes, and smooth pendulum pumping below an anchor.
+
+## v0.23.3 — Build-Time Toggleable Physics & Tile Test Arena
+- **Build-Time Toggle (`src/config/build_flags.lua`)**: Added `BuildFlags.ENABLE_TEST_ARENA = true`. Flip to `false` for release builds to hide the Main Menu entry and disable Test Arena loading completely.
+- **Main Menu Integration (`src/ui/ui_screens.lua`, `src/game/session.lua`)**: Added `"Physics Test Arena [DEV]"` to the Title Screen when enabled. Entering the arena never overwrites your real save file (`Session:save()` is disabled while `isTestArena` is active) and gives zero-penalty instant respawn on death (`player_death.lua`).
+- **7-Zone Sandbox World (`src/world/test_arena_generator.lua`, `src/entities/world_objects_renderer.lua`, `src/game/interactions.lua`)**:
+  - Pre-equips Ballistic Gun, Laser Gun, Medium Armor, Grapple Hook, Clutch Jetpack (`999 LY` fuel), and Aero Glider Wing in Backpack (`[Tab]` to swap).
+  - Features 7 clearly signed zones: (1) Core Surfaces, (2) Bouncy Wall `e=1.0` & Ricochet Pit, (3) Mag-Rail → Ice → Brittle Rock → Tar Pad, (4) Grapple Anchors & Giant Tree, (5) Gravity Wells & Repulsor Walls, (6) Thermal Updraft + Floating Platforms Sky Tower, and (7) Safe Stomp & Tether Training Yard, plus `[E]` Reset/Heal and Main Menu portals.
+
+## v0.23.2 — Hotfix: Projectile Bouncy-Wall Ricochet Crash & Zero Undefined Globals
+- **Fixed Crash in `src/entities/projectiles.lua`**: Replaced undefined globals `dx`/`dy` on lines 147–148 with `subDx`/`subDy` and stepped ricocheting projectiles back to `(prevX, prevY)` so bullets bounce cleanly off `BOUNCY_WALL` without crashing or sticking.
+- **Static Global-Read Audit**: Verified `0` undefined `GGET` global reads and `0` `GSET` global writes across all `src/` Lua files, plus added regression test `#41` for `BOUNCY_WALL` ricochet.
+
+## v0.23.1 — Bug Audit, Physics Consistency Fixes & Magic-Number Cleanup
+- **Critical Physics & Combat Fixes (`world_simulator.lua`, `enemy_ai.lua`, `physics.lua`, `projectiles.lua`)**:
+  - Fixed hard floor bounces and held-Jump active bounces skipping fall damage: player and enemy fall damage now checks `contact.impactVy > 0` (not `contact.landed`), so lethal impacts that bounce instead of settling still apply fall damage against `safeLand` and `floorRestitution`.
+  - Fixed `BOUNCY_WALL` (`e = 1.0`) combining via `sqrt(0.20 * 1.0) = 0.447` for creatures: `Physics.combineRestitution(e1, e2)` now returns `1.0` whenever either surface is perfectly elastic (`>= 1.0`), ensuring true 1.0x bounce and zero impact damage on bouncy walls.
+  - Fixed two-body passive taut cable constraint in `Physics.solveTetherConstraint` so passive swing tension splits impulse across both `body` and `targetBody` by Newton's 3rd Law (`invMass` vs `targetInvMass`).
+  - Extracted `Physics.sampleGravityFieldAccel(world, cx, cy)` and applied it to ballistic projectiles in `projectiles.lua` so bullets curve around gravity wells and deflect off repulsor walls.
+  - Wired `FloatingPlatforms.resolveBody` and ice/surface friction acceleration scaling (`MIN_SURFACE_ACCEL_MULT`) into ground enemies in `enemy_ai.lua`.
+- **Input, Equipment & Economy Fixes (`main.lua`, `player_death.lua`, `game_state.lua`, `item_factory.lua`, `vendor_stock.lua`)**:
+  - Restricted `jumpHeld` in `main.lua` strictly to the `"jump"` action (removed `"up"`/`W`) so reeling in the grappling hook or climbing stairs no longer triggers active pogo-bouncing.
+  - Added `"pack"` to death impound / loaner return loops in `player_death.lua` and save-load normalization in `game_state.lua`.
+  - Added `"pack"` category to `VendorStock` and `ItemFactory.makeGearAtMaxBudget` so Jetpacks and Gliders appear in shops and loot rolls.
+- **Magic-Number Cleanup (`constants.lua` + 8 modules)**:
+  - Replaced 19 hardcoded physics, glider, floating-platform, grapple, backpack-UI, and impound constants with named values in `src/config/constants.lua`.
+- **Regression Tests (`smoke_and_tests.lua`)**:
+  - Added 5 new regression tests (`#36..#40`) covering `BOUNCY_WALL` 1.0x bounce, hard-bounce fall damage, `equipped.pack` impound/loaner/loot, projectile gravity-field curvature, two-body passive tether tension, and enemy floating-platform landings.
+
+## v0.23.0 — Tile Class Registry, Physics Tiles, Grapple Overhaul, Active Bounce/Stomp & Verticality
+- **OOP Tile Registry & 12 New Physics Tiles (`tiles.lua`, `tile_atlas.lua`, `world_renderer.lua`, `physics.lua`, `projectiles.lua`)**:
+  - Refactored `src/config/tiles.lua` into metatable-based `TileDef` classes (`SolidTile`, `PlatformTile`, `BackgroundTile`, `FieldTile`) preserving full backward compatibility.
+  - Added `BOUNCY_WALL` (`e = 1.0`, elastic bullet ricochet), `ICE` (`0.10x` friction), `GRAPPLE_BG` (retract-hookable anchor), `GRAV_PULL_BG` / `GRAV_PUSH_BG`, `GRAV_PULL_WALL` / `GRAV_PUSH_WALL`, `UPDRAFT` (thermal wind column), `BRITTLE_ROCK` (kinetic energy fracture), `MAG_RAIL` (tangential accelerator), `TAR` (viscous brake pad), and `TREE_TRUNK` (hookable giant tree trunk), all with custom procedural atlas art (`slots 128..139`).
+- **Grappling Hook Overhaul (`grappling_hook.lua`, `physics.lua`, `main.lua`)**:
+  - Hold `[F]` / Middle Mouse to extend; release to immediately start retraction.
+  - Solid walls latch **on impact** during extension; platforms (`CATWALK`), `GRAPPLE_BG`, `PILLAR`, and `TREE_TRUNK` pass through on extension and latch **on retraction**.
+  - Living enemies can be grappled into a real two-body Newtonian tether ($1/m_1$ vs $1/m_2$ momentum split).
+- **Hold-Jump Active Bounce, Wall-Kick & Leg-Damped Enemy Stomp (`physics.lua`, `player_movement.lua`, `enemy_ai.lua`)**:
+  - Holding Jump on floor/catwalk bounce injects exact Jump Work ($W_{\text{jump}} = \frac{1}{2} m v_{\text{jump}}^2$) into upward rebound KE ($v_y' = -\sqrt{(e v)^2 + v_{\text{jump}}^2}$).
+  - Mid-air Wall-Kick splits exact Jump Work between wall-normal kick and upward lift.
+  - Feet-first downward enemy stomps apply `safeLand` to the player (legs absorb impact) while the enemy takes full `safeSpeed = 0` impact damage; holding Jump vaults the player upward and drives the enemy down by Newton's 3rd Law.
+- **Vertical World, Real-Physics Floating Platforms, Jetpacks, Gliders & Backpack Scrolling (`floating_platforms.lua`, `planet_generator.lua`, `items_data.lua`, `item_factory.lua`, `ui_cargo_panel.lua`, `ui_depot_panel.lua`, `player_renderer.lua`)**:
+  - Created `src/world/floating_platforms.lua`: dynamic spring-buoyant rigid-body platforms ($F = k(y_0 - y) - c v_y$) with real landing weight, jump-off recoil, and projectile momentum transfer.
+  - Added `pack` equipment slot (`Clutch Jetpack` burning Ship Jump Fuel LY for real $F/m$ thrust; `Aero Glider Wing` with real 2D aerodynamic lift $F_{\text{lift}} \propto C_L v^2$ + induced drag, synergizing with `UPDRAFT` vents), Loaner Jetpack/Glider in Depot, and visual wing/flame rendering.
+  - Upgraded `planet_generator.lua` with Giant Trees, sky Floating Platforms + Updraft columns, Bouncy Wall bumpers, Ice strips, Mag-Rails, Gravity Push/Pull anomalies, Brittle Rock pockets, Tar crash pads, and cavern `GRAPPLE_BG` anchors.
+  - Added mouse-wheel and Prev/Next scrolling to the unlimited Backpack in `src/ui/ui_cargo_panel.lua`.
+
 ## v0.22.0 — Pure Newtonian Physics Baseline, Jump-Work Floor Damping & Realistic Restitution
 - **Realistic Material & Body Restitution Restored (`constants.lua`, `tiles.lua`, `effects.lua`, `loot_and_chests.lua`)**:
   - Restored `Constants.BODY_RESTITUTION = 0.20` (creatures), `Tiles.RESTITUTION` (`DIRT 0.10`, `TURF 0.14`, `ROCK 0.34`, `RUIN 0.38`, `CATWALK 0.44`, `DOOR_CLOSED 0.50`, `METAL 0.52`, `DEFAULT_RESTITUTION = 0.25`), loot drops (`0.48`), and particles (`0.45`).
@@ -5,7 +350,7 @@
   - Removed `MIN_BOUNCE_SPEED`, `knockbackTimer`, `PLAYER_KNOCKBACK_STUN`, `PLAYER_KNOCKBACK_BOUNCE`, and `ENEMY_KNOCKBACK_STUN`.
   - Walls and ceilings bounce cleanly with zero speed cutoff; floors and catwalks absorb normal landings (`vy <= jumpVel * SAFE_LANDING_JUMP_MULT`) via creature legs and settle non-creature bounces below single-frame gravity (`GRAVITY * dt`).
   - Fixed projectile knockback direction in `src/entities/projectiles.lua` to act along true 2D relative velocity `(relVx, relVy)`.
-  - Fixed player-vs-enemy collision damage in `src/entities/enemy_ai.lua` to gate on `closingSpeed > 0` and pass `closingSpeed` (not total `relSpeed`) into `Physics.computeImpactDamage`.
+  - Fixed player-vs-enemy collision damage in `src/entities/creature_ai.lua` to gate on `closingSpeed > 0` and pass `closingSpeed` (not total `relSpeed`) into `Physics.computeImpactDamage`.
 - **Energy-Based Horizontal Floor-Bounce Damping (`physics.lua`)**:
   - Removed hardcoded `0.82` horizontal floor-bounce damping and replaced it with `dampHorizontalByJumpWork(entity)`, subtracting exact Jump Work ($W_{\text{jump}} = \frac{1}{2} m v_{\text{jump}}^2$) from horizontal kinetic energy ($E_x = \frac{1}{2} m v_x^2$) for legged creatures; legless objects have zero hardcoded floor damping.
 
@@ -30,7 +375,7 @@
   - Armor: `Armor_Quality = 2^(level/10) * BASE_NAKED_ARMOR - BASE_NAKED_ARMOR`, `Armor_Mass = 2^(level/10) * BASE_CREATURE_MASS - BASE_CREATURE_MASS`.
 
 ## v0.18.1 — Playtest Tuning: Zero Gun DoT, Equal Lv.1 Power, 3-Second TTK, Playable Bullet Speed & Snappy Grapple
-- **Removed Gun DoT (`src/entities/enemy_ai.lua`)**: Stripped plasma burn DoT and burn tick loop completely; elemental types only tint impact visuals.
+- **Removed Gun DoT (`src/entities/creature_ai.lua`)**: Stripped plasma burn DoT and burn tick loop completely; elemental types only tint impact visuals.
 - **Equal Lv.1 Enemy Power & Restored 3-Second TTK (`constants.lua`, `item_factory.lua`, `enemy_spawner.lua`)**:
   - Set `PLAYER_BASE_ENERGY_REGEN = 33.33 EN/s` (`66.67` sustained DPS), `BASE_ARMOR_QUALITY = 8`, `ARMOR_BASE_QUALITY_BONUS = 8`, and removed free `armor.maxHP` so Vitality owns HP.
   - Calibrated **Player, Raider, Stalker, and Drone** to the exact same Lv.1 `Power ≈ 25.0` anchor and `~2.8–3.4s` Time-To-Kill.
@@ -57,7 +402,7 @@
 - **Universal Newtonian Physics Across ALL Movement (Zero Magic Numbers):**
   - **Force-Limited Grappling Hook Winch (`src/world/physics.lua`, `src/player/grappling_hook.lua`, `src/config/items_data.lua`):** Replaced the infinite-force kinematic `reelSpeed` override and magic `dt * 22` blend with a real `pullForce` (Newtons, scaled by `P_item^0.25`; e.g., `140 kN` Cable Hook, `195 kN` Heavy Winch Hook) applying `a_winch = pullForce / body.mass` capped at `pullSpeed`. Heavy armor (`m * g > pullForce`) can no longer vertically hoist against gravity on a weak cable hook. Removed flat magic `-95 px/s` jump-release boost in favor of pure mass-scaled `player.jumpVel * GRAPPLE_RELEASE_JUMP_FACTOR`, and scaled rope damping by `PLAYER_MASS / body.mass`.
   - **Mass-Scaled Aerodynamic Drag (`src/world/physics.lua`):** `Physics.integrateForces` now scales linear and quadratic air drag deceleration by `PLAYER_MASS / body.mass` (`a_drag = F_drag / m`), giving heavy armor realistic inertia and higher terminal velocity while preserving `75 kg` baseline feel.
-  - **Mass-Scaled Enemy Movement & Jumps (`src/entities/enemy_spawner.lua`, `src/entities/enemy_ai.lua`):** Replaced all hardcoded enemy jump (`-370`), ground/air/boss acceleration (`900`/`360`/`650`), friction (`460`), and flying thrust (`520`/`460`) magic numbers with named `Constants` scaled by `motorMassRatio = (baseMass * sqrt(strMult)) / mass` and energy-derived `enemy.jumpVel = sqrt(2 * jumpEnergy / mass)`.
+  - **Mass-Scaled Enemy Movement & Jumps (`src/entities/enemy_spawner.lua`, `src/entities/creature_ai.lua`):** Replaced all hardcoded enemy jump (`-370`), ground/air/boss acceleration (`900`/`360`/`650`), friction (`460`), and flying thrust (`520`/`460`) magic numbers with named `Constants` scaled by `motorMassRatio = (baseMass * sqrt(strMult)) / mass` and energy-derived `enemy.jumpVel = sqrt(2 * jumpEnergy / mass)`.
   - **Symmetric Inelastic Player Knockback & Galilean Velocity Inheritance (`src/player/player_combat.lua`, `src/entities/projectiles.lua`, `src/entities/world_simulator.lua`):** `PlayerCombat.damagePlayer` now mirrors `EnemyAI.damageEnemy` with exact inelastic mass-ratio splitting (`x + y = 1`) and `Physics.knockbackSpeedFromEnergy(E_kb, player.mass)` along the incoming velocity vector (zero hardcoded `13500`/`20500` impulses or fake `-0.68` upward pops). Player projectiles inherit `1.0x` shooter velocity (`PROJECTILE_INHERIT_VELOCITY = 1.0`). Hazard repulsion scales with `HAZARD_REPULSION_ENERGY` and `player.mass`.
 - **Item Cleanup — Gun vs. Laser Gun Only:**
   - Removed **Thrusters / Tech** (`TECH_LIST`, double-jump, hover, dash, magboots), **Melee Weapons** (`MELEE_TYPES`), and **Special / Alt Weapon Attacks** (`RANGED_ALTS`, `MELEE_ALTS`, `fireAltAbility`) to focus on core ranged physics (legacy saves migrate cleanly on load).
@@ -76,7 +421,7 @@
   - Added explicit `level` (`P_item(L) = 2^((L - 1) / 10)`, `StickerValue(L) = BaseSticker * 2^((L - 1) / 5)`) and `[Lv.X]` badges across hotbars, Cargo, Quartermaster, Impound, and loot prompts.
   - Scaled `ArmorMass = ARMOR_SLOT_MASS * Random(1, 5) * P_item^0.25` and `Weapon.energy = WEAPON_BASE_ENERGY_DRAW * P_item^0.25 * Random(1, 5) / FiringRate` (strictly proportional to damage via `DAMAGE_PER_ENERGY = 2.0`).
   - Added `ItemFactory.highestLevelForBudget` and `ItemFactory.makeGearAtMaxBudget` so dropped gear always spawns at the highest affordable level for the budget.
-- **Token-Leveled Enemy Scaling & Normalized Power (`src/entities/enemy_spawner.lua`, `src/entities/enemy_ai.lua`)**:
+- **Token-Leveled Enemy Scaling & Normalized Power (`src/entities/enemy_spawner.lua`, `src/entities/creature_ai.lua`)**:
   - Every enemy receives `level = 1 + 5*log2(P)` and randomly distributes `level - 1` `+1` Stat Tokens across `{ vit, str, bat, acc }` (with gearless creatures scaling naked `mass` from `str` and direct damage from `bat`, and all enemies rolling real `acc` crits).
   - Normalized `EnemyPower` to `LEVEL1_POWER_ANCHOR = 25.0` (`EnemyPower == RewardBudget`, literal `1:1`) and added `Lv.X` display tags on enemies & bosses.
 - **Unified 5-Step Pareto Loot & Chest Pipeline (`src/config/loot_tables.lua`, `src/items/loot_budget.lua`, `src/entities/loot_and_chests.lua`)**:
@@ -88,12 +433,12 @@
 - **Battery Decoupled from Damage/Velocity (`src/player/player_stats.lua`, `src/player/player_movement.lua`, `src/player/player_combat.lua`, `src/ui/ui_cargo_panel.lua`)**: `Battery (bat)` now strictly multiplies `maxEnergy` (`100`) and `energyRegen` (`28 EN/s`) by `2^(bat/10)`; `player.dmgMult = 1.0`.
 - **Strict Energy-Proportional Weapon & Alt-Ability Output (`src/config/constants.lua`, `src/items/item_factory.lua`, `src/player/player_combat.lua`, `src/core/game_state.lua`)**: Added `DAMAGE_PER_ENERGY = 2.0` and `WEAPON_BASE_ENERGY_PER_SEC = BATTERY_BASE_POWER / DAMAGE_PER_ENERGY`. All weapons (ranged & melee) and alt-abilities compute output strictly from `energyCost * DAMAGE_PER_ENERGY` (legacy saved weapons migrate automatically).
 - **Visible Projectile Drag (`src/config/constants.lua`)**: Increased `PROJECTILE_AIR_DRAG` from `0.00025` to `0.0012` so shots visibly slow down over distance (`~35%+` speed loss in `0.5s`).
-- **Exact 1:1 Momentum Conservation & Enemy Collision Fixes (`src/world/physics.lua`, `src/entities/projectiles.lua`, `src/entities/enemy_ai.lua`, `src/config/constants.lua`)**:
+- **Exact 1:1 Momentum Conservation & Enemy Collision Fixes (`src/world/physics.lua`, `src/entities/projectiles.lua`, `src/entities/creature_ai.lua`, `src/config/constants.lua`)**:
   - Set `RECOIL_MOMENTUM_SCALE = 1.0` so firing obeys exact 1:1 momentum transfer.
   - Added `Physics.resolvePairCollision(bodyA, bodyB, nx, ny, restitution)` so ramming lightweight enemies physically launches them away into walls/floors and skips free enemy contact bites when rammed at high speed.
   - Forwarded actual projectile velocity `(proj.vx, proj.vy)` into `EnemyAI.damageEnemy` instead of hardcoded `(±110, -45)`.
   - Tuned `COLLISION_ENERGY_TO_DAMAGE` from `0.0000012` to `0.0000016` (normal `390 px/s` jump stays `< 5% maxHP` while `420+ px/s` drops/slams deal damage).
-- **Damage Roll Hygiene (`src/player/player_combat.lua`, `src/entities/enemy_ai.lua`)**: Kept float precision through `rollCrit` until single final rounding inside `rollPostMitigation`; routed Volt chain lightning through normal `EnemyAI.damageEnemy` mitigation + `50%–150%` roll (non-chaining).
+- **Damage Roll Hygiene (`src/player/player_combat.lua`, `src/entities/creature_ai.lua`)**: Kept float precision through `rollCrit` until single final rounding inside `rollPostMitigation`; routed Volt chain lightning through normal `EnemyAI.damageEnemy` mitigation + `50%–150%` roll (non-chaining).
 
 ## v0.14.0 — 2026-12-25
 ### Added & Changed
@@ -101,7 +446,7 @@
   - **Nonlinear Armor Quality (`src/items/item_factory.lua`, `src/config/constants.lua`)**: Replaced linear `value / 4.2` with `PieceQuality = 15 * (Value / 65)^0.5` (`Value ~ Quality^2`), matching weapon DPS/Penetration scaling per pixel spent.
   - **Zero Hard Caps / Floors (`src/config/constants.lua`, `src/world/physics.lua`, `src/player/player_stats.lua`, `src/player/player_movement.lua`)**: Removed `PROJECTILE_MAX_SPEED`, `MAX_HORIZONTAL_SPEED`, `MAX_FALL_SPEED`, `ARMOR_MIN_SPEED_RATIO`, `PLAYER_MIN_JUMP_SPEED`, `massRatio` `1.40` ceiling, `MAX_SUBSTEPS = 6` low cap (now `256` loop safety), and grapple cooldown `0.22` floor (now hyperbolic `cooldown / sqrt(gearScale)`).
   - **Swept Ray/Segment Projectiles & Pure Quadratic Drag (`src/entities/projectiles.lua`)**: Removed `PROJECTILE_LINEAR_DRAG` (single quadratic drag term `PROJECTILE_AIR_DRAG = 0.00025`). Added `10 px` continuous swept segment stepping with `hitIds` deduplication for piercing rounds so arbitrarily fast bullets never tunnel.
-  - **Zero Safe Speed + `5% maxHP` Scuff Cushion (`src/world/physics.lua`, `src/entities/world_simulator.lua`, `src/entities/enemy_ai.lua`)**: Removed `COLLISION_SAFE_FALL_SPEED` and `COLLISION_SAFE_WALL_SPEED` (`safeSpeed = 0` everywhere), recalibrated `COLLISION_ENERGY_TO_DAMAGE = 0.0000012` and `COLLISION_MIN_HP_RATIO = 0.05` so normal walk/jump landings are cushioned below `5% maxHP` while deep falls hurt and uncapped knockback roundtrips cleanly into wall-slam energy.
+  - **Zero Safe Speed + `5% maxHP` Scuff Cushion (`src/world/physics.lua`, `src/entities/world_simulator.lua`, `src/entities/creature_ai.lua`)**: Removed `COLLISION_SAFE_FALL_SPEED` and `COLLISION_SAFE_WALL_SPEED` (`safeSpeed = 0` everywhere), recalibrated `COLLISION_ENERGY_TO_DAMAGE = 0.0000012` and `COLLISION_MIN_HP_RATIO = 0.05` so normal walk/jump landings are cushioned below `5% maxHP` while deep falls hurt and uncapped knockback roundtrips cleanly into wall-slam energy.
   - **Eliminated Gear Rarity Tiers (`src/config/items_data.lua`, `src/items/item_factory.lua`, UI/renderer callers)**: Replaced discrete `Common..Legendary` tiers with continuous unbounded `Power Rating` drawn from a Pareto heavy tail (`GEAR_DROP_TAIL_EXPONENT = 2.0`, `P(Bonus >= b) = b^-2`) and smooth continuous power-color interpolation (`ItemsData.itemColor`).
   - **Symmetric Firearm Attack Animation (`src/player/player_combat.lua`, `src/player/player_renderer.lua`)**: Added `0.5 * weapon.rate` pre-shot windup (with charge glow & pullback) and `0.5 * weapon.rate` post-shot recovery (with kickback & pitch) so slow heavy weapons cannot snap-fire while keeping sustained `DPS = energyPerShot / rate` invariant.
   - **Newton's Third Law Recoil & Frame-Order Fix (`src/player/player_combat.lua`, `src/entities/world_simulator.lua`, `src/player/player_movement.lua`)**: Replaced hardcoded `WEAPON_RECOIL_IMPULSE` table and magic `* 0.45` Y-damper with symmetric `pellets * projMass * launchSpeed * RECOIL_MOMENTUM_SCALE` across all ranged weapons and alt abilities (including grenades, bursts, and slugs). Moved weapon firing before `Physics.step` and added `recoilLockTimer` (scaled inversely by `sqrt(strMult) * crouchBrace`) so grounded walk motor never erases pistol/rifle kick. Fixed `altId == "blink"` wall-teleportation to use a real physics dash impulse.
@@ -110,21 +455,21 @@
 
 ## v0.13.0 — 2026-12-25
 ### Changed
-- **Mass-Scaled Collision Penetration (`src/config/constants.lua`, `src/world/physics.lua`, `src/player/player_combat.lua`, `src/entities/enemy_ai.lua`)**:
+- **Mass-Scaled Collision Penetration (`src/config/constants.lua`, `src/world/physics.lua`, `src/player/player_combat.lua`, `src/entities/creature_ai.lua`)**:
   - Added `Constants.COLLISION_PEN_PER_KG = BASE_PENETRATION / PLAYER_MASS` and `Physics.collisionPenetrationFromMass(mass)` so wall/floor/ceiling impacts scale Penetration with the colliding creature's own mass (preventing walls from bypassing high `ArmorQuality` and reproducing the real-world Square-Cube Law), while creature-to-creature rams scale Penetration with the opposing creature's mass.
 
 ## v0.12.0 — 2026-12-25
 ### Changed
-- **Energy-Conserving Knockback (`src/world/physics.lua`, `src/entities/enemy_ai.lua`)**: Added `Physics.knockbackSpeedFromEnergy(kbEnergy, targetMass)` so every hit's knockback velocity is derived directly from the remaining inelastic energy $E_{kb} = \frac{M_p}{M_p + M_t} \cdot E$ using `Constants.COLLISION_ENERGY_TO_DAMAGE`. Direct damage ($x \cdot E$) and wall-slam energy ($(1 - e^2) \cdot y \cdot E$) now form a closed, energy-conserving loop.
-- **Wall Penetration = Target Total Armor Quality (`src/player/player_combat.lua`, `src/entities/enemy_ai.lua`, `src/config/constants.lua`)**: Replaced `lastKnockPenTimer` with `Constants.COLLISION_WALL_PEN_RATIO = 1.0` so all wall, floor, and ceiling impacts scale Penetration to the target's Total `ArmorQuality` (constant 50% quality share at every tier, plus `BaseMass / TotalMass` cushion), keeping direct and collision mitigation on equal footing.
+- **Energy-Conserving Knockback (`src/world/physics.lua`, `src/entities/creature_ai.lua`)**: Added `Physics.knockbackSpeedFromEnergy(kbEnergy, targetMass)` so every hit's knockback velocity is derived directly from the remaining inelastic energy $E_{kb} = \frac{M_p}{M_p + M_t} \cdot E$ using `Constants.COLLISION_ENERGY_TO_DAMAGE`. Direct damage ($x \cdot E$) and wall-slam energy ($(1 - e^2) \cdot y \cdot E$) now form a closed, energy-conserving loop.
+- **Wall Penetration = Target Total Armor Quality (`src/player/player_combat.lua`, `src/entities/creature_ai.lua`, `src/config/constants.lua`)**: Replaced `lastKnockPenTimer` with `Constants.COLLISION_WALL_PEN_RATIO = 1.0` so all wall, floor, and ceiling impacts scale Penetration to the target's Total `ArmorQuality` (constant 50% quality share at every tier, plus `BaseMass / TotalMass` cushion), keeping direct and collision mitigation on equal footing.
 
 ## v0.11.0 — 2026-12-25
 ### Changed
-- **Decoupled Penetration vs. Armor Quality (`src/player/player_stats.lua`, `src/player/player_combat.lua`, `src/entities/enemy_spawner.lua`, `src/entities/enemy_ai.lua`, `src/items/item_factory.lua`)**:
+- **Decoupled Penetration vs. Armor Quality (`src/player/player_stats.lua`, `src/player/player_combat.lua`, `src/entities/enemy_spawner.lua`, `src/entities/creature_ai.lua`, `src/items/item_factory.lua`)**:
   - Replaced `Pen / (Pen + ArmorQuality * TotalMass)` with `DamageShare = (Pen / (Pen + ArmorQuality)) * (BaseMass / TotalMass)` so Penetration acts strictly against `ArmorQuality` (mass-independent) and Armor Mass independently provides a clean linear EHP cushion (`TotalMass / BaseMass`).
   - Aligned `Constants.BASE_ARMOR_QUALITY = 20`, `Constants.BASE_PENETRATION = 20`, and `Constants.ARMOR_VALUE_PER_QUALITY = 4.2` (zero magic numbers; pre-v0.11.0 saved armor items migrate seamlessly).
   - Updated Planet HUD, Cargo Panel, and Armor item descriptions to display `Q` (Armor Quality) and effective `MIT%` alongside `MASS` and `SPD%`.
-- **Scaling Collision Damage (`src/player/player_combat.lua`, `src/entities/enemy_ai.lua`, `src/entities/world_simulator.lua`)**:
+- **Scaling Collision Damage (`src/player/player_combat.lua`, `src/entities/creature_ai.lua`, `src/entities/world_simulator.lua`)**:
   - Combat knockback impacts (Wall/Ceiling/Floor Slams) now inherit the triggering attacker's `Penetration` (`lastKnockPen`, remembered for `Constants.COLLISION_PEN_MEMORY_SECONDS = 1.5s`), and creature-to-creature rams pass attacker Penetration.
   - Pure environmental falls scale Penetration with target `ArmorQuality` (`Constants.COLLISION_ENV_PEN_RATIO = 1.0`) so fall and collision damage stay relevant at every armor tier while still ignoring sub-1% maxHP scuffs.
 

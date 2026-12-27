@@ -5,6 +5,7 @@
 -- =============================================================================
 
 local Constants = require("src.config.constants")
+local Factions = require("src.config.factions")
 local Formulas = require("src.config.formulas")
 local Physics = require("src.world.physics")
 local AssetLoader = require("src.assets.asset_loader")
@@ -18,7 +19,7 @@ local Creature = CreatureMod.Creature
 local PlayerCombat = {}
 
 local function shoulderOffsetY(player)
-    return (player and player.crouching) and Constants.PLAYER_CROUCH_SHOULDER_Y or Constants.PLAYER_STANDING_SHOULDER_Y
+    return (player and player.crouching) and Constants.HUMANOID_CROUCH_SHOULDER_Y or Constants.HUMANOID_STANDING_SHOULDER_Y
 end
 
 -- Exact Newton's Third Law recoil momentum magnitude:
@@ -27,29 +28,31 @@ function PlayerCombat.computeRecoilImpulse(pellets, projMass, launchSpeed)
     return math.max(0, pellets or 0) * math.max(0, projMass or 0) * math.max(0, launchSpeed or 0) * Constants.RECOIL_MOMENTUM_SCALE
 end
 
--- Computes the player's horizontal ground-bracing impulse from walking momentum (M * walkSpeed).
-function PlayerCombat.computeGroundBraceImpulse(player)
-    if not player or not player.onGround then return 0 end
-    local mass = Physics.getMass(player)
-    local walkSpeed = player.speed or Constants.WALK_SPEED_BASE
-    local crouchMult = player.crouching and Constants.PLAYER_CROUCH_BRACING_MULT or 1.0
+-- Delegates grounded horizontal bracing impulse directly to Creature:computeGroundBraceImpulse().
+function PlayerCombat.computeGroundBraceImpulse(creature)
+    if not creature then return 0 end
+    if creature.computeGroundBraceImpulse then
+        return creature:computeGroundBraceImpulse()
+    end
+    if not creature.onGround then return 0 end
+    local mass = Physics.getMass(creature)
+    local walkSpeed = creature.speed or Constants.WALK_SPEED_BASE
+    local crouchMult = creature.crouching and Constants.HUMANOID_CROUCH_BRACING_MULT or 1.0
     return mass * walkSpeed * Constants.GROUND_RECOIL_BRACE_MULT * math.sqrt(crouchMult)
 end
 
--- Applies 2D Newtonian recoil impulse (mid-air untouched; grounded braced by walking momentum).
-function PlayerCombat.applyWeaponRecoil(ctx, player, aimAngle, impulseMag, preSolvedJx, preSolvedJy)
-    if not player then return 0 end
+-- Applies 2D Newtonian recoil impulse + recoilLockTimer via Creature:applyRecoilImpulse() + optional camera shake.
+function PlayerCombat.applyWeaponRecoil(ctx, creature, aimAngle, impulseMag, preSolvedJx, preSolvedJy)
+    if not creature then return 0 end
     local jx, jy
-    local bracingMult = (player.onGround and player.crouching) and Constants.PLAYER_CROUCH_BRACING_MULT or 1.0
-
     if preSolvedJx ~= nil and preSolvedJy ~= nil then
         jx, jy = preSolvedJx, preSolvedJy
     else
         if (impulseMag or 0) <= 0 then return 0 end
         jx = -math.cos(aimAngle) * impulseMag
         jy = -math.sin(aimAngle) * impulseMag
-        if player.onGround then
-            local jBrace = PlayerCombat.computeGroundBraceImpulse(player)
+        if creature.onGround then
+            local jBrace = PlayerCombat.computeGroundBraceImpulse(creature)
             if math.abs(jx) <= jBrace then
                 jx = 0
             else
@@ -59,27 +62,21 @@ function PlayerCombat.applyWeaponRecoil(ctx, player, aimAngle, impulseMag, preSo
         end
     end
 
-    local netMag = math.sqrt(jx * jx + jy * jy)
-    if netMag > 0 then
-        Physics.applyImpulse(player, jx, jy)
+    local deltaV = creature.applyRecoilImpulse
+        and creature:applyRecoilImpulse(jx, jy)
+        or (math.sqrt(jx * jx + jy * jy) / Physics.getMass(creature))
+    if not creature.applyRecoilImpulse and (jx ~= 0 or jy ~= 0) then
+        Physics.applyImpulse(creature, jx, jy)
     end
-
-    local strMult = player.strengthMult or 1.0
-    local lockDuration = Constants.PLAYER_RECOIL_GROUND_LOCK / (math.sqrt(strMult) * bracingMult)
-    if player.onGround and math.abs(jx) > 0 then
-        player.recoilLockTimer = math.max(player.recoilLockTimer or 0, lockDuration)
-    end
-
-    local deltaV = netMag / Physics.getMass(player)
-    if ctx and ctx.onShake and deltaV > 12 then
+    if ctx and ctx.onShake and creature.isPlayer and deltaV > 12 then
         ctx.onShake(deltaV * 0.032, 0.09)
     end
     return deltaV
 end
 
 -- Thin delegates to canonical Creature methods (zero duplicated combat formulas).
-function PlayerCombat.calculateDamageTaken(rawDamage, targetQuality, incomingPenetration, totalMass, baseMass)
-    local share = Creature.damageShare(incomingPenetration, targetQuality, totalMass, baseMass)
+function PlayerCombat.calculateDamageTaken(rawDamage, targetQuality, incomingPenetration, nakedPlusArmorMass, baseMass)
+    local share = Creature.damageShare(incomingPenetration, targetQuality, nakedPlusArmorMass, baseMass)
     return math.max(1, math.floor((rawDamage or 0) * share + 0.5))
 end
 
@@ -106,7 +103,7 @@ function PlayerCombat.beginPrimaryAttack(ctx, gameState, player, weapon, aimAngl
 end
 
 -- Advances active firearm windup and releases the shot when windup completes.
-function PlayerCombat.updateAttackAnimation(ctx, gameState, player, dt, aimAngle, assets, damageEnemyFn)
+function PlayerCombat.updateAttackAnimation(ctx, gameState, player, dt, aimAngle, assets, damageCreatureFn)
     if (player.windupTimer or 0) <= 0 then
         return false
     end
@@ -118,14 +115,14 @@ function PlayerCombat.updateAttackAnimation(ctx, gameState, player, dt, aimAngle
         player.windupTotal = 0
         player.pendingFireWeapon = nil
         if weapon and weapon == PlayerStats.activeWeapon(gameState, player) then
-            PlayerCombat.firePrimary(ctx, gameState, player, weapon, aimAngle, assets, damageEnemyFn, true)
+            PlayerCombat.firePrimary(ctx, gameState, player, weapon, aimAngle, assets, damageCreatureFn, true)
             return true
         end
     end
     return false
 end
 
-function PlayerCombat.firePrimary(ctx, gameState, player, weapon, aimAngle, assets, damageEnemyFn, fromWindup)
+function PlayerCombat.firePrimary(ctx, gameState, player, weapon, aimAngle, assets, damageCreatureFn, fromWindup)
     local pellets = math.max(1, weapon.pellets or 1)
     local energyCost = weapon.energy or 0
     local rate = weapon.rate or Constants.TARGET_HIT_INTERVAL
@@ -175,6 +172,8 @@ function PlayerCombat.firePrimary(ctx, gameState, player, weapon, aimAngle, asse
             vy = vy,
             launchSpeed = math.sqrt(vx * vx + vy * vy),
             fromPlayer = true,
+            owner = player,
+            faction = Factions.get(player),
             projectileType = isEnergy and "energy" or "ballistic",
             dmg = shotDmg,
             isCrit = isCrit,
@@ -201,12 +200,12 @@ function PlayerCombat.firePrimary(ctx, gameState, player, weapon, aimAngle, asse
 end
 
 -- Routes player damage + inelastic knockback through Creature:takeDamage().
+-- ZERO post-hit invulnerability frames: Player follows the exact same hit rules as every other creature.
 function PlayerCombat.damagePlayer(ctx, gameState, player, rawDamage, assets, knockX, knockY, incomingPenetration, projMass)
-    local finalDamage = player:takeDamage(rawDamage, incomingPenetration, knockX, knockY, projMass, { respectInvuln = true })
+    local finalDamage = player:takeDamage(rawDamage, incomingPenetration, knockX, knockY, projMass)
     if finalDamage <= 0 then
         return
     end
-    player.invuln = 0.65
 
     if ctx and ctx.onShake then
         ctx.onShake(6.0, 0.16)
@@ -222,14 +221,10 @@ end
 
 -- Routes kinetic collision damage through Creature:takeCollisionDamage().
 function PlayerCombat.applyCollisionDamage(ctx, gameState, player, rawDamage, label, assets, incomingPenetration)
-    if (player.collisionDamageCd or 0) > 0 then
-        return 0
-    end
     local finalDamage = player:takeCollisionDamage(rawDamage, incomingPenetration)
     if finalDamage <= 0 then
         return 0
     end
-    player.collisionDamageCd = 0.16
 
     if ctx and ctx.onShake then
         ctx.onShake(3.0 + finalDamage * 0.12, 0.14)

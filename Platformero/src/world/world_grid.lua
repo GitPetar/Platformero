@@ -73,6 +73,21 @@ function WorldGrid.isHazard(world, tileX, tileY)
     return WorldGrid.getTile(world, tileX, tileY) == Tiles.ID.HAZARD
 end
 
+function WorldGrid.getTileDef(world, tileX, tileY)
+    return Tiles.getDef(WorldGrid.getTile(world, tileX, tileY))
+end
+
+function WorldGrid.getGrappleMode(world, tileX, tileY)
+    return Tiles.getGrappleMode(WorldGrid.getTile(world, tileX, tileY))
+end
+
+function WorldGrid.getFrictionAt(world, pixelX, pixelY)
+    local tilePx = Constants.TILE_SIZE
+    local tx = math.floor(pixelX / tilePx)
+    local ty = math.floor((pixelY + 1) / tilePx)
+    return Tiles.getFriction(WorldGrid.getTile(world, tx, ty))
+end
+
 function WorldGrid.carveRect(world, startX, startY, rectWidth, rectHeight, tileId, bgValue)
     for y = startY, startY + rectHeight - 1 do
         for x = startX, startX + rectWidth - 1 do

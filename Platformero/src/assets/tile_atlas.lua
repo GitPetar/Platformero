@@ -274,6 +274,129 @@ local function blitExternalAutotiles(atlas)
     }
 end
 
+
+local function drawCustomPhysicsTiles(atlas)
+    local tilePx = Constants.TILE_SIZE
+    local cols = Constants.ATLAS_COLUMNS
+
+    local function drawCustomSlot(slotIndex, drawFn)
+        local ox = (slotIndex % cols) * tilePx
+        local oy = math.floor(slotIndex / cols) * tilePx
+        drawFn(ox, oy)
+    end
+
+    -- 128: BOUNCY_WALL (e = 1.0 elastic emerald/cyan bumper pad)
+    drawCustomSlot(128, function(ox, oy)
+        fillRect(atlas, ox, oy, 32, 32, 0.14, 0.72, 0.56, 1)
+        fillRect(atlas, ox + 2, oy + 2, 28, 28, 0.24, 0.96, 0.74, 1)
+        fillRect(atlas, ox + 6, oy + 6, 20, 20, 0.10, 0.45, 0.38, 1)
+        fillRect(atlas, ox + 10, oy + 10, 12, 12, 0.55, 1.0, 0.88, 1)
+        fillRect(atlas, ox, oy, 32, 2, 0.85, 1.0, 0.95, 1)
+        fillRect(atlas, ox, oy + 30, 32, 2, 0.08, 0.36, 0.28, 1)
+    end)
+
+    -- 129: ICE (slippery translucent crystalline block)
+    drawCustomSlot(129, function(ox, oy)
+        fillRect(atlas, ox, oy, 32, 32, 0.58, 0.88, 0.98, 0.94)
+        fillRect(atlas, ox, oy, 32, 4, 0.90, 0.98, 1.0, 1)
+        fillRect(atlas, ox + 4, oy + 8, 10, 3, 0.92, 0.98, 1.0, 0.85)
+        fillRect(atlas, ox + 16, oy + 18, 11, 3, 0.88, 0.96, 1.0, 0.80)
+        fillRect(atlas, ox + 6, oy + 24, 8, 2, 0.40, 0.72, 0.90, 0.85)
+        fillRect(atlas, ox, oy + 30, 32, 2, 0.36, 0.68, 0.86, 1)
+    end)
+
+    -- 130: GRAPPLE_BG (non-solid yellow/gold anchor girder ring)
+    drawCustomSlot(130, function(ox, oy)
+        fillRect(atlas, ox + 14, oy, 4, 32, 0.42, 0.46, 0.54, 0.75)
+        fillRect(atlas, ox, oy + 14, 32, 4, 0.42, 0.46, 0.54, 0.75)
+        fillRect(atlas, ox + 8, oy + 8, 16, 16, 0.96, 0.78, 0.22, 0.95)
+        fillRect(atlas, ox + 11, oy + 11, 10, 10, 0.14, 0.16, 0.22, 0.95)
+        fillRect(atlas, ox + 14, oy + 14, 4, 4, 1.0, 0.92, 0.45, 1)
+    end)
+
+    -- 131: GRAV_PULL_BG (violet concentric attractor ring)
+    drawCustomSlot(131, function(ox, oy)
+        fillRect(atlas, ox + 4, oy + 4, 24, 24, 0.46, 0.22, 0.92, 0.24)
+        fillRect(atlas, ox + 8, oy + 8, 16, 16, 0.62, 0.36, 1.0, 0.45)
+        fillRect(atlas, ox + 12, oy + 12, 8, 8, 0.86, 0.66, 1.0, 0.85)
+        fillRect(atlas, ox + 15, oy + 15, 2, 2, 1.0, 1.0, 1.0, 1)
+    end)
+
+    -- 132: GRAV_PUSH_BG (orange/red outward repulsor field)
+    drawCustomSlot(132, function(ox, oy)
+        fillRect(atlas, ox + 4, oy + 4, 24, 24, 0.98, 0.38, 0.18, 0.24)
+        fillRect(atlas, ox + 8, oy + 8, 16, 16, 1.0, 0.52, 0.26, 0.45)
+        fillRect(atlas, ox + 13, oy + 6, 6, 20, 1.0, 0.78, 0.44, 0.75)
+        fillRect(atlas, ox + 6, oy + 13, 20, 6, 1.0, 0.78, 0.44, 0.75)
+    end)
+
+    -- 133: GRAV_PULL_WALL (solid dark violet gravity core block)
+    drawCustomSlot(133, function(ox, oy)
+        fillRect(atlas, ox, oy, 32, 32, 0.24, 0.16, 0.42, 1)
+        fillRect(atlas, ox + 2, oy + 2, 28, 28, 0.34, 0.20, 0.62, 1)
+        fillRect(atlas, ox + 8, oy + 8, 16, 16, 0.66, 0.38, 1.0, 1)
+        fillRect(atlas, ox + 12, oy + 12, 8, 8, 0.12, 0.06, 0.22, 1)
+    end)
+
+    -- 134: GRAV_PUSH_WALL (solid orange repulsor bumper block)
+    drawCustomSlot(134, function(ox, oy)
+        fillRect(atlas, ox, oy, 32, 32, 0.42, 0.18, 0.12, 1)
+        fillRect(atlas, ox + 2, oy + 2, 28, 28, 0.78, 0.30, 0.16, 1)
+        fillRect(atlas, ox + 8, oy + 8, 16, 16, 1.0, 0.62, 0.24, 1)
+        fillRect(atlas, ox + 13, oy + 13, 6, 6, 1.0, 0.95, 0.75, 1)
+    end)
+
+    -- 135: UPDRAFT (rising vertical wind streaks)
+    drawCustomSlot(135, function(ox, oy)
+        fillRect(atlas, ox + 5, oy + 4, 2, 14, 0.75, 0.95, 1.0, 0.55)
+        fillRect(atlas, ox + 15, oy + 10, 2, 16, 0.85, 0.98, 1.0, 0.65)
+        fillRect(atlas, ox + 24, oy + 2, 2, 15, 0.75, 0.95, 1.0, 0.50)
+        fillRect(atlas, ox + 13, oy + 6, 6, 2, 0.92, 1.0, 1.0, 0.70)
+    end)
+
+    -- 136: BRITTLE_ROCK (cracked sandstone/shale rock)
+    drawCustomSlot(136, function(ox, oy)
+        fillRect(atlas, ox, oy, 32, 32, 0.56, 0.48, 0.40, 1)
+        fillRect(atlas, ox + 2, oy + 2, 13, 12, 0.66, 0.56, 0.46, 1)
+        fillRect(atlas, ox + 17, oy + 2, 13, 13, 0.60, 0.52, 0.42, 1)
+        fillRect(atlas, ox + 2, oy + 16, 14, 14, 0.62, 0.52, 0.44, 1)
+        fillRect(atlas, ox + 18, oy + 17, 12, 13, 0.54, 0.46, 0.38, 1)
+        -- Dark fracture lines
+        fillRect(atlas, ox + 14, oy, 2, 32, 0.20, 0.16, 0.14, 1)
+        fillRect(atlas, ox, oy + 14, 32, 2, 0.20, 0.16, 0.14, 1)
+        fillRect(atlas, ox + 6, oy + 6, 6, 2, 0.24, 0.20, 0.18, 1)
+    end)
+
+    -- 137: MAG_RAIL (solid glowing cyan electromagnetic strip)
+    drawCustomSlot(137, function(ox, oy)
+        fillRect(atlas, ox, oy, 32, 32, 0.22, 0.28, 0.38, 1)
+        fillRect(atlas, ox, oy, 32, 6, 0.20, 0.88, 1.0, 1)
+        fillRect(atlas, ox, oy + 6, 32, 2, 0.75, 0.98, 1.0, 1)
+        for x = 2, 26, 8 do
+            fillRect(atlas, ox + x, oy + 14, 5, 4, 0.24, 0.82, 1.0, 0.9)
+        end
+        fillRect(atlas, ox, oy + 28, 32, 4, 0.14, 0.18, 0.26, 1)
+    end)
+
+    -- 138: TAR (dark viscous sticky goo)
+    drawCustomSlot(138, function(ox, oy)
+        fillRect(atlas, ox, oy + 6, 32, 26, 0.14, 0.10, 0.18, 0.94)
+        fillRect(atlas, ox, oy + 4, 32, 4, 0.26, 0.20, 0.34, 0.96)
+        fillRect(atlas, ox + 6, oy + 10, 6, 4, 0.32, 0.24, 0.42, 0.9)
+        fillRect(atlas, ox + 20, oy + 18, 7, 4, 0.28, 0.22, 0.38, 0.9)
+    end)
+
+    -- 139: TREE_TRUNK (rich vertical bark for giant climbable/hookable trees)
+    drawCustomSlot(139, function(ox, oy)
+        fillRect(atlas, ox + 2, oy, 28, 32, 0.44, 0.28, 0.16, 0.94)
+        fillRect(atlas, ox + 6, oy, 4, 32, 0.56, 0.38, 0.22, 0.95)
+        fillRect(atlas, ox + 14, oy, 3, 32, 0.32, 0.20, 0.11, 0.95)
+        fillRect(atlas, ox + 22, oy, 4, 32, 0.52, 0.34, 0.20, 0.95)
+        fillRect(atlas, ox + 8, oy + 10, 6, 3, 0.64, 0.44, 0.26, 0.95)
+        fillRect(atlas, ox + 18, oy + 22, 6, 3, 0.30, 0.18, 0.10, 0.95)
+    end)
+end
+
 function TileAtlas.build()
     local size = Constants.ATLAS_SIZE
     local cols = Constants.ATLAS_COLUMNS
@@ -281,6 +404,7 @@ function TileAtlas.build()
 
     local atlasData = love.image.newImageData(size, size)
     drawProceduralRow(atlasData)
+    drawCustomPhysicsTiles(atlasData)
     local autoMap = blitExternalAutotiles(atlasData)
 
     local tilesImage = love.graphics.newImage(atlasData)

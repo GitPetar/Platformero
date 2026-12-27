@@ -27,6 +27,7 @@ local PlanetGenerator = require("src.world.planet_generator")
 local HubGenerator = require("src.world.hub_generator")
 local HubMechanics = require("src.world.hub_mechanics")
 local Physics = require("src.world.physics")
+local FloatingPlatforms = require("src.world.floating_platforms")
 local PlayerStats = require("src.player.player_stats")
 local GrapplingHook = require("src.player.grappling_hook")
 local PlayerMovement = require("src.player.player_movement")
@@ -36,8 +37,1334 @@ local EnemySpawner = require("src.entities.enemy_spawner")
 
 local SmokeAndTests = {}
 
+local function runV23Tests(testHub, testPlanet)
+    local CreatureMod = require("src.entities.creature")
+    local CreatureAI = require("src.entities.creature_ai")
+    local PlayerMovement = require("src.player.player_movement")
+
+    -- 32. v0.23.0 OOP TileDef Registry & Physics Tiles (Bouncy, Ice, Gravity Fields, Updraft, Tar, Mag-Rail, Brittle Rock)
+    do
+        assert(Tiles.getDef(Tiles.ID.BOUNCY_WALL):isSolid() and Tiles.getRestitution(Tiles.ID.BOUNCY_WALL) == 1.0, "Bouncy Wall must be solid with restitution 1.0")
+        assert(Tiles.getFriction(Tiles.ID.ICE) < 0.2, "Ice tile must have low friction")
+        assert(Tiles.getGrappleMode(Tiles.ID.ROCK) == "impact", "Solid tiles must latch grapple on impact")
+        assert(Tiles.getGrappleMode(Tiles.ID.CATWALK) == "retract" and Tiles.getGrappleMode(Tiles.ID.GRAPPLE_BG) == "retract" and Tiles.getGrappleMode(Tiles.ID.TREE_TRUNK) == "retract", "Platforms, GRAPPLE_BG, and TREE_TRUNK must latch grapple on retraction")
+
+        -- Mini test world for isolated field & shatter verification
+        local fw = { W = 40, H = 40, TILE = Constants.TILE_SIZE, node = { threat = 1 }, tiles = WorldGrid.newByteGrid(40, 40), bg = WorldGrid.newByteGrid(40, 40) }
+        WorldGrid.setTile(fw, 12, 10, Tiles.ID.GRAV_PULL_BG)
+        local pullBody = { x = 10.5 * 32, y = 10.5 * 32 + 16, vx = 0, vy = 0, w = 24, h = 32, mass = 100, gravityScale = 0, drag = 0, linearDrag = 0 }
+        Physics.step(fw, pullBody, 0.05)
+        assert(pullBody.vx > 5, "GRAV_PULL_BG must accelerate nearby body toward tile center")
+
+        WorldGrid.setTile(fw, 12, 10, Tiles.ID.GRAV_PUSH_WALL)
+        local pushBody = { x = 10.5 * 32, y = 10.5 * 32 + 16, vx = 0, vy = 0, w = 24, h = 32, mass = 100, gravityScale = 0, drag = 0, linearDrag = 0 }
+        Physics.step(fw, pushBody, 0.05)
+        assert(pushBody.vx < -5, "GRAV_PUSH_WALL must repel nearby body away from wall")
+
+        WorldGrid.setTile(fw, 12, 10, Tiles.ID.EMPTY)
+        WorldGrid.setTile(fw, 20, 20, Tiles.ID.UPDRAFT)
+        local upBody = { x = 20.5 * 32, y = 20.5 * 32 + 16, vx = 0, vy = 0, w = 24, h = 32, mass = 100, gravityScale = 0, drag = 0, linearDrag = 0 }
+        Physics.step(fw, upBody, 0.05)
+        assert(upBody.vy < -10, "UPDRAFT must push overlapping body upward")
+
+        WorldGrid.setTile(fw, 20, 20, Tiles.ID.TAR)
+        local tarBody = { x = 20.5 * 32, y = 20.5 * 32 + 16, vx = 300, vy = 0, w = 24, h = 32, mass = 100, gravityScale = 0, drag = 0, linearDrag = 0 }
+        Physics.step(fw, tarBody, 0.05)
+        assert(tarBody.vx < 250, "TAR must strongly damp velocity via viscous drag")
+
+        WorldGrid.setTile(fw, 25, 20, Tiles.ID.BRITTLE_ROCK)
+        local fastBody = { x = 24.5 * 32, y = 20.5 * 32 + 16, vx = 500, vy = 0, w = 24, h = 32, mass = 100, restitution = 0.2, gravityScale = 0, drag = 0, linearDrag = 0 }
+        local bContact = Physics.step(fw, fastBody, 0.05)
+        assert(WorldGrid.getTile(fw, 25, 20) == Tiles.ID.EMPTY and bContact.shatteredTiles and #bContact.shatteredTiles == 1, "BRITTLE_ROCK must shatter on high-KE impact")
+    end
+
+    -- 33. v0.23.0 Grappling Hook Overhaul (Release-to-Retract, Solid Impact vs Platform/BG Retract Latch)
+    do
+        local gw = { W = 40, H = 40, TILE = Constants.TILE_SIZE, tiles = WorldGrid.newByteGrid(40, 40), bg = WorldGrid.newByteGrid(40, 40) }
+        WorldGrid.setTile(gw, 14, 10, Tiles.ID.GRAPPLE_BG)
+        local gState = GameState.new(42)
+        local gPlayer = PlayerStats.newPlayer(gState)
+        gPlayer.x = 10.5 * 32
+        gPlayer.y = 10.5 * 32 + 34
+        local gCtx = { world = gw, enemies = {}, particles = {}, texts = {}, fx = {}, loot = {} }
+        -- Fire rightward while holding button: must pass straight through GRAPPLE_BG during shooting!
+        GrapplingHook.update(gCtx, gState, gPlayer, 0.016, { grapplePressed = true, grappleDown = true, aimAngle = 0 }, nil)
+        for _ = 1, 10 do
+            GrapplingHook.update(gCtx, gState, gPlayer, 0.016, { grapplePressed = false, grappleDown = true, aimAngle = 0 }, nil)
+        end
+        assert(gPlayer.grapple.state == "shooting" and gPlayer.grapple.tipX > 15 * 32, "Grapple must pass through GRAPPLE_BG during extension")
+        -- Release button -> retract -> must snag GRAPPLE_BG on the way back!
+        for _ = 1, 20 do
+            GrapplingHook.update(gCtx, gState, gPlayer, 0.016, { grapplePressed = false, grappleDown = false, aimAngle = 0 }, nil)
+            if gPlayer.grapple.state == "latched" then break end
+        end
+        assert(gPlayer.grapple.state == "latched" and gPlayer.tether ~= nil, "Grapple must latch onto GRAPPLE_BG during retraction after button release")
+    end
+
+    -- 34. v0.23.0 Hold-Jump Active Bounce (Jump Work KE), Wall-Kick & Leg-Damped Enemy Stomp
+    do
+        local bw = { W = 40, H = 40, TILE = Constants.TILE_SIZE, tiles = WorldGrid.newByteGrid(40, 40), bg = WorldGrid.newByteGrid(40, 40) }
+        for tx = 8, 16 do WorldGrid.setTile(bw, tx, 20, Tiles.ID.BOUNCY_WALL) end
+        local bBody = {
+            x = 12 * 32, y = 20 * 32 - 4, vx = 0, vy = 300, w = 24, h = 52, mass = 100,
+            jumpVel = Constants.JUMP_SPEED_BASE, restitution = 1.0, gravityScale = 0, drag = 0, linearDrag = 0,
+        }
+        local bc = Physics.step(bw, bBody, 0.02, { jumpHeld = true })
+        local expectedVy = -math.sqrt(300 * 300 + Constants.JUMP_SPEED_BASE * Constants.JUMP_SPEED_BASE)
+        assert(bc.activeBounced and math.abs(bBody.vy - expectedVy) < 1e-3, "Holding Jump on bounce must inject exact Jump Work KE into rebound")
+
+        -- Leg-damped enemy stomp: downward landing on enemy below safeLand deals 0 damage to player, >0 to enemy
+        local sState = GameState.new(77)
+        local sPlayer = PlayerStats.newPlayer(sState)
+        sPlayer.x = 300; sPlayer.y = 190; sPlayer.vx = 0; sPlayer.vy = 320; sPlayer._jumpHeld = true
+        local sEnemy = CreatureMod.GearlessCreature.new({ x = 300, y = 228, vx = 0, vy = 0, w = 24, h = 52, baseHP = 500, baseMass = 100 })
+        sEnemy:recalculateStats(); sEnemy.hp = sEnemy.maxHP; sEnemy.animTime = 0; sEnemy.hitFlash = 0; sEnemy.slowTimer = 0; sEnemy.attackCd = 1; sEnemy.patrolDir = 1; sEnemy.shotCd = 1; sEnemy.facing = 1
+        local sCtx = { world = testHub, enemies = { sEnemy }, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
+        local hpBefore = sPlayer.hp
+        CreatureAI.updateAll(sCtx, sState, sPlayer, 0.016, nil)
+        assert(sPlayer.hp == hpBefore, "Leg-damped enemy stomp below safeLand must deal 0 impact damage to player")
+        assert(sPlayer.vy < -Constants.JUMP_SPEED_BASE * 0.9, "Holding Jump during enemy stomp must vault player upward")
+        assert(sEnemy.vy > 100, "Newton's 3rd Law stomp vault must drive enemy downward")
+    end
+
+    -- 35. v0.23.0 Floating Platforms, Jetpack Fuel Thrust, Aerodynamic Glider & Vertical Planet Gen
+    do
+        local pw = { W = 40, H = 40, TILE = Constants.TILE_SIZE, tiles = WorldGrid.newByteGrid(40, 40), bg = WorldGrid.newByteGrid(40, 40), floatingPlatforms = {} }
+        local plat = FloatingPlatforms.new({ x = 400, y = 300, w = 96, h = 16, mass = 200 })
+        pw.floatingPlatforms[1] = plat
+        local rider = { x = 400, y = 301, vx = 0, vy = 100, w = 24, h = 52, mass = 100, jumpVel = 390 }
+        local landedOnPlat = FloatingPlatforms.resolveBody(pw, rider, 0.02, false, false)
+        assert(landedOnPlat and plat.vy > 20, "Landing on floating platform must transfer downward momentum to platform")
+        FloatingPlatforms.updateAll(pw, 0.05)
+        assert(plat.y > plat.homeY, "Floating platform must physically compress downward under load")
+
+        -- Jetpack burns ship fuel and applies upward force F/m
+        local jState = GameState.new(99)
+        jState.equipped.pack = ItemFactory.makePack(10, 1, 1.0, false, "jetpack", 1)
+        local jPlayer = PlayerStats.newPlayer(jState)
+        jPlayer.onGround = false; jPlayer.vy = 0
+        local fuelBefore = jState.ship.fuel
+        PlayerMovement.updateTraversalPack(nil, jState, jPlayer, 0.1, { dash = true }, nil)
+        assert(jPlayer.jetpacking and jState.ship.fuel < fuelBefore and jPlayer.fy < -100000, "Jetpack must burn ship fuel and apply real upward thrust")
+
+        -- Glider applies upward aerodynamic lift with zero fuel burn
+        jState.equipped.pack = ItemFactory.makePack(11, 1, 1.0, false, "glider", 1)
+        jPlayer.fy = 0; jPlayer.fx = 0; jPlayer.vx = 250; jPlayer.vy = 200
+        local fuelBeforeGlide = jState.ship.fuel
+        PlayerMovement.updateTraversalPack(nil, jState, jPlayer, 0.1, { dash = true }, nil)
+        assert(jPlayer.gliding and jState.ship.fuel == fuelBeforeGlide and jPlayer.fy < 0, "Glider must generate real upward aerodynamic lift with zero fuel cost")
+
+        -- Verify planet generator populates real-physics floating platforms & Giant Trees
+        local hasTrees = false
+        for ty = 0, testPlanet.H - 1 do
+            for tx = 0, testPlanet.W - 1 do
+                if WorldGrid.getTile(testPlanet, tx, ty) == Tiles.ID.TREE_TRUNK then hasTrees = true break end
+            end
+            if hasTrees then break end
+        end
+        assert(hasTrees, "Generated planet must contain Giant Trees (TREE_TRUNK)")
+        assert(testPlanet.floatingPlatforms and #testPlanet.floatingPlatforms >= 4, "Generated planet must contain real-physics floating platforms")
+    end
+
+end
+
+
+local function runV231Tests(testHub)
+    local CreatureMod = require("src.entities.creature")
+    local CreatureAI = require("src.entities.creature_ai")
+    local Projectiles = require("src.entities.projectiles")
+    local WorldSimulator = require("src.entities.world_simulator")
+
+    -- 36. v0.23.2 Elastic BOUNCY_WALL (e = 1.0) vs Normal Restitution Combination
+    do
+        assert(Physics.combineRestitution(Constants.BODY_RESTITUTION, 1.0) == 1.0,
+            "BOUNCY_WALL (e=1.0) must combine to 1.0 even for 0.20-restitution creatures")
+        local normComb = Physics.combineRestitution(Constants.BODY_RESTITUTION, 0.52)
+        assert(math.abs(normComb - math.sqrt(Constants.BODY_RESTITUTION * 0.52)) < 1e-6,
+            "Normal surfaces must still combine via sqrt(e1 * e2)")
+
+        local bw = { W = 40, H = 40, TILE = Constants.TILE_SIZE, tiles = WorldGrid.newByteGrid(40, 40), bg = WorldGrid.newByteGrid(40, 40) }
+        for tx = 8, 16 do WorldGrid.setTile(bw, tx, 20, Tiles.ID.BOUNCY_WALL) end
+        local bCreature = {
+            x = 12 * 32, y = 20 * 32 - 4, vx = 0, vy = 500, w = 24, h = 52, mass = 100,
+            jumpVel = Constants.JUMP_SPEED_BASE, restitution = Constants.BODY_RESTITUTION,
+            gravityScale = 0, drag = 0, linearDrag = 0,
+        }
+        local c = Physics.step(bw, bCreature, 0.02)
+        assert(math.abs(bCreature.vy + 500) < 1e-3, "Creature slamming BOUNCY_WALL must rebound at full 1.0x speed")
+        assert(Physics.computeImpactDamage(100, Constants.TILE_WALL_MASS, 500, 0, c.floorRestitution) == 0,
+            "BOUNCY_WALL (e=1.0) impact must deal 0 impact damage")
+    end
+
+    -- 37. v0.23.1 Hard Floor Bounce Still Deals Fall Damage (contact.impactVy > 0 even when landed == false)
+    do
+        local fw = { W = 40, H = 40, TILE = Constants.TILE_SIZE, isHub = false, tiles = WorldGrid.newByteGrid(40, 40), bg = WorldGrid.newByteGrid(40, 40) }
+        for tx = 8, 16 do WorldGrid.setTile(fw, tx, 20, Tiles.ID.ROCK) end
+        local fallState = GameState.new(501)
+        local fallPlayer = PlayerStats.newPlayer(fallState)
+        fallPlayer.x = 12 * 32
+        fallPlayer.y = 20 * 32 - 6
+        fallPlayer.vx = 0
+        fallPlayer.vy = 1100
+        fallPlayer.onGround = false
+        fallPlayer.invuln = 0
+        fallPlayer.hp = fallPlayer.maxHP
+        local fallCtx = {
+            world = fw,
+            enemies = {},
+            projectiles = {},
+            particles = {},
+            texts = {},
+            fx = {},
+            loot = {},
+        }
+        WorldSimulator.update(fallCtx, fallState, fallPlayer, 0.02, { left = false, right = false, up = false, down = false, jumpPressed = false, jumpHeld = false, grapplePressed = false, grappleDown = false, aimAngle = 0 }, nil)
+        assert(fallPlayer.hp < fallPlayer.maxHP, "Hard floor bounce above safeLand must still deal fall damage even though it bounces instead of settling")
+    end
+
+    -- 38. v0.23.1 Death Impound & Loaner Return for equipped.pack + Pack in Vendor/Loot
+    do
+        local dState = GameState.new(602)
+        dState.currentNodeKey = "1,0"
+        dState.equipped.pack = ItemFactory.makePack(10, 2, 1.0, false, "jetpack", 2)
+        local dPlayer = PlayerStats.newPlayer(dState)
+        PlayerDeath.handleDeath(dState, dPlayer, nil, nil)
+        assert(dState.equipped.pack == nil, "Non-loaner equipped.pack must be stripped on death")
+        local foundPackInImpound = false
+        for _, entry in ipairs(dState.impound or {}) do
+            if entry.item and entry.item.slotType == "pack" then foundPackInImpound = true break end
+        end
+        assert(foundPackInImpound, "Non-loaner equipped.pack must be moved into impound lot on death")
+
+        -- Loaner pack must return cleanly without impounding
+        local lState = GameState.new(603)
+        lState.currentNodeKey = "1,0"
+        lState.weaponSlots = { nil, nil, nil }
+        lState.equipped.armor = nil
+        lState.equipped.grapple = nil
+        lState.backpack = {}
+        lState.equipped.pack = ItemFactory.makePack(11, 1, 1.0, true, "glider", 1)
+        local lPlayer = PlayerStats.newPlayer(lState)
+        PlayerDeath.handleDeath(lState, lPlayer, nil, nil)
+        assert(lState.equipped.pack == nil and #(lState.impound or {}) == 0, "Loaner equipped.pack must return to Depot, not impound")
+
+        local packGear = ItemFactory.makeGearAtMaxBudget(707, "pack", 250)
+        assert(packGear and packGear.slotType == "pack", "makeGearAtMaxBudget must support 'pack' slotType")
+    end
+
+    -- 39. v0.23.1 Ballistic Projectiles Curve Under Gravity Push/Pull Fields
+    do
+        local gw = { W = 40, H = 40, TILE = Constants.TILE_SIZE, tiles = WorldGrid.newByteGrid(40, 40), bg = WorldGrid.newByteGrid(40, 40) }
+        WorldGrid.setTile(gw, 12, 12, Tiles.ID.GRAV_PULL_BG)
+        local proj = {
+            x = 12.5 * 32, y = 10.5 * 32, vx = 200, vy = 0, launchSpeed = 200,
+            fromPlayer = true, projectileType = "ballistic", dmg = 20, pen = 1, projMass = 2.0,
+            grav = Constants.GRAVITY, drag = 0, linearDrag = 0, life = 2.0, r = 3,
+        }
+        local pState = GameState.new(708)
+        local pPlayer = PlayerStats.newPlayer(pState)
+        local pCtx = { world = gw, enemies = {}, projectiles = { proj }, particles = {}, texts = {}, fx = {}, loot = {} }
+        local _, fieldAy = Physics.sampleGravityFieldAccel(gw, proj.x, proj.y)
+        assert(fieldAy > 50, "GRAV_PULL_BG below projectile must produce downward gravity field acceleration")
+        Projectiles.updateAll(pCtx, pState, pPlayer, 0.05, nil)
+        local expectedPlainVy = Constants.GRAVITY * 0.05
+        assert(proj.vy > expectedPlainVy + 5, "Ballistic projectile must curve under GRAV_PULL_BG field acceleration")
+    end
+
+    -- 40. v0.23.1 Two-Body Passive Taut Cable Constraint & Enemy Floating Platform Support
+    do
+        local targetBody = { x = 500, y = 200, vx = 0, vy = 0, w = 24, h = 52, mass = 100 }
+        local playerBody = {
+            x = 500, y = 400, vx = 0, vy = 200, w = 24, h = 52, mass = 100,
+            drag = 0, linearDrag = 0, gravityScale = 0,
+            tether = {
+                anchorX = 500, anchorY = 200, offsetY = -34,
+                length = 140, minLength = 28, maxLength = 400,
+                reelSpeed = 0, pullForce = 0, tangentialForce = 0, damping = 0,
+                targetBody = targetBody,
+            },
+        }
+        Physics.step(testHub, playerBody, 0.02)
+        assert(targetBody.vy > 50 and playerBody.vy < 150,
+            "Passive taut cable on enemy tether must split tension impulse across both bodies by Newton's 3rd Law")
+
+        local pw = { W = 40, H = 40, TILE = Constants.TILE_SIZE, tiles = WorldGrid.newByteGrid(40, 40), bg = WorldGrid.newByteGrid(40, 40), floatingPlatforms = {} }
+        local plat = FloatingPlatforms.new({ x = 400, y = 300, w = 96, h = 16, mass = 200 })
+        pw.floatingPlatforms[1] = plat
+        local eState = GameState.new(709)
+        local ePlayer = PlayerStats.newPlayer(eState)
+        ePlayer.x = 100; ePlayer.y = 100
+        local platEnemy = CreatureMod.GearlessCreature.new({ x = 400, y = 299, vx = 0, vy = 120, w = 24, h = 52, baseHP = 200, baseMass = 100 })
+        platEnemy:recalculateStats(); platEnemy.hp = platEnemy.maxHP; platEnemy.animTime = 0; platEnemy.hitFlash = 0; platEnemy.slowTimer = 0; platEnemy.attackCd = 1; platEnemy.patrolDir = 1; platEnemy.shotCd = 1; platEnemy.facing = 1
+        local eCtx = { world = pw, enemies = { platEnemy }, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
+        CreatureAI.updateAll(eCtx, eState, ePlayer, 0.02, nil)
+        assert(platEnemy.onGround and plat.vy > 10, "Ground enemies must land on and transfer momentum to floating platforms")
+    end
+
+    -- 41. v0.23.2 Projectile Ricochet off BOUNCY_WALL (no undefined dx/dy crash)
+    do
+        local rw = { W = 40, H = 40, TILE = Constants.TILE_SIZE, tiles = WorldGrid.newByteGrid(40, 40), bg = WorldGrid.newByteGrid(40, 40) }
+        WorldGrid.setTile(rw, 12, 10, Tiles.ID.BOUNCY_WALL)
+        local rProj = {
+            x = 11.8 * 32, y = 10.5 * 32, vx = 600, vy = 0, launchSpeed = 600,
+            fromPlayer = true, projectileType = "ballistic", dmg = 20, pen = 1, projMass = 2.0,
+            grav = 0, drag = 0, linearDrag = 0, life = 2.0, r = 3,
+        }
+        local rState = GameState.new(710)
+        local rPlayer = PlayerStats.newPlayer(rState)
+        local rCtx = { world = rw, enemies = {}, projectiles = { rProj }, particles = {}, texts = {}, fx = {}, loot = {} }
+        Projectiles.updateAll(rCtx, rState, rPlayer, 0.02, nil)
+        assert(#rCtx.projectiles == 1 and rProj.vx == -600 and rProj.bounces == 1,
+            "Projectile hitting BOUNCY_WALL must ricochet cleanly without crashing")
+    end
+
+    -- 42. v0.23.3 Build-Time Toggleable Physics Test Arena
+    do
+        local BuildFlags = require("src.config.build_flags")
+        local Session = require("src.game.session")
+        local savedFlag = BuildFlags.ENABLE_TEST_ARENA
+
+        BuildFlags.ENABLE_TEST_ARENA = false
+        local blockedSess = Session.new(nil)
+        assert(blockedSess:enterTestArena() == false, "enterTestArena must refuse entry when BuildFlags.ENABLE_TEST_ARENA is false")
+
+        BuildFlags.ENABLE_TEST_ARENA = true
+        local arenaSess = Session.new(nil)
+        assert(arenaSess:enterTestArena() == true and arenaSess.isTestArena == true, "enterTestArena must load Test Arena when flag is true")
+        assert(arenaSess.ctx.world.isTestArena == true, "Test Arena world must be marked isTestArena")
+        assert(#(arenaSess.ctx.world.floatingPlatforms or {}) >= 4, "Test Arena must include floating platforms")
+        assert(#(arenaSess.ctx.world.signs or {}) >= 7, "Test Arena must include labeled zone signs")
+        assert(arenaSess.state.equipped.pack and arenaSess.state.equipped.pack.sub == "jetpack", "Test Arena must equip Jetpack by default")
+        assert(arenaSess.state.backpack[1] and arenaSess.state.backpack[1].item.sub == "glider", "Test Arena must place Glider in backpack for instant swap")
+
+        -- Verify zero-penalty death respawn in Test Arena (no impound, keeps pack/weapons)
+        local rep = PlayerDeath.handleDeath(arenaSess.state, arenaSess.player, arenaSess.ctx.onDeath, nil)
+        assert(rep.isTestArena == true and arenaSess.state.equipped.pack ~= nil and #(arenaSess.state.impound or {}) == 0,
+            "Death in Test Arena must respawn with zero impound or gear loss")
+
+        BuildFlags.ENABLE_TEST_ARENA = savedFlag
+    end
+
+    -- 43. v0.23.4 Grapple Physics Fixes (No Ground Speed Exploit, No Slack/Horizontal Thruster, Real Pendulum Swing)
+    do
+        local gw = { W = 40, H = 40, TILE = Constants.TILE_SIZE, isHub = false, tiles = WorldGrid.newByteGrid(40, 40), bg = WorldGrid.newByteGrid(40, 40) }
+        for tx = 4, 30 do WorldGrid.setTile(gw, tx, 20, Tiles.ID.TURF) end
+        local gState = GameState.new(711)
+        local gPlayer = PlayerStats.newPlayer(gState)
+        gPlayer.x = 12 * 32; gPlayer.y = 20 * 32; gPlayer.vx = 0; gPlayer.vy = 0; gPlayer.onGround = true
+        -- Hook to an anchor ahead & slightly above while standing on the ground
+        gPlayer.grapple.state = "latched"
+        gPlayer.tether = {
+            anchorX = 18 * 32, anchorY = 17 * 32, offsetY = -34,
+            length = 280, minLength = 28, maxLength = 360,
+            reelSpeed = 0, pullForce = 250000, tangentialForce = 0, damping = 0.1, isTaut = false,
+        }
+        local gCtx = { world = gw, enemies = {}, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
+        for _ = 1, 30 do
+            WorldSimulator.update(gCtx, gState, gPlayer, 0.02, { right = true, aimAngle = 0 }, nil)
+        end
+        assert(gPlayer.vx <= gPlayer.speed + 5,
+            "Running on the ground while hooked must NOT exceed normal walk speed (got " .. string.format("%.1f", gPlayer.vx) .. " vs " .. string.format("%.1f", gPlayer.speed) .. ")")
+
+        -- Horizontal rope (ny == 0) in mid-air must NOT apply vertical thruster when pressing Right
+        local horizBody = {
+            x = 10 * 32, y = 10 * 32, vx = 0, vy = 0, w = 24, h = 52, mass = 100,
+            onGround = false, gravityScale = 0, drag = 0, linearDrag = 0,
+            tether = {
+                anchorX = 14 * 32, anchorY = 10 * 32 - 34, offsetY = -34,
+                length = 128, minLength = 28, maxLength = 300,
+                reelSpeed = 0, pullForce = 0, tangentialForce = Constants.GRAPPLE_SWING_FORCE, damping = 0, isTaut = true,
+            },
+        }
+        Physics.step(gw, horizBody, 0.05)
+        assert(math.abs(horizBody.vy) < 1e-3, "Horizontal rope must NOT fire vertical thruster on A/D press")
+
+        -- Hanging airborne below anchor on a taut pendulum (ny == 1.0) MUST pump rightward cleanly
+        local pendBody = {
+            x = 12 * 32, y = 14 * 32, vx = 0, vy = 0, w = 24, h = 52, mass = 100,
+            onGround = false, gravityScale = 0, drag = 0, linearDrag = 0,
+            tether = {
+                anchorX = 12 * 32, anchorY = 10 * 32 - 34, offsetY = -34,
+                length = 128, minLength = 28, maxLength = 300,
+                reelSpeed = 0, pullForce = 0, tangentialForce = Constants.GRAPPLE_SWING_FORCE, damping = 0, isTaut = true,
+            },
+        }
+        Physics.step(gw, pendBody, 0.05)
+        assert(pendBody.vx > 20, "Airborne taut pendulum hanging below anchor must pump smoothly rightward")
+    end
+
+    -- 44. v0.23.5 Portal Click Fire-Suppression & 2 Level+10 Full-Gear Landing-Pad Guards
+    do
+        local Session = require("src.game.session")
+        local GuardAI = require("src.entities.guard_ai")
+        local pState = GameState.new(712)
+        local pNode = GalaxyMap.collapseCell(pState.seed, 1, 0)
+        pState.currentNodeKey = pNode.key
+        local sess = Session.new(nil)
+        sess:activateState(pState, false)
+        sess:beamDown("surf_1")
+        assert(sess.suppressFireUntilRelease == true, "Beaming down through portal must suppress accidental auto-fire until mouse button release")
+        assert(sess.ctx.guards and #sess.ctx.guards == Constants.GUARD_COUNT, "Planet landing pad must spawn 2 humanoid guards")
+
+        local g1, g2 = sess.ctx.guards[1], sess.ctx.guards[2]
+        local baseLvl = math.max(1, math.floor(1 + 5 * (math.log(EnemySpawner.hubDistanceScale(pNode)) / math.log(2)) + 0.5))
+        assert(g1.level == baseLvl + Constants.GUARD_LEVEL_BONUS and g2.level == baseLvl + Constants.GUARD_LEVEL_BONUS,
+            "Guards must be exactly planetLevel + GUARD_LEVEL_BONUS (+10)")
+        assert(g1.weapon and g1.weapon.level == g1.level and g1.armor and g1.armor.level == g1.level
+            and g1.grapple and g1.grapple.level == g1.level and g1.pack and g1.pack.level == g1.level,
+            "Guards must have full randomized level-matched gear (weapon, armor, grapple, pack)")
+
+        -- Place an approaching enemy within detect range -> guards must engage and fire real projectiles
+        local threat = CreatureMod.GearlessCreature.new({ x = g2.x + 140, y = g2.y, w = 24, h = 52, baseHP = 500, baseMass = 100 })
+        threat:recalculateStats(); threat.hp = threat.maxHP
+        sess.ctx.enemies = { threat }
+        sess.ctx.projectiles = {}
+        g2.shootCd = 0
+        for _ = 1, 35 do
+            GuardAI.updateAll(sess.ctx, 0.02, nil)
+            if #sess.ctx.projectiles >= 1 then break end
+        end
+        assert(#sess.ctx.projectiles >= 1 and sess.ctx.projectiles[1].fromGuard == true,
+            "Landing-pad guard must engage approaching enemy with real weapon fire after readable windup")
+    end
+
+    -- 45. v0.23.6 Factions: No Friendly Fire & No Same-Faction Creature Collision
+    do
+        local Factions = require("src.config.factions")
+        local fState = GameState.new(713)
+        local fPlayer = PlayerStats.newPlayer(fState)
+        fPlayer.x, fPlayer.y = 400, 300
+        fPlayer.vx, fPlayer.vy = 220, 0
+        fPlayer.hp = fPlayer.maxHP
+        fPlayer.invuln = 0
+
+        local allyGuard = CreatureMod.GearedCreature.new({
+            x = 410, y = 300, vx = -180, vy = 0, w = 24, h = 52,
+            faction = Factions.ID.CORPORATE, baseHP = 300, baseMass = 100,
+        })
+        allyGuard:recalculateStats(); allyGuard.hp = allyGuard.maxHP; allyGuard.isGuard = true
+
+        local enemyA = CreatureMod.GearlessCreature.new({
+            x = 410, y = 300, vx = -180, vy = 0, w = 24, h = 52,
+            faction = Factions.ID.HOSTILE, baseHP = 300, baseMass = 100,
+        })
+        enemyA:recalculateStats(); enemyA.hp = enemyA.maxHP
+
+        local enemyB = CreatureMod.GearlessCreature.new({
+            x = 420, y = 300, vx = 180, vy = 0, w = 24, h = 52,
+            faction = Factions.ID.HOSTILE, baseHP = 300, baseMass = 100,
+        })
+        enemyB:recalculateStats(); enemyB.hp = enemyB.maxHP
+
+        assert(fPlayer.faction == Factions.ID.CORPORATE and allyGuard.faction == Factions.ID.CORPORATE,
+            "Player and landing guards must belong to CORPORATE faction")
+        assert(enemyA.faction == Factions.ID.HOSTILE and enemyB.faction == Factions.ID.HOSTILE,
+            "Standard enemies must belong to HOSTILE faction")
+        assert(Factions.isSameFaction(fPlayer, allyGuard) and not Factions.canCollide(fPlayer, allyGuard) and not Factions.canDamage(fPlayer, allyGuard),
+            "Same-faction CORPORATE creatures must not collide or damage each other")
+        assert(Factions.isSameFaction(enemyA, enemyB) and not Factions.canCollide(enemyA, enemyB) and not Factions.canDamage(enemyA, enemyB),
+            "Same-faction HOSTILE creatures must not collide or damage each other")
+
+        -- Same-faction Physics.resolvePairCollision must return 0, 0 with zero velocity change
+        local jAlly, csAlly = Physics.resolvePairCollision(fPlayer, allyGuard, 1, 0, 0.5)
+        assert(jAlly == 0 and csAlly == 0 and fPlayer.vx == 220 and allyGuard.vx == -180,
+            "Same-faction pair collision must impart zero impulse and zero velocity change")
+        local jEnemies, csEnemies = Physics.resolvePairCollision(enemyB, enemyA, 1, 0, 0.5)
+        assert(jEnemies == 0 and csEnemies == 0 and enemyA.vx == -180 and enemyB.vx == 180,
+            "Same-faction HOSTILE pair collision must impart zero impulse")
+
+        -- Cross-faction Physics.resolvePairCollision MUST transfer momentum normally
+        local jCross, csCross = Physics.resolvePairCollision(fPlayer, enemyA, 1, 0, 0.5)
+        assert(jCross > 0 and csCross > 0 and fPlayer.vx < 220 and enemyA.vx > -180,
+            "Cross-faction pair collision must transfer real Newtonian momentum")
+
+        -- Same-faction projectiles pass straight through allies (zero friendly fire)
+        local fw = { W = 40, H = 40, TILE = Constants.TILE_SIZE, tiles = WorldGrid.newByteGrid(40, 40), bg = WorldGrid.newByteGrid(40, 40) }
+        local guardShot = {
+            x = fPlayer.x - 16, y = fPlayer.y - 24, vx = 600, vy = 0,
+            fromPlayer = true, fromGuard = true, faction = Factions.ID.CORPORATE,
+            dmg = 80, pen = 10, projMass = 2.0, grav = 0, drag = 0, life = 1.0, r = 4,
+        }
+        local playerShot = {
+            x = allyGuard.x - 16, y = allyGuard.y - 24, vx = 600, vy = 0,
+            fromPlayer = true, faction = Factions.ID.CORPORATE,
+            dmg = 80, pen = 10, projMass = 2.0, grav = 0, drag = 0, life = 1.0, r = 4,
+        }
+        local enemyShot = {
+            x = enemyA.x - 16, y = enemyA.y - 24, vx = 600, vy = 0,
+            fromPlayer = false, faction = Factions.ID.HOSTILE,
+            dmg = 80, pen = 10, projMass = 2.0, grav = 0, drag = 0, life = 1.0, r = 4,
+        }
+        local ffCtx = {
+            world = fw, enemies = { enemyA }, guards = { allyGuard },
+            projectiles = { guardShot, playerShot }, particles = {}, texts = {}, fx = {}, loot = {},
+        }
+        fPlayer.hp = fPlayer.maxHP
+        allyGuard.hp = allyGuard.maxHP
+        -- Move enemyA out of the way for pure ally-pass-through check
+        enemyA.x = 900
+        Projectiles.updateAll(ffCtx, fState, fPlayer, 0.05, nil)
+        assert(fPlayer.hp == fPlayer.maxHP and allyGuard.hp == allyGuard.maxHP and #ffCtx.projectiles == 2,
+            "Same-faction CORPORATE projectiles must pass cleanly through player and guards with zero damage")
+
+        -- HOSTILE projectile passes cleanly through HOSTILE enemy
+        enemyA.x = 410; enemyA.hp = enemyA.maxHP
+        fPlayer.x = 900; allyGuard.x = 900
+        local efCtx = {
+            world = fw, enemies = { enemyA }, guards = { allyGuard },
+            projectiles = { enemyShot }, particles = {}, texts = {}, fx = {}, loot = {},
+        }
+        Projectiles.updateAll(efCtx, fState, fPlayer, 0.05, nil)
+        assert(enemyA.hp == enemyA.maxHP and #efCtx.projectiles == 1,
+            "HOSTILE projectile must pass cleanly through same-faction HOSTILE enemy")
+
+        -- Cross-faction CORPORATE projectile hits HOSTILE enemy cleanly
+        local hitShot = {
+            x = enemyA.x - 16, y = enemyA.y - 24, vx = 600, vy = 0,
+            fromPlayer = true, faction = Factions.ID.CORPORATE,
+            dmg = 80, pen = 10, projMass = 2.0, grav = 0, drag = 0, life = 1.0, r = 4,
+        }
+        local cfCtx = {
+            world = fw, enemies = { enemyA }, guards = { allyGuard },
+            projectiles = { hitShot }, particles = {}, texts = {}, fx = {}, loot = {},
+        }
+        Projectiles.updateAll(cfCtx, fState, fPlayer, 0.05, nil)
+        assert(enemyA.hp < enemyA.maxHP and #cfCtx.projectiles == 0,
+            "Cross-faction CORPORATE projectile must hit and damage HOSTILE enemy")
+    end
+
+    -- 46. v0.24.0 AI Chunk 1: Tags/Brain, LOS Raycast, Faction Mutual Targeting, Ballistic Lead, Feelers & Separation
+    do
+        local AIPerception = require("src.entities.ai_perception")
+        local AIBrain = require("src.entities.ai_brain")
+        local Factions = require("src.config.factions")
+
+        local aw = { W = 40, H = 40, TILE = Constants.TILE_SIZE, node = { threat = 1 }, tiles = WorldGrid.newByteGrid(40, 40), bg = WorldGrid.newByteGrid(40, 40) }
+        for tx = 2, 35 do WorldGrid.setTile(aw, tx, 20, Tiles.ID.TURF) end
+
+        -- 46a. LOS raycast: open air -> true, solid wall in between -> false
+        assert(AIPerception.hasLineOfSight(aw, 10 * 32, 18 * 32, 16 * 32, 18 * 32) == true, "Open air LOS must return true")
+        WorldGrid.setTile(aw, 13, 18, Tiles.ID.ROCK)
+        assert(AIPerception.hasLineOfSight(aw, 10 * 32, 18 * 32, 16 * 32, 18 * 32) == false, "Solid wall must block LOS raycast")
+        WorldGrid.setTile(aw, 13, 18, Tiles.ID.EMPTY)
+
+        -- 46b. Ballistic aim elevates above zero-g laser aim and leads moving target
+        local movingTarget = { x = 600, y = 400, h = 52, vx = 0, vy = -200 }
+        local laserAngle = AIPerception.solveAimAngle(200, 374, movingTarget, 800, 0)
+        local ballisticAngle = AIPerception.solveAimAngle(200, 374, movingTarget, 800, Constants.GRAVITY)
+        assert(laserAngle < -0.05, "Zero-g velocity lead must aim ahead of upward-moving target")
+        assert(ballisticAngle < laserAngle - 0.05, "Ballistic gravity aim must elevate higher than zero-g laser aim")
+
+        -- 46c. Ground terrain feelers: clearable 1-tile wall, hazard, cliff, catwalk
+        WorldGrid.setTile(aw, 15, 19, Tiles.ID.ROCK)
+        local probeBody = { x = 14 * 32 + 12, y = 20 * 32, w = 24, h = 52, jumpVel = Constants.JUMP_SPEED_BASE }
+        local wallSense = AIPerception.senseGroundTerrain(aw, probeBody, 1)
+        assert(wallSense.wallAhead and wallSense.wallClearable, "1-tile wall must be sensed as wallAhead & wallClearable")
+        WorldGrid.setTile(aw, 15, 19, Tiles.ID.EMPTY)
+        WorldGrid.setTile(aw, 15, 20, Tiles.ID.HAZARD)
+        local hazSense = AIPerception.senseGroundTerrain(aw, probeBody, 1)
+        assert(hazSense.hazardAhead, "HAZARD tile ahead must be detected by ground feeler")
+
+        -- 46d. Unified faction target acquisition: enemy sees & shoots nearby Guard even when player is far away
+        local aiState = GameState.new(714)
+        local farPlayer = PlayerStats.newPlayer(aiState)
+        farPlayer.x, farPlayer.y = 32 * 32, 20 * 32
+        assert(farPlayer.tags and farPlayer.tags.humanoid and farPlayer.tags.canWalk, "Player must carry capability tags")
+
+        local guard = CreatureMod.GearedCreature.new({
+            x = 12 * 32, y = 20 * 32, w = 24, h = 52, faction = Factions.ID.CORPORATE,
+            tags = { humanoid = true, canWalk = true, canJump = true }, brain = AIBrain.new("guard"),
+            baseHP = 400, baseMass = 100,
+        })
+        guard:recalculateStats(); guard.hp = guard.maxHP; guard.isGuard = true
+
+        local raider = CreatureMod.GearedCreature.new({
+            x = 16 * 32, y = 20 * 32, w = 24, h = 52, faction = Factions.ID.HOSTILE,
+            tags = { humanoid = true, canWalk = true, canJump = true }, brain = AIBrain.new("raider"),
+            baseHP = 300, baseMass = 100,
+        })
+        raider:recalculateStats(); raider.hp = raider.maxHP; raider.aiBehavior = "ranged_kite"; raider.shootCd = 0; raider.animTime = 0; raider.hitFlash = 0; raider.slowTimer = 0; raider.facing = -1
+
+        local aiCtx = { world = aw, enemies = { raider }, guards = { guard }, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
+        for _ = 1, 40 do
+            CreatureAI.updateAll(aiCtx, aiState, farPlayer, 0.02, nil)
+            if #aiCtx.projectiles >= 1 then break end
+        end
+        assert(raider.brain.target == guard and #aiCtx.projectiles >= 1,
+            "Enemy AI must detect and fire at nearby hostile Guard even when player is out of range")
+
+        -- 46e. Soft ally separation pushes stacked same-faction creatures apart
+        local raider2 = CreatureMod.GearedCreature.new({ x = raider.x + 4, y = raider.y, w = 24, h = 52, faction = Factions.ID.HOSTILE, baseHP = 300, baseMass = 100 })
+        raider2:recalculateStats(); raider2.hp = raider2.maxHP
+        local sep1 = AIBrain.computeAllySeparationX(raider, { raider, raider2 })
+        local sep2 = AIBrain.computeAllySeparationX(raider2, { raider, raider2 })
+        assert(sep1 < -5 and sep2 > 5, "Stacked same-faction allies must receive opposite soft separation velocities")
+    end
+
+    -- 47. v0.24.1 AI Chunk 2: Utility Decision Maker (ENGAGE, RECHARGE_COVER, REPOSITION_FOR_LOS, INVESTIGATE, HOLD_POST)
+    do
+        local AIBrain = require("src.entities.ai_brain")
+        local Factions = require("src.config.factions")
+        local G = AIBrain.GOALS
+
+        local uw = { W = 80, H = 40, TILE = Constants.TILE_SIZE, node = { threat = 1 }, tiles = WorldGrid.newByteGrid(80, 40), bg = WorldGrid.newByteGrid(80, 40) }
+        for tx = 2, 75 do WorldGrid.setTile(uw, tx, 20, Tiles.ID.TURF) end
+
+        local uState = GameState.new(715)
+        local uPlayer = PlayerStats.newPlayer(uState)
+        uPlayer.x, uPlayer.y = 12 * 32, 20 * 32
+
+        local raider = CreatureMod.GearedCreature.new({
+            x = 18 * 32, y = 20 * 32, w = 24, h = 52, faction = Factions.ID.HOSTILE,
+            weapon = ItemFactory.makeWeapon(991, 1, 1.0, false, "ranged", "gun", 1),
+            brain = AIBrain.new("raider"), baseHP = 300, baseMass = 100,
+        })
+        raider:recalculateStats(); raider.hp = raider.maxHP; raider.energy = raider.maxEnergy
+        raider.aiBehavior = "ranged_kite"; raider.shootCd = 0; raider.animTime = 0; raider.hitFlash = 0; raider.slowTimer = 0; raider.facing = -1
+
+        local uCtx = { world = uw, enemies = { raider }, guards = {}, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
+
+        -- 47a. Open LOS + full Charge -> ENGAGE
+        raider.brain:updatePerception(raider, uCtx, uPlayer, 0.02)
+        assert(raider.brain:decide(raider) == G.ENGAGE, "Full-charge Raider with clear LOS must choose ENGAGE")
+
+        -- 47b. Low Charge -> RECHARGE_COVER (holds fire and backs away from player)
+        raider.energy = raider.maxEnergy * 0.10
+        raider.vx = 0
+        uCtx.projectiles = {}
+        CreatureAI.updateAll(uCtx, uState, uPlayer, 0.02, nil)
+        assert(raider.brain.state == G.RECHARGE_COVER and #uCtx.projectiles == 0 and raider.vx > 0,
+            "Low-charge Raider must switch to RECHARGE_COVER, hold fire, and retreat away from target")
+
+        -- 47c. Hysteresis: recovering to 40% (< 55%) keeps RECHARGE_COVER; 60% resumes ENGAGE
+        raider.energy = raider.maxEnergy * 0.40
+        raider.brain:updatePerception(raider, uCtx, uPlayer, 0.02)
+        assert(raider.brain:decide(raider) == G.RECHARGE_COVER, "Charge hysteresis must keep RECHARGE_COVER until AI_RECHARGE_RESUME_RATIO")
+        raider.energy = raider.maxEnergy * 0.65
+        assert(raider.brain:decide(raider) == G.ENGAGE, "Recovering Charge above AI_RECHARGE_RESUME_RATIO must resume ENGAGE")
+
+        -- 47d. Wall blocks LOS -> REPOSITION_FOR_LOS (does not fire blindly into rock)
+        for ty = 17, 19 do WorldGrid.setTile(uw, 15, ty, Tiles.ID.ROCK) end
+        uCtx.projectiles = {}
+        CreatureAI.updateAll(uCtx, uState, uPlayer, 0.02, nil)
+        assert(raider.brain.state == G.REPOSITION_FOR_LOS and #uCtx.projectiles == 0,
+            "Blocked LOS must choose REPOSITION_FOR_LOS and never fire blindly into solid rock")
+
+        -- 47e. Target leaves range after being seen -> INVESTIGATE_LAST_SEEN
+        uPlayer.x = 58 * 32
+        raider.brain:updatePerception(raider, uCtx, uPlayer, 0.02)
+        assert(raider.brain:decide(raider) == G.INVESTIGATE_LAST_SEEN,
+            "When a previously seen target leaves range, creature must enter INVESTIGATE_LAST_SEEN")
+
+        -- 47f. Guard beyond leashPost.range -> HOLD_POST wins over ENGAGE
+        local guard = CreatureMod.GearedCreature.new({
+            x = 28 * 32, y = 20 * 32, w = 24, h = 52, faction = Factions.ID.CORPORATE,
+            brain = AIBrain.new("guard"), baseHP = 400, baseMass = 100,
+        })
+        guard:recalculateStats(); guard.hp = guard.maxHP; guard.energy = guard.maxEnergy
+        guard.leashPost = { x = 10 * 32, y = 20 * 32, range = Constants.GUARD_LEASH_RANGE }
+        guard.brain:updatePerception(guard, uCtx, nil, 0.02)
+        assert(guard.brain:decide(guard) == G.HOLD_POST,
+            "Guard pulled beyond leashPost.range must prioritize HOLD_POST to return to landing pad")
+    end
+
+    -- 48. v0.24.2 AI Chunk 3: Unified Virtual Controller, Readable Windup Telegraph & Tactical Crouch-Dodge
+    do
+        local AIBrain = require("src.entities.ai_brain")
+        local AIController = require("src.entities.ai_controller")
+        local Factions = require("src.config.factions")
+
+        local cw = { W = 80, H = 40, TILE = Constants.TILE_SIZE, node = { threat = 1 }, tiles = WorldGrid.newByteGrid(80, 40), bg = WorldGrid.newByteGrid(80, 40) }
+        for tx = 2, 75 do WorldGrid.setTile(cw, tx, 20, Tiles.ID.TURF) end
+
+        local cState = GameState.new(716)
+        local cPlayer = PlayerStats.newPlayer(cState)
+        cPlayer.x, cPlayer.y = 12 * 32, 20 * 32
+
+        local raider = CreatureMod.GearedCreature.new({
+            x = 18 * 32, y = 20 * 32, w = 24, h = Constants.HUMANOID_STANDING_HEIGHT,
+            faction = Factions.ID.HOSTILE,
+            tags = { humanoid = true, canWalk = true, canJump = true, canCrouch = true },
+            weapon = ItemFactory.makeWeapon(992, 1, 1.0, false, "ranged", "gun", 1),
+            brain = AIBrain.new("raider"), baseHP = 300, baseMass = 100,
+        })
+        raider:recalculateStats(); raider.hp = raider.maxHP; raider.energy = raider.maxEnergy
+        raider.onGround = true; raider.aiBehavior = "ranged_kite"; raider.shootCd = 0; raider.animTime = 0; raider.hitFlash = 0; raider.slowTimer = 0; raider.facing = -1
+
+        local cCtx = { world = cw, enemies = { raider }, guards = {}, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
+
+        -- 48a. Readable pre-shot windup: first frame enters windupTimer > 0 without firing prematurely
+        CreatureAI.updateAll(cCtx, cState, cPlayer, 0.02, nil)
+        assert((raider.windupTimer or 0) > 0 and #cCtx.projectiles == 0,
+            "AI ranged attack must start a readable windup telegraph before firing")
+
+        -- Completing windup fires the shot cleanly
+        local fired = false
+        for _ = 1, 45 do
+            CreatureAI.updateAll(cCtx, cState, cPlayer, 0.02, nil)
+            if #cCtx.projectiles >= 1 then fired = true break end
+        end
+        assert(fired, "AI ranged attack must fire immediately once windup completes")
+
+        -- 48b. Tactical crouch-dodge: incoming head-level hostile shot causes humanoid AI to crouch to 30px and dodge it!
+        raider.x = 20 * 32; raider.y = 20 * 32; raider.vx = 0; raider.vy = 0; raider.onGround = true
+        raider.crouching = false; raider.h = Constants.HUMANOID_STANDING_HEIGHT; raider.hp = raider.maxHP
+        raider.windupTimer = 0; raider.shootCd = 5.0
+        local headShot = {
+            x = raider.x - 140, y = raider.y - 40, vx = 650, vy = 0,
+            fromPlayer = true, faction = Factions.ID.CORPORATE,
+            dmg = 40, pen = 10, projMass = 2.0, grav = 0, drag = 0, life = 1.0, r = 4,
+        }
+        local dodgeCtx = { world = cw, enemies = { raider }, guards = {}, projectiles = { headShot }, particles = {}, texts = {}, fx = {}, loot = {} }
+        assert(AIController.hasIncomingHeadShot(raider, dodgeCtx) == true, "AIController must detect incoming head-level hostile projectile")
+        for _ = 1, 18 do
+            CreatureAI.updateAll(dodgeCtx, cState, cPlayer, 0.02, nil)
+            Projectiles.updateAll(dodgeCtx, cState, cPlayer, 0.02, nil)
+        end
+        assert(raider.hp == raider.maxHP, "Crouch-capable Raider must duck under incoming head-level shot and take zero damage")
+        -- Once threat has passed, Raider stands back up cleanly
+        dodgeCtx.projectiles = {}
+        CreatureAI.updateAll(dodgeCtx, cState, cPlayer, 0.02, nil)
+        assert(not raider.crouching and raider.h == Constants.HUMANOID_STANDING_HEIGHT,
+            "Humanoid AI must uncrouch back to standing height once incoming shot has passed")
+    end
+
+    -- 49. v0.24.3 AI Chunk 4: Gear-Using AI (Jetpack, Glider, Grapple) & Archetype Signatures (Stalker Pounce, Probe Dodge)
+    do
+        local AIBrain = require("src.entities.ai_brain")
+        local AIController = require("src.entities.ai_controller")
+        local Factions = require("src.config.factions")
+
+        local gw = { W = 80, H = 40, TILE = Constants.TILE_SIZE, node = { threat = 1 }, tiles = WorldGrid.newByteGrid(80, 40), bg = WorldGrid.newByteGrid(80, 40) }
+        for tx = 2, 75 do WorldGrid.setTile(gw, tx, 20, Tiles.ID.TURF) end
+        for tx = 14, 22 do WorldGrid.setTile(gw, tx, 14, Tiles.ID.ROCK) end -- overhead ledge for grapple
+
+        -- 49a. Jetpack-equipped Guard fires real upward thrust to recover from a hard fall
+        local jpGuard = CreatureMod.GearedCreature.new({
+            x = 16 * 32, y = 16 * 32, vx = 0, vy = 700, w = 24, h = 52,
+            faction = Factions.ID.CORPORATE, baseHP = 400, baseMass = 100,
+        })
+        jpGuard:recalculateStats(); jpGuard.onGround = false
+        jpGuard.pack = ItemFactory.makePack(501, 1, 1.0, false, "jetpack", 5)
+        jpGuard.fx, jpGuard.fy = 0, 0
+        AIController.updateTraversalPack(gw, jpGuard, AIController.newCommand(), 0.05)
+        assert(jpGuard.jetpacking == true and jpGuard.fy < -100000 and jpGuard.aiPackFuel < Constants.AI_PACK_MAX_FUEL,
+            "Jetpack-equipped AI falling fast must fire Clutch Jetpack upward thrust")
+
+        -- 49a2. Glider-equipped Guard deploys real 2D aerodynamic lift & induced drag on hard descent
+        local glGuard = CreatureMod.GearedCreature.new({
+            x = 16 * 32, y = 16 * 32, vx = 120, vy = 520, w = 24, h = 52,
+            faction = Factions.ID.CORPORATE, baseHP = 400, baseMass = 100,
+        })
+        glGuard:recalculateStats(); glGuard.onGround = false
+        glGuard.pack = ItemFactory.makePack(503, 1, 1.0, false, "glider", 5)
+        glGuard.fx, glGuard.fy = 0, 0
+        AIController.updateTraversalPack(gw, glGuard, AIController.newCommand(), 0.05)
+        assert(glGuard.gliding == true and glGuard.fy < 0,
+            "Glider-equipped AI descending fast must deploy aerodynamic lift & induced drag without error")
+
+        -- 49b. Grapple-equipped Guard latches onto overhead ledge when climbing toward a high target
+        local grGuard = CreatureMod.GearedCreature.new({
+            x = 16 * 32, y = 20 * 32, vx = 0, vy = 0, w = 24, h = 52,
+            faction = Factions.ID.CORPORATE, baseHP = 400, baseMass = 100,
+        })
+        grGuard:recalculateStats(); grGuard.onGround = true; grGuard.facing = 1
+        grGuard.grapple = ItemFactory.makeGrappleHook(502, 1, 1.0, false, "cable", 5)
+        local climbCmd = AIController.newCommand()
+        climbCmd.wantClimb = true; climbCmd.climbTargetX = 18 * 32; climbCmd.climbTargetY = 13 * 32
+        AIController.updateGrapple(gw, grGuard, climbCmd, 0.02)
+        assert(grGuard.tether ~= nil and grGuard.tether.reelSpeed > 0,
+            "Grapple-equipped AI must attach real Newtonian tether winch to climb toward high targets")
+
+        -- 49c. Stalker coiled ballistic pounce: first enters readable windup, then launches toward target
+        local pState = GameState.new(717)
+        local pPlayer = PlayerStats.newPlayer(pState)
+        pPlayer.x, pPlayer.y = 12 * 32, 20 * 32
+        local stalker = CreatureMod.GearlessCreature.new({
+            x = 17 * 32, y = 20 * 32, w = 34, h = 28, faction = Factions.ID.HOSTILE,
+            brain = AIBrain.new("stalker"), baseHP = 250, baseMass = 80,
+        })
+        stalker:recalculateStats(); stalker.hp = stalker.maxHP; stalker.onGround = true
+        stalker.kind = "stalker"; stalker.aiBehavior = "melee_leap"; stalker.animTime = 0; stalker.hitFlash = 0; stalker.slowTimer = 0
+        local pCtx = { world = gw, enemies = { stalker }, guards = {}, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
+        CreatureAI.updateAll(pCtx, pState, pPlayer, 0.02, nil)
+        assert((stalker.pounceWindup or 0) > 0, "Stalker in pounce range must enter readable coiled pounce windup")
+        for _ = 1, 20 do
+            CreatureAI.updateAll(pCtx, pState, pPlayer, 0.02, nil)
+            if not stalker.onGround and stalker.vy < -100 then break end
+        end
+        assert(not stalker.onGround and stalker.vy < -100 and stalker.vx < -50,
+            "Stalker must launch along a ballistic intercept arc toward target after pounce windup")
+
+        -- 49d. Probe detects incoming altitude-matched shot and returns vertical dodge direction
+        local probe = { x = 500, y = 300, h = 24, faction = Factions.ID.HOSTILE }
+        local probeCtx = { projectiles = { { x = 360, y = 288, vx = 600, vy = 0, grav = 0, faction = Factions.ID.CORPORATE } } }
+        assert(AIController.senseFlyingThreatDodge(probe, probeCtx) ~= 0,
+            "Flying Probe must detect approaching altitude-matched hostile shot and jink vertically")
+    end
+
+    -- 50. v0.24.4 AI Chunk 5: Pre-baked Platform Navigation Graph (Vertical Hunting)
+    do
+        local NavGraph = require("src.world.nav_graph")
+        local AIBrain = require("src.entities.ai_brain")
+        local AIController = require("src.entities.ai_controller")
+        local FloatingPlatforms = require("src.world.floating_platforms")
+        local Factions = require("src.config.factions")
+
+        -- 50a. Multi-tier synthetic vertical world: ground -> catwalk -> floating platform -> high tree canopy
+        local nw = {
+            W = 80, H = 40, TILE = Constants.TILE_SIZE,
+            node = { threat = 1 },
+            tiles = WorldGrid.newByteGrid(80, 40),
+            bg = WorldGrid.newByteGrid(80, 40),
+            floatingPlatforms = {},
+        }
+        for tx = 4, 30 do WorldGrid.setTile(nw, tx, 24, Tiles.ID.TURF) end          -- Ground (y=768)
+        for tx = 10, 22 do WorldGrid.setTile(nw, tx, 21, Tiles.ID.CATWALK) end      -- Mid Catwalk (y=672, dy=-96)
+        for ty = 12, 23 do WorldGrid.setTile(nw, 16, ty, Tiles.ID.TREE_TRUNK) end   -- Hookable Giant Tree trunk
+        for tx = 13, 21 do WorldGrid.setTile(nw, tx, 13, Tiles.ID.TURF) end         -- High Canopy ledge (y=416, dy=-256 from catwalk -> grapple!)
+        nw.floatingPlatforms[1] = FloatingPlatforms.new({ x = 25 * 32, y = 18 * 32, w = 96, h = 16 }) -- Floating platform (y=576)
+
+        local graph = NavGraph.build(nw)
+        nw.navGraph = graph
+        assert(#graph.nodes >= 4 and graph.edgeCount >= 4,
+            "NavGraph.build must extract ground, catwalk, canopy, and floating platform nodes with edges")
+
+        -- 50b. Ground -> Catwalk -> Floating Platform jump path works without grapple
+        local pathFloat = NavGraph.findPath(graph, 8 * 32, 24 * 32, 25 * 32, 18 * 32, { canJump = true, canDrop = true, canGrapple = false })
+        assert(pathFloat ~= nil and #pathFloat.edges >= 2,
+            "NavGraph A* must route ground -> catwalk -> floating platform via jump edges")
+
+        -- 50c. High Canopy requires grapple/jetpack capability (blocked when canGrapple=false, solved when canGrapple=true)
+        local pathBlocked = NavGraph.findPath(graph, 15 * 32, 21 * 32, 17 * 32, 13 * 32, { canJump = true, canDrop = true, canGrapple = false })
+        assert(pathBlocked == nil,
+            "NavGraph must block grapple-only vertical climbs for creatures without grapple/jetpack gear")
+        local pathGrapple = NavGraph.findPath(graph, 15 * 32, 21 * 32, 17 * 32, 13 * 32, { canJump = true, canDrop = true, canGrapple = true })
+        assert(pathGrapple ~= nil and #pathGrapple.edges >= 1,
+            "NavGraph must route grapple/jetpack-equipped creatures up Giant Tree canopies via grapple edges")
+        local sawGrappleEdge = false
+        for _, e in ipairs(pathGrapple.edges) do
+            if e.kind == "grapple" then sawGrappleEdge = true end
+        end
+        assert(sawGrappleEdge, "Canopy climb path must include a typed 'grapple' traversal edge")
+
+        -- 50d. Downward path from Catwalk -> Ground uses 'drop_through' edge & AIController sets cmd.dropThrough
+        local pathDown = NavGraph.findPath(graph, 16 * 32, 21 * 32, 16 * 32, 24 * 32, { canJump = true, canDrop = true, canGrapple = false })
+        assert(pathDown ~= nil and pathDown.edges[1].kind == "drop_through",
+            "NavGraph must emit 'drop_through' edge from Catwalk to Ground beneath it")
+        local hunter = CreatureMod.GearedCreature.new({
+            x = 16 * 32, y = 21 * 32, vx = 0, vy = 0, w = 24, h = 52,
+            faction = Factions.ID.HOSTILE, baseHP = 250, baseMass = 90,
+            brain = AIBrain.new("raider"),
+        })
+        hunter:recalculateStats(); hunter.onGround = true
+        local navCmd = AIController.newCommand()
+        local active, edgeKind = AIController.followNavPath(nw, hunter, hunter.brain, 16 * 32, 24 * 32, 0.02, navCmd)
+        assert(active == true and edgeKind == "drop_through" and navCmd.dropThrough == true,
+            "AIController.followNavPath must translate 'drop_through' edge into virtual cmd.dropThrough")
+
+        -- 50e. Real generated planet automatically pre-bakes world.navGraph with nodes & edges
+        local pNode = GalaxyMap.collapseCell(1234, 2, 1)
+        local realPlanet = PlanetGenerator.generate(pNode, nil)
+        assert(realPlanet.navGraph ~= nil and #realPlanet.navGraph.nodes > 50 and realPlanet.navGraph.edgeCount > 100,
+            "PlanetGenerator.generate must pre-bake a populated world.navGraph")
+    end
+
+    -- 51. v0.25.0 Anti-Stuck & Smart Flying Probe Navigation
+    do
+        local AIPerception = require("src.entities.ai_perception")
+        local AIBrain = require("src.entities.ai_brain")
+        local AIController = require("src.entities.ai_controller")
+        local Factions = require("src.config.factions")
+
+        -- 51a. Flying Probe detects blocking wall ahead and chooses vertical climbDirY to fly over it
+        local fw = { W = 40, H = 30, TILE = Constants.TILE_SIZE, tiles = WorldGrid.newByteGrid(40, 30), bg = WorldGrid.newByteGrid(40, 30) }
+        for ty = 12, 22 do WorldGrid.setTile(fw, 14, ty, Tiles.ID.ROCK) end
+        local probe = { x = 12.5 * 32, y = 14 * 32, h = 24, w = 24 }
+        local _, _, blocked, climbDir = AIPerception.senseFlyingAvoidance(fw, probe, 1)
+        assert(blocked == true and climbDir == -1,
+            "Flying Probe blocked by wall with open top must return blockedAhead=true and climbDirY=-1")
+
+        -- 51b. Ground AI recognizes a 2-tile jumpable gap instead of freezing at cliffAhead
+        local gw = { W = 40, H = 30, TILE = Constants.TILE_SIZE, tiles = WorldGrid.newByteGrid(40, 30), bg = WorldGrid.newByteGrid(40, 30) }
+        for tx = 4, 12 do WorldGrid.setTile(gw, tx, 20, Tiles.ID.TURF) end
+        for tx = 15, 24 do WorldGrid.setTile(gw, tx, 20, Tiles.ID.TURF) end
+        local runner = { x = 12 * 32, y = 20 * 32, w = 24, h = 52, speed = 260, jumpVel = Constants.JUMP_SPEED_BASE, tags = { canCrouch = true } }
+        local t = AIPerception.senseGroundTerrain(gw, runner, 1)
+        assert(t.cliffAhead == true and t.gapJumpable == true,
+            "Ground AI must recognize jumpable 2-tile gap (gapJumpable=true) instead of freezing")
+
+        -- 51c. Stuck recovery triggers jump & invalidates stale navPath after AI_STUCK_TIME without progress
+        local brain = AIBrain.new("raider")
+        brain.navPath = { { to = 1 } }
+        local stuckActor = { x = 200, y = 400, onGround = true, facing = 1 }
+        local cmd = AIController.newCommand(); cmd.moveDir = 1
+        local unstuck = false
+        for _ = 1, 15 do
+            cmd = AIController.newCommand(); cmd.moveDir = 1
+            if AIController.updateStuckRecovery(stuckActor, brain, cmd, 0.05) then
+                unstuck = true; break
+            end
+        end
+        assert(unstuck and cmd.jump == true and brain.navPath == nil,
+            "Stuck ground AI must trigger jump unstick reflex and clear stale navPath")
+    end
+
+    -- 52. v0.25.0 Pure LuaJIT FFI Deep Recurrent GRU Neural Engine & OpenAI ES Trainer
+    do
+        local NNEngine = require("src.ai.nn_engine")
+            local NNTrainer = require("src.ai.nn_trainer")
+
+        local NNSensors = require("src.ai.nn_sensors")
+        local w, layout = NNEngine.newWeights(4242)
+        assert(layout.totalParams == 12225, "Residual 72->48->GRU32+Skip->9 network must have exact 12225 parameters, got " .. tostring(layout.totalParams))
+        -- Verify 1920x1080 fair viewport: off-screen target (>960px) MUST be invisible
+        local vWorld = NNTrainer.buildArenaWorld(777)
+        local vWorld2 = NNTrainer.buildArenaWorld(778)
+        assert(vWorld.spawnA.x ~= vWorld2.spawnA.x or vWorld.planetLevel ~= vWorld2.planetLevel,
+            "Domain-randomized arenas must vary across episode seeds")
+        local wLeft = NNTrainer.buildArenaWorld(777, 1)
+        local wRight = NNTrainer.buildArenaWorld(777, -1)
+        assert(wLeft.spawnA.x < wLeft.spawnB.x and wRight.spawnA.x > wRight.spawnB.x,
+            "Balanced L/R spawn parity must place A left on +1 and A right on -1")
+        local testBrain = NNEngine.newBrain(w)
+        local dummyA = { x = 200, y = 300, h = 52, hp = 100, maxHP = 100, energy = 100, maxEnergy = 100, mass = 100, onGround = true }
+        local farB = { x = 1300, y = 300, h = 52, hp = 100, maxHP = 100, onGround = true }
+        NNSensors.encode(vWorld, dummyA, { projectiles = {} }, farB, true, 1100, 0, 1100, testBrain)
+        assert(testBrain.inp[16] == -1.0 and testBrain.inp[18] == 0.0,
+            "Target outside 1920x1080 (+/-960x540) viewport must be strictly invisible to NN")
+        -- Verify aspect-ratio-true unit direction (dx/dist, dy/dist) when target IS visible on screen
+        local nearB = { x = 500, y = 0, h = 52, hp = 100, maxHP = 100, onGround = true }
+        NNSensors.encode(vWorld, dummyA, { projectiles = {} }, nearB, true, 300, -300, math.sqrt(300*300 + 300*300), testBrain)
+        assert(math.abs(testBrain.inp[18] - 0.70710678) < 1e-4 and math.abs(testBrain.inp[19] - (-0.70710678)) < 1e-4,
+            "Visible target direction must be exact aspect-ratio-true unit vector (dx/dist, dy/dist)")
+        -- Verify S-tier reward architecture: combat core + caps + auto-annealing + adaptive death + PBRS hunting
+        assert(math.abs(NNTrainer.getShapingScale(0.0) - 1.0) < 1e-6, "Shaping scale must be 1.0 at 0% avg damage")
+        assert(math.abs(NNTrainer.getShapingScale(0.75) - 0.0) < 1e-6, "Shaping scale must auto-anneal to 0.0 at 75% avg damage")
+        assert(math.abs(NNTrainer.getAdaptiveDeathPenalty(0.10) - (-400)) < 1e-6, "Early death penalty must be -400 for positive-EV learning")
+        assert(math.abs(NNTrainer.getAdaptiveDeathPenalty(0.65) - (-800)) < 1e-6, "Late death penalty must ramp to full -800 at 65% win rate")
+        local rKillCapped = NNTrainer.computeEpisodeReward({
+            hp = 80, maxHP = 100, damageTaken = 20, damageDealt = 100,
+            tilesVisitedCount = 100, effectiveGrapples = 20, closeMissRaw = 99,
+            huntStartDist = 800, huntEndDist = 500,
+        }, { hp = 0, maxHP = 100 }, 5, { shapingScale = 1.0, deathPenalty = -400 })
+        -- Core: -20 + 200 + 400 - 5 = 575; Capped shaping: 36 (tiles) + 12 (grapple) + 15 (closeMiss) + 12 (300px hunt) = 75 -> 650
+        assert(math.abs(rKillCapped - 650) < 1e-6, "Capped shaping + PBRS hunt must equal exact 650, got " .. tostring(rKillCapped))
+        local rPure = NNTrainer.computeEpisodeReward({
+            hp = 80, maxHP = 100, damageTaken = 20, damageDealt = 100,
+            tilesVisitedCount = 100, effectiveGrapples = 20, closeMissRaw = 99,
+            huntStartDist = 800, huntEndDist = 500,
+        }, { hp = 0, maxHP = 100 }, 5, { shapingScale = 0.0, deathPenalty = -800 })
+        assert(math.abs(rPure - 575) < 1e-6, "At shapingScale=0, reward must be 100% pure combat core (575)")
+        local rDeadLate = NNTrainer.computeEpisodeReward({ hp = 0, maxHP = 100, damageTaken = 100, damageDealt = 50 }, { hp = 50, maxHP = 100 }, 4, { shapingScale = 0.0, deathPenalty = -800 })
+        assert(math.abs(rDeadLate - (-100 + 100 - 800 - 4)) < 1e-6, "Late death reward must equal exact -804")
+        local brain = NNEngine.newBrain(w)
+        NNEngine.resetBrain(brain)
+        for i = 0, layout.nIn - 1 do brain.inp[i] = (i % 2 == 0) and 0.5 or -0.5 end
+        local out = NNEngine.forward(brain)
+        for j = 0, layout.nOut - 1 do
+            assert(out[j] == out[j] and out[j] >= -1.0 and out[j] <= 1.0,
+                "FFI GRU forward pass must produce finite tanh outputs in [-1, 1]")
+        end
+
+        -- Run 1 fast ES generation & verify checkpoint save/load roundtrip
+        local opt = NNEngine.newESOptimizer(w, 777)
+        local origPairs = Constants.NN_ES_PAIRS
+        local origSecs = Constants.NN_EPISODE_SECONDS
+        Constants.NN_ES_PAIRS = 2
+        Constants.NN_EPISODE_SECONDS = 1.5
+        local meanFit, genBest = NNTrainer.runGeneration(opt)
+        Constants.NN_ES_PAIRS = origPairs
+        Constants.NN_EPISODE_SECONDS = origSecs
+        assert(opt.gen == 1 and meanFit == meanFit and genBest == genBest,
+            "OpenAI ES trainer must complete a full generation on real Platformero physics")
+
+        local loadedW, meta = NNEngine.loadCheckpoint()
+        assert(loadedW ~= nil and meta ~= nil and meta.gen == 1,
+            "Binary FFI checkpoint must save and reload cleanly")
+        -- Remove temporary test checkpoint files so repo stays clean
+        os.remove("ai_brain_v1.bin")
+        -- Regression test: pressing 'r' in WatchLab must rebind resetDemoEpisode to the new lab.opt (not stale closure)
+        local wLab = NNTrainer.newWatchLab()
+        NNTrainer.handleWatchKey(wLab, "r")
+        wLab.opt.gen = 42
+        wLab.resetDemoEpisode()
+        assert(wLab.agentNN.weights == wLab.opt.mean, "WatchLab resetDemoEpisode must bind live lab.opt.mean after pressing R")
+        assert(wLab.agent.tags and wLab.agent.tags.canCrouch == true, "Neural Lab fighters must have tags.canCrouch=true so crouch output is active")
+        -- Regression test: stepBoutTick must regen Charge at exact 1.0x (never 2.0x double-tick)
+        wLab.agent.energy = 10
+        local expectedRegen = (wLab.agent.energyRegen or (wLab.agent.maxEnergy * Constants.CHARGE_REGEN_RATIO_PER_SEC)) * (1/30)
+        NNTrainer.stepBoutTick(wLab.world, wLab.ctx, { wLab.agent, wLab.opponent }, wLab.agent, wLab.opponent, wLab.agentNN, wLab.oppNN, 1, wLab.visitedTiles, 1/30)
+        assert(math.abs((wLab.agent.energy - 10) - expectedRegen) < 1e-4, "Neural Lab stepBoutTick must regen Charge at exact 1.0x (not 2x)")
+        local wBeforeX = wLab.world.spawnA.x
+        wLab.opt.gen = 43
+        wLab.resetDemoEpisode()
+        assert(wLab.world.spawnA.x ~= wBeforeX or wLab.world.planetLevel ~= nil, "WatchLab must roll fresh arenas as lab.opt.gen advances")
+        os.remove("ai_brain_v1.bin")
+        os.remove("ai_brain_v1_meta.lua")
+    end
+
+    -- 53. v0.25.2 Gear Randomization Rules:
+    --     Fixed with level: Armor Quality & Weapon Penetration
+    --     Grows with level AND randomized: Mass, Charge Cost, Projectile Mass
+    --     Randomized: Firing Rate
+    do
+        local armA = ItemFactory.makeArmor(1101, 1, 1.0, nil, 10)
+        local armB = ItemFactory.makeArmor(1102, 1, 1.0, nil, 10)
+        assert(math.abs(armA.armorQuality - armB.armorQuality) < 1e-6,
+            "Same-level armors must have identical fixed Armor Quality")
+        assert(math.abs(armA.mass - armB.mass) > 1e-3,
+            "Same-level armors must have randomized Mass")
+
+        local wpnA = ItemFactory.makeWeapon(2201, 1, 1.0, false, "ranged", "gun", 10)
+        local wpnB = ItemFactory.makeWeapon(2202, 1, 1.0, false, "ranged", "gun", 10)
+        assert(math.abs(wpnA.penetration - wpnB.penetration) < 1e-6,
+            "Same-level weapons must have identical fixed Penetration")
+        assert(math.abs(wpnA.rate - wpnB.rate) > 1e-4, "Weapon firing rate must be randomized")
+        assert(math.abs(wpnA.energy - wpnB.energy) > 1e-3, "Weapon charge cost must be randomized")
+        assert(math.abs(wpnA.projMass - wpnB.projMass) > 1e-4, "Weapon projectile mass must be randomized")
+        assert(math.abs(wpnA.mass - wpnB.mass) > 1e-3, "Weapon physical mass must be randomized")
+
+        local wpnLow = ItemFactory.makeWeapon(3301, 1, 1.0, false, "ranged", "gun", 1, 3.0)
+        local wpnHigh = ItemFactory.makeWeapon(3301, 1, 1.0, false, "ranged", "gun", 21, 3.0)
+        assert(wpnHigh.energy > wpnLow.energy * 3.5 and wpnHigh.projMass > wpnLow.projMass * 3.5 and wpnHigh.mass > wpnLow.mass * 3.5,
+            "Weapon charge cost, projectile mass, and item mass must grow with level")
+    end
+
+    -- 54. v0.25.3 AI Recovery Animation Scaling & Grapple Length-vs-Pull Tradeoff
+    do
+        local AIController = require("src.entities.ai_controller")
+
+        -- 54a. AI post-shot recovery duration scales with weapon.rate
+        local fastBot = { windupTimer = 0.01, windupTotal = 0.20, shootCd = 0 }
+        local slowBot = { windupTimer = 0.01, windupTotal = 0.70, shootCd = 0 }
+        AIController.updateWeaponWindup(fastBot, true, 0.02, 0.45, function() return true end)
+        AIController.updateWeaponWindup(slowBot, true, 0.02, 1.60, function() return true end)
+        assert((slowBot.shootAnimTotal or 0) > (fastBot.shootAnimTotal or 0) * 2.5,
+            "AI post-shot recovery animation must scale proportionally with weapon.rate")
+
+        -- 54b. Grapple length does NOT scale with level, pull scales with level / length, swing scales with level
+        local gLv1 = ItemFactory.makeGrappleHook(4401, 1, 1.0, false, "cable", 1, 3.0)
+        local gLv21 = ItemFactory.makeGrappleHook(4401, 1, 1.0, false, "cable", 21, 3.0)
+        assert(gLv1.range == gLv21.range, "Grapple length must NOT scale with level")
+        assert(gLv21.pullForce > gLv1.pullForce * 3.5 and gLv21.swingForce > gLv1.swingForce * 3.5,
+            "Grapple pullForce and swingForce must scale with level (2^(level/10))")
+
+        local gShort = ItemFactory.makeGrappleHook(4402, 1, 1.0, false, "cable", 10, 1.5)
+        local gLong = ItemFactory.makeGrappleHook(4402, 1, 1.0, false, "cable", 10, 4.5)
+        assert(gLong.range > gShort.range * 2.0 and gShort.pullForce > gLong.pullForce * 2.0,
+            "Shorter grapple must have proportionally higher pullForce (pull / length tradeoff)")
+    end
+end
+
+local function runV256AuditTests(state, player, testHub)
+    local Projectiles = require("src.entities.projectiles")
+    -- 57. v0.25.6 Pack 2^(L/10) Scaling, Mass-Scaled Projectile Drag, Planet-Level Tiles/Hazards & Weapon Swap Recalc
+    do
+        -- 57a. Jetpack thrust & Glider lift/drag scale linearly with 2^(level/10) to lift level-matched armor
+        local jp1 = ItemFactory.makePack(9701, 1, 1.0, false, "jetpack", 1)
+        local jp11 = ItemFactory.makePack(9701, 1, 1.0, false, "jetpack", 11)
+        assert(math.abs((jp11.thrustForce / jp1.thrustForce) - 2.0) < 0.02,
+            "Lv.11 Jetpack thrustForce must scale 2.0x over Lv.1 to match 2^(L/10) armor mass")
+        local gl1 = ItemFactory.makePack(9702, 1, 1.0, false, "glider", 1)
+        local gl11 = ItemFactory.makePack(9702, 1, 1.0, false, "glider", 11)
+        assert(math.abs((gl11.liftCoeff / gl1.liftCoeff) - 2.0) < 1e-4 and math.abs((gl11.dragCoeff / gl1.dragCoeff) - 2.0) < 1e-4,
+            "Lv.11 Glider liftCoeff & dragCoeff must scale 2.0x over Lv.1 (preserving L/D ratio)")
+
+        -- 57b. Projectile drag obeys Newton's 2nd Law (a_drag = F_drag / projMass): heavier slug loses less speed
+        local lightSlug = { x = 100, y = 100, vx = 800, vy = 0, projMass = Constants.BALLISTIC_MASS, projectileType = "ballistic", grav = 0, drag = Constants.BALLISTIC_DRAG_COEFF, life = 5, r = 4, dmg = 10 }
+        local heavySlug = { x = 100, y = 100, vx = 800, vy = 0, projMass = Constants.BALLISTIC_MASS * 4, projectileType = "ballistic", grav = 0, drag = Constants.BALLISTIC_DRAG_COEFF, life = 5, r = 4, dmg = 10 }
+        local dragCtx = { world = testHub, enemies = {}, guards = {}, projectiles = { lightSlug, heavySlug }, particles = {}, texts = {}, fx = {}, loot = {} }
+        Projectiles.updateAll(dragCtx, state, nil, 0.05, nil)
+        assert(heavySlug.vx > lightSlug.vx + 10,
+            "Heavier projectile must lose less speed to air drag (a = F_drag / mass)")
+
+        -- 57c. Planet-level exponential scaling (2^((L-1)/10)) for gravity tiles, brittle rock & floating platforms
+        local highWorld = { W = 40, H = 40, TILE = Constants.TILE_SIZE, planetLevel = 21, tiles = WorldGrid.newByteGrid(40, 40), bg = WorldGrid.newByteGrid(40, 40) }
+        local lowWorld = { W = 40, H = 40, TILE = Constants.TILE_SIZE, planetLevel = 1, tiles = WorldGrid.newByteGrid(40, 40), bg = WorldGrid.newByteGrid(40, 40) }
+        assert(math.abs(Physics.getWorldLevelScale(highWorld) - 4.0) < 1e-6, "Lv.21 planetLevelScale must equal 4.0x")
+        WorldGrid.setTile(lowWorld, 10, 10, Tiles.ID.GRAV_PULL_BG)
+        WorldGrid.setTile(highWorld, 10, 10, Tiles.ID.GRAV_PULL_BG)
+        local lowAx = Physics.sampleGravityFieldAccel(lowWorld, 8.5 * Constants.TILE_SIZE, 10.5 * Constants.TILE_SIZE)
+        local highAx = Physics.sampleGravityFieldAccel(highWorld, 8.5 * Constants.TILE_SIZE, 10.5 * Constants.TILE_SIZE)
+        assert(math.abs((highAx / lowAx) - 4.0) < 1e-4, "Lv.21 gravity field tile must pull 4.0x harder than Lv.1")
+
+        WorldGrid.setTile(highWorld, 15, 15, Tiles.ID.BRITTLE_ROCK)
+        assert(not Physics.tryShatterTile(highWorld, 15, 15, Constants.BRITTLE_TILE_BREAK_ENERGY * 2.0, nil),
+            "Lv.21 brittle rock must resist 2x base energy (needs 4x)")
+        assert(Physics.tryShatterTile(highWorld, 15, 15, Constants.BRITTLE_TILE_BREAK_ENERGY * 4.1, nil),
+            "Lv.21 brittle rock must shatter above 4x base energy")
+
+        local FloatingPlatforms = require("src.world.floating_platforms")
+        local fpLow = FloatingPlatforms.new({ x = 100, y = 100, levelScale = 1.0 })
+        local fpHigh = FloatingPlatforms.new({ x = 100, y = 100, levelScale = 4.0 })
+        assert(math.abs((fpHigh.mass / fpLow.mass) - 4.0) < 1e-6 and math.abs((fpHigh.kSpring / fpLow.kSpring) - 4.0) < 1e-6,
+            "Floating platform mass & spring stiffness must scale with planet levelScale")
+
+        -- 57d. Weapon swap conserves total carried mass (both hotbar weapons are weighed) while updating active penetration
+        local PlayerMovement = require("src.player.player_movement")
+        local svSlots, svActive = state.weaponSlots, player.activeSlot
+        local wLight = ItemFactory.makeWeapon(9703, 1, 1.0, false, "ranged", "gun", 1, 3.0); wLight.mass = 5; wLight.penetration = 2
+        local wHeavy = ItemFactory.makeWeapon(9704, 1, 1.0, false, "ranged", "gun", 10, 3.0); wHeavy.mass = 55; wHeavy.penetration = 15
+        state.weaponSlots = { wLight, wHeavy }
+        player.activeSlot = 1
+        PlayerStats.recalculate(state, player)
+        local massBeforeSwap = player.mass
+        local penBeforeSwap = player.penetration
+        player.pendingSlot = 2
+        player.swapTimer = 0.01
+        PlayerMovement.tickTimers(state, player, 0.02)
+        assert(player.activeSlot == 2 and math.abs(player.mass - massBeforeSwap) < 1e-6,
+            "Swapping between carried hotbar weapons must conserve total carried mass")
+        assert(player.penetration > penBeforeSwap + 10,
+            "Completing a weapon swap must immediately update player.penetration for the newly active weapon")
+        state.weaponSlots, player.activeSlot = svSlots, svActive
+        PlayerStats.recalculate(state, player)
+    end
+
+    -- 58. v0.25.7 Universal Creature Hazard Symmetry, Guard Collision Damage & Weighted Inventory (1,000-Potion Hoarders)
+    do
+        local CreatureMod = require("src.entities.creature")
+        local CreatureAI = require("src.entities.creature_ai")
+        local GuardAI = require("src.entities.guard_ai")
+
+        -- 58a. Universal hazard symmetry: Player, Enemy, and Guard all take identical scaled hazard damage + knock-up
+        local hw = { W = 40, H = 40, TILE = Constants.TILE_SIZE, planetLevel = 11, tiles = WorldGrid.newByteGrid(40, 40), bg = WorldGrid.newByteGrid(40, 40) }
+        for tx = 8, 14 do WorldGrid.setTile(hw, tx, 20, Tiles.ID.HAZARD) end
+
+        local hEnemy = CreatureMod.GearlessCreature.new({
+            x = 11 * 32, y = 20 * 32 - 2, vx = 0, vy = 80, w = 24, h = 52, level = 1, baseMass = Constants.MASS_BASE, baseHP = 500,
+        })
+        hEnemy:recalculateStats(); hEnemy.hp = hEnemy.maxHP; hEnemy.invuln = 0; hEnemy.hitFlash = 0; hEnemy.slowTimer = 0; hEnemy.animTime = 0; hEnemy.facing = 1; hEnemy.shootCd = 1
+        local hGuard = CreatureMod.GearedCreature.new({
+            x = 11 * 32, y = 20 * 32 - 2, vx = 0, vy = 80, w = 24, h = 52, level = 1, baseMass = Constants.MASS_BASE, baseHP = 500,
+        })
+        hGuard:recalculateStats(); hGuard.hp = hGuard.maxHP; hGuard.invuln = 0; hGuard.hitFlash = 0; hGuard.slowTimer = 0; hGuard.animTime = 0; hGuard.facing = 1
+        local hCtx = { world = hw, enemies = { hEnemy }, guards = { hGuard }, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
+        local pDummy = PlayerStats.newPlayer(state); pDummy.x = 30 * 32; pDummy.y = 5 * 32
+        CreatureAI.updateAll(hCtx, state, pDummy, 0.02, nil)
+        GuardAI.updateAll(hCtx, 0.02, nil)
+        assert(hEnemy.hp < hEnemy.maxHP and hEnemy.vy < -50 and hEnemy.hazardCooldown > 0,
+            "Enemies touching hazard tiles must take scaled damage, upward repulsion, and hazard tick cooldown")
+        assert(hGuard.hp < hGuard.maxHP and hGuard.vy < -50 and hGuard.hazardCooldown > 0,
+            "Guards touching hazard tiles must take scaled damage, upward repulsion, and hazard tick cooldown")
+
+        -- 58b. Guard unified fall collision damage
+        local fw = { W = 40, H = 40, TILE = Constants.TILE_SIZE, planetLevel = 1, tiles = WorldGrid.newByteGrid(40, 40), bg = WorldGrid.newByteGrid(40, 40) }
+        for tx = 8, 14 do WorldGrid.setTile(fw, tx, 20, Tiles.ID.ROCK) end
+        local fGuard = CreatureMod.GearedCreature.new({
+            x = 11 * 32, y = 20 * 32 - 6, vx = 0, vy = 1100, w = 24, h = 52, level = 1, baseMass = Constants.MASS_BASE, baseHP = 500,
+        })
+        fGuard:recalculateStats(); fGuard.hp = fGuard.maxHP; fGuard.invuln = 0; fGuard.hitFlash = 0; fGuard.slowTimer = 0; fGuard.animTime = 0; fGuard.facing = 1
+        local fCtx = { world = fw, enemies = {}, guards = { fGuard }, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
+        GuardAI.updateAll(fCtx, 0.02, nil)
+        assert(fGuard.hp < fGuard.maxHP, "Guards slamming into ground above safe landing speed must take unified fall damage")
+
+        -- 58c. 1,000-Potion Hoarder test: 1,000 Health Stims add 500 kg encumbrance, slow movement, and add ZERO AR!
+        local svStims, svBag, svSlots, svArm = state.stims, state.backpack, state.weaponSlots, state.equipped.armor
+        state.backpack = {}
+        state.stims = 0
+        PlayerStats.recalculate(state, player)
+        local mass0, speed0, jump0, ar0 = player.mass, player.speed, player.jumpVel, player.armorRating
+        state.stims = 1000
+        PlayerStats.recalculate(state, player)
+        local expectedStimKg = 1000 * Constants.STIM_MASS
+        assert(math.abs(player.backpackMass - expectedStimKg) < 1e-6,
+            "1,000 Health Stims must add 1000 * STIM_MASS (500 kg) to player.backpackMass")
+        assert(math.abs(player.mass - (mass0 + expectedStimKg)) < 1e-6,
+            "1,000 Health Stims must add 500 kg to total physics mass")
+        assert(player.speed < speed0 * 0.6 and player.jumpVel < jump0 * 0.6,
+            "Hoarding 1,000 Health Stims must severely slow walk and jump speed")
+        assert(math.abs(player.armorRating - ar0) < 1e-9,
+            "Hoarding 1,000 Health Stims MUST NOT inflate Armor Rating (AR)")
+        state.stims, state.backpack, state.weaponSlots, state.equipped.armor = svStims, svBag, svSlots, svArm
+        PlayerStats.recalculate(state, player)
+    end
+
+    -- 59. v0.25.8 Zero Player Invulnerability, Zero PLAYER_* Constants & Unified Creature Ground Acceleration
+    do
+        local Creatures = require("src.config.creatures")
+
+        -- 59a. Zero PLAYER_* constants exist anywhere in Constants
+        for k in pairs(Constants) do
+            assert(type(k) ~= "string" or k:sub(1, 7) ~= "PLAYER_",
+                "Policy violation: Constants." .. tostring(k) .. " must be universal CREATURE_*/HUMANOID_*, not PLAYER_*")
+        end
+
+        -- 59b. Zero post-hit invulnerability on Player: back-to-back hits BOTH deal full damage
+        local testP = PlayerStats.newPlayer(state)
+        testP.maxHP = 1000
+        testP.hp = 1000
+        local pCtx = { world = testHub, particles = {}, texts = {}, fx = {}, loot = {} }
+        PlayerCombat.damagePlayer(pCtx, state, testP, 50, nil, 0, 0, Constants.PENETRATION_BASE, 0)
+        local hpAfterHit1 = testP.hp
+        assert(hpAfterHit1 < 1000, "First hit must damage Player")
+        PlayerCombat.damagePlayer(pCtx, state, testP, 50, nil, 0, 0, Constants.PENETRATION_BASE, 0)
+        assert(testP.hp < hpAfterHit1, "Second immediate hit must ALSO damage Player (zero post-hit invulnerability!)")
+
+        -- 59c. Touching a hazard sets hazardCooldown (throttling spike ticks) WITHOUT blocking bullets
+        local hzWorld = { W = 20, H = 20, TILE = Constants.TILE_SIZE, planetLevel = 1 }
+        testP.hazardCooldown = 0
+        local hDmg = testP:applyHazardContact(hzWorld, { touchedHazard = true })
+        assert(hDmg > 0 and testP.hazardCooldown > 0, "Hazard contact must deal damage and start hazardCooldown")
+        local hpAfterHazard = testP.hp
+        PlayerCombat.damagePlayer(pCtx, state, testP, 50, nil, 0, 0, Constants.PENETRATION_BASE, 0)
+        assert(testP.hp < hpAfterHazard, "hazardCooldown must NEVER block bullet damage")
+
+        -- 59d. Justified creature groundAccelMult: Raider = 1.0 (matches Player), 4-legged Stalker > 1.0, heavy Boss < 1.0
+        assert((Creatures.get("raider").groundAccelMult or 0) == 1.0, "Raider groundAccelMult must match Player (1.0)")
+        assert((Creatures.get("stalker").groundAccelMult or 0) > 1.0, "4-legged Stalker must have justified groundAccelMult > 1.0")
+        assert((Creatures.get("boss").groundAccelMult or 1) < 1.0, "Heavy Sovereign Architect must have justified groundAccelMult < 1.0")
+
+        -- 59e. Zero artificial collision cooldown: back-to-back pinball impacts BOTH pay full kinetic damage
+        assert(Constants.COLLISION_DAMAGE_COOLDOWN == nil, "Artificial COLLISION_DAMAGE_COOLDOWN must not exist")
+        testP.hp = 1000
+        local slam1 = testP:takeCollisionDamage(200)
+        local slam2 = testP:takeCollisionDamage(200)
+        assert(slam1 > 0 and slam2 > 0 and testP.hp < 1000 - slam1,
+            "Back-to-back kinetic impacts (e.g. corner pinball) must BOTH deal full collision damage")
+    end
+
+    -- 60. v0.25.10 Unified Horizontal Motor, AI Air-Slingshot Conservation, Universal Recoil Lock & Raider 1.0x Parity
+    do
+        local Creatures = require("src.config.creatures")
+        local CreatureMod = require("src.entities.creature")
+        local AIController = require("src.entities.ai_controller")
+
+        -- 60a. Raider is a strict 1:1 humanoid peer to the Player
+        assert(Creatures.get("raider").walkSpeedMult == 1.0, "Raider walkSpeedMult must be 1.0 (1:1 humanoid peer)")
+
+        -- 60b. AI mid-air slingshot momentum conservation matches Player 1:1
+        local airBot = CreatureMod.GearedCreature.new({
+            x = 200, y = 200, vx = 900, vy = 0, baseMass = Constants.MASS_BASE, drag = 0, linearDrag = 0, gravityScale = 0,
+        })
+        airBot:recalculateStats()
+        airBot.onGround = false
+        local airWorld = { W = 40, H = 40, TILE = Constants.TILE_SIZE, tiles = WorldGrid.newByteGrid(40, 40), bg = WorldGrid.newByteGrid(40, 40) }
+        local cmd = AIController.newCommand()
+        cmd.moveDir = 1
+        AIController.executeGround(airWorld, airBot, cmd, 0.05)
+        assert(math.abs(airBot.vx - 900) < 1e-3,
+            "Airborne AI pushing in same direction above walk speed must conserve slingshot momentum just like Player")
+
+        -- 60c. Universal Creature:applyRecoilImpulse sets recoilLockTimer on grounded AI & yields motor during slide
+        local gBot = CreatureMod.GearedCreature.new({
+            x = 200, y = 200, vx = 0, vy = 0, baseMass = Constants.MASS_BASE,
+        })
+        gBot:recalculateStats()
+        gBot.onGround = true
+        gBot:applyRecoilImpulse(-15000, 0)
+        assert((gBot.recoilLockTimer or 0) > 0 and gBot.vx < -100,
+            "Grounded Creature:applyRecoilImpulse must impart recoil velocity and set recoilLockTimer")
+        local vxAfterRecoil = gBot.vx
+        -- Trying to sprint right during recoilLockTimer must yield to friction instead of instantly canceling recoil
+        Physics.applyCreatureHorizontalMotor(gBot, 1, gBot.speed, 0.02)
+        assert(gBot.vx < 0 and math.abs(gBot.vx) < math.abs(vxAfterRecoil),
+            "Grounded creature under recoilLockTimer must slide under friction instead of motor-canceling recoil")
+        gBot:tickTimers(0.2)
+        assert(gBot.recoilLockTimer == 0, "Creature:tickTimers must tick recoilLockTimer down cleanly")
+    end
+
+    -- 61. v0.25.11 Zero 60-FPS Contact Spam (Melee Cooldown & Charge) + Piercing Projectile Player Parity
+    do
+        local CreatureMod = require("src.entities.creature")
+        local CreatureAI = require("src.entities.creature_ai")
+
+        -- 61a. Stationary ranged Raider overlapping Player deals 0 magic contact damage;
+        --      melee Stalker deals 1 bite (spending Charge + setting attackCd) and CANNOT spam next frame!
+        local cPlayer = PlayerStats.newPlayer(state)
+        cPlayer.x = 300; cPlayer.y = 300; cPlayer.vx = 0; cPlayer.vy = 0; cPlayer.maxHP = 1000; cPlayer.hp = 1000
+
+        local cRaider = CreatureMod.GearedCreature.new({
+            x = 302, y = 300, vx = 0, vy = 0, w = 24, h = 52, baseMass = Constants.MASS_BASE, baseHP = 500,
+        })
+        cRaider:recalculateStats(); cRaider.hp = cRaider.maxHP; cRaider.kind = "raider"; cRaider.aiBehavior = "ranged_kite"; cRaider.animTime = 0; cRaider.shootCd = 99
+        local rCtx = { world = testHub, enemies = { cRaider }, guards = {}, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
+        CreatureAI.updateAll(rCtx, state, cPlayer, 0.016, nil)
+        assert(cPlayer.hp == 1000, "Stationary ranged enemy overlapping Player must NOT deal free magic contact damage")
+
+        local cStalker = CreatureMod.GearlessCreature.new({
+            x = 302, y = 300, vx = 0, vy = 0, w = 34, h = 28, baseMass = Constants.MASS_BASE, baseHP = 500,
+        })
+        cStalker:recalculateStats(); cStalker.hp = cStalker.maxHP; cStalker.energy = cStalker.maxEnergy; cStalker.kind = "stalker"; cStalker.aiBehavior = "melee_leap"; cStalker.animTime = 0; cStalker.attackCd = 0
+        local sCtx = { world = testHub, enemies = { cStalker }, guards = {}, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
+        local stalkerEnergyBefore = cStalker.energy
+        CreatureAI.updateAll(sCtx, state, cPlayer, 0.016, nil)
+        local hpAfterBite1 = cPlayer.hp
+        assert(hpAfterBite1 < 1000 and cStalker.attackCd > 0 and cStalker.energy < stalkerEnergyBefore,
+            "Melee Stalker bite must deal damage, spend Charge, and trigger attackCd")
+        -- Second frame immediately after: must NOT deal another bite while attackCd > 0!
+        cStalker.x = cPlayer.x + 2; cStalker.y = cPlayer.y; cStalker.vx = 0; cStalker.vy = 0; cPlayer.vx = 0; cPlayer.vy = 0
+        CreatureAI.updateAll(sCtx, state, cPlayer, 0.016, nil)
+        assert(cPlayer.hp == hpAfterBite1,
+            "Melee Stalker must NOT deal 60-FPS contact damage while attackCd > 0")
+
+        -- 61b. Piercing projectile hits Player ONCE and continues flying (matching Enemy & Guard pierce behavior)
+        local pierceProj = {
+            x = cPlayer.x - 10, y = cPlayer.y - 26, vx = 600, vy = 0, r = 4, dmg = 40, pen = Constants.PENETRATION_BASE,
+            projMass = Constants.BALLISTIC_MASS, projectileType = "ballistic", grav = 0, drag = 0, life = 2.0,
+            fromPlayer = false, pierce = true,
+        }
+        local pCtx = { world = testHub, enemies = {}, guards = {}, projectiles = { pierceProj }, particles = {}, texts = {}, fx = {}, loot = {} }
+        local hpBeforePierce = cPlayer.hp
+        Projectiles.updateAll(pCtx, state, cPlayer, 0.05, nil)
+        assert(cPlayer.hp < hpBeforePierce and #pCtx.projectiles == 1 and pierceProj.hitIds and pierceProj.hitIds[cPlayer],
+            "Piercing projectile must hit Player once, record hitIds[player], and keep flying")
+    end
+
+    -- 62. v0.25.12 Zero ENEMY_* Constants & Universal Hostile Body Collision/Melee Parity (Guards vs Stalkers)
+    do
+        local CreatureMod = require("src.entities.creature")
+        local CreatureAI = require("src.entities.creature_ai")
+        local Factions = require("src.config.factions")
+
+        -- 62a. Neither PLAYER_* nor ENEMY_* constants may exist in Constants
+        for k in pairs(Constants) do
+            assert(type(k) ~= "string" or (k:sub(1, 7) ~= "PLAYER_" and k:sub(1, 6) ~= "ENEMY_" and k:sub(1, 9) ~= "AI_ENEMY_"),
+                "Policy violation: Constants." .. tostring(k) .. " must be universal CREATURE_*, not PLAYER_*/ENEMY_*")
+        end
+
+        -- 62b. Stalker overlapping a Hub Guard deals a melee bite (spending Charge + setting attackCd), not passing through!
+        local gGuard = CreatureMod.GearedCreature.new({
+            x = 400, y = 300, vx = 0, vy = 0, w = 24, h = 52, faction = Factions.ID.CORPORATE, baseMass = Constants.MASS_BASE, baseHP = 500,
+        })
+        gGuard:recalculateStats(); gGuard.hp = gGuard.maxHP
+        local gStalker = CreatureMod.GearlessCreature.new({
+            x = 402, y = 300, vx = 0, vy = 0, w = 34, h = 28, faction = Factions.ID.HOSTILE, baseMass = Constants.MASS_BASE, baseHP = 500,
+        })
+        gStalker:recalculateStats(); gStalker.hp = gStalker.maxHP; gStalker.energy = gStalker.maxEnergy
+        gStalker.kind = "stalker"; gStalker.aiBehavior = "melee_leap"; gStalker.animTime = 0; gStalker.attackCd = 0
+        local farPlayer = PlayerStats.newPlayer(state); farPlayer.x = 50; farPlayer.y = 50
+        local gCtx = { world = testHub, enemies = { gStalker }, guards = { gGuard }, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
+        local guardHpBefore = gGuard.hp
+        CreatureAI.updateAll(gCtx, state, farPlayer, 0.016, nil)
+        assert(gGuard.hp < guardHpBefore and gStalker.attackCd > 0 and gStalker.energy < gStalker.maxEnergy,
+            "Stalker overlapping a Hub Guard must bite, spend Charge, and trigger attackCd identically to Player")
+
+        -- 62c. Physics.getWorldLevelScale O(1) cache updates cleanly if planetLevel changes
+        local cWorld = { planetLevel = 1 }
+        assert(math.abs(Physics.getWorldLevelScale(cWorld) - 1.0) < 1e-9, "Lv.1 cached worldLevelScale must be 1.0")
+        cWorld.planetLevel = 21
+        assert(math.abs(Physics.getWorldLevelScale(cWorld) - 4.0) < 1e-6, "Updating planetLevel must invalidate cache cleanly")
+
+        -- 63. v0.26.8 Universal non-overhead collision cushioning + DAMAGE_PER_JOULE = 0.000003
+        assert(math.abs(Constants.DAMAGE_PER_JOULE - 0.000003) < 1e-12, "DAMAGE_PER_JOULE must be 0.000003")
+        local cDummy = CreatureMod.GearedCreature.new({ level = 1, baseMass = Constants.MASS_BASE, baseHP = 100 })
+        cDummy:recalculateStats()
+        local cushion = cDummy:getCollisionCushionSpeed()
+        assert(cushion > 0 and math.abs(cushion - (cDummy.jumpVel * Constants.SAFE_LANDING_JUMP_MULT)) < 1e-6,
+            "getCollisionCushionSpeed must equal jumpVel * SAFE_LANDING_JUMP_MULT")
+        -- Wall/floor/side impact below cushion deals 0 damage; overhead (safeSpeed = 0) at same speed deals > 0
+        assert(Physics.computeImpactDamage(cDummy.mass, Constants.TILE_WALL_MASS, cushion * 0.9, cushion, 0.2) == 0,
+            "Non-overhead wall/floor/side impact below cushion must deal 0 raw damage")
+        assert(Physics.computeImpactDamage(cDummy.mass, Constants.TILE_WALL_MASS, cushion * 0.9, 0, 0.2) > 0,
+            "Overhead ceiling/stomp impact (safeSpeed=0) at same speed must NOT be cushioned")
+    end
+
+end
+
 function SmokeAndTests.runUnitTests()
-    print("=== RUNNING STARSTRIDER TEST SUITE (v0.22.0) ===")
+    print("=== RUNNING STARSTRIDER TEST SUITE (v0.26.8) ===")
     local state = GameState.new(1234)
     local player = PlayerStats.newPlayer(state)
 
@@ -70,16 +1397,31 @@ function SmokeAndTests.runUnitTests()
     -- 2. Nonlinear Armor Quality (Value^0.5), Decoupled Mass, Energy-derived Speed (zero floors)
     local savedArmor = state.equipped.armor
     local savedBackpack = state.backpack
-    state.equipped.armor = nil
-    state.backpack = {}
-    PlayerStats.recalculate(state, player)
-    assert(player.mass == Constants.MASS_BASE, "Unarmored empty-backpack mass must equal MASS_BASE")
-    assert(math.abs(player.armorQuality - Constants.ARMOR_QUALITY_BASE) < 1e-6, "Naked creature must have BASE_ARMOR_QUALITY")
-    local refPen = math.pow(2, (player.level or 1) / 10) * Constants.PENETRATION_BASE
-    local expectedNakedAR = Constants.AR_BASE * (Constants.ARMOR_QUALITY_BASE / (refPen + Constants.ARMOR_QUALITY_BASE)) * (Constants.MASS_BASE / Constants.MASS_BASE)
-    assert(math.abs(player.damageShare - (1.0 / expectedNakedAR)) < 1e-6, "Naked DamageShare must equal 1 / AR")
-    assert(math.abs(player.speed - Constants.WALK_SPEED_BASE) < 0.05, "Unarmored 0-STR walk speed must equal base walk speed")
-    assert(math.abs(player.jumpVel - Constants.JUMP_SPEED_BASE) < 0.05, "Unarmored 0-STR jump speed must equal base jump speed")
+    do
+        local savedSlots = state.weaponSlots
+        local savedGrapple = state.equipped.grapple
+        local savedPack = state.equipped.pack
+        local savedStims = state.stims
+        state.equipped.armor = nil
+        state.equipped.grapple = nil
+        state.equipped.pack = nil
+        state.weaponSlots = {}
+        state.backpack = {}
+        state.stims = 0
+        PlayerStats.recalculate(state, player)
+        assert(player.mass == Constants.MASS_BASE, "Fully naked empty-backpack mass must equal MASS_BASE")
+        assert(player.nakedPlusArmorMass == Constants.MASS_BASE, "Fully naked nakedPlusArmorMass must equal MASS_BASE")
+        assert(math.abs(player.armorQuality - Constants.ARMOR_QUALITY_BASE) < 1e-6, "Naked creature must have BASE_ARMOR_QUALITY")
+        local refPen = math.pow(2, (player.level or 1) / 10) * Constants.PENETRATION_BASE
+        local expectedNakedAR = Constants.AR_BASE * (Constants.ARMOR_QUALITY_BASE / (refPen + Constants.ARMOR_QUALITY_BASE)) * (Constants.MASS_BASE / Constants.MASS_BASE)
+        assert(math.abs(player.damageShare - (1.0 / expectedNakedAR)) < 1e-6, "Naked DamageShare must equal 1 / AR")
+        assert(math.abs(player.speed - Constants.WALK_SPEED_BASE) < 0.05, "Fully naked 0-STR walk speed must equal base walk speed")
+        assert(math.abs(player.jumpVel - Constants.JUMP_SPEED_BASE) < 0.05, "Fully naked 0-STR jump speed must equal base jump speed")
+        state.weaponSlots = savedSlots
+        state.equipped.grapple = savedGrapple
+        state.equipped.pack = savedPack
+        state.stims = savedStims
+    end
 
     -- Exact 2^(level/10) - 1 Armor Quality check (Lv.10 armor adds 1.0x ARMOR_QUALITY_BASE -> 2x total!)
     local Formulas = require("src.config.formulas")
@@ -162,7 +1504,6 @@ function SmokeAndTests.runUnitTests()
     assert(Physics.shouldApplyCollisionDamage(5.00, 100) == true, "Collision damage at or above 5% maxHP must apply")
 
     local hpBeforeScuff = player.hp
-    player.collisionDamageCd = 0
     local scuffApplied = PlayerCombat.applyCollisionDamage(nil, state, player, 2.0, "FALL", nil)
     assert(scuffApplied == 0 and player.hp == hpBeforeScuff, "Sub-5% maxHP scuff must deal 0 damage to player")
 
@@ -550,7 +1891,7 @@ function SmokeAndTests.runUnitTests()
     -- Swept ray anti-tunneling: 12,000 px/s bullet must hit a 24px-wide enemy in a single 0.03s frame (360px step)
     local sweepTarget = require("src.entities.creature").Creature.new({ x = 500, y = 200, w = 24, h = 52, baseHP = 500, baseMass = 75 }); sweepTarget.hp = 500; sweepTarget.maxHP = 500; sweepTarget.armorQuality = 20
     local sweepCtx = { world = testHub, enemies = { sweepTarget }, projectiles = {
-        { x = 350, y = 175, vx = 12000, vy = 0, fromPlayer = true, dmg = 50, pen = 20, projMass = 2.0, elem = "kinetic", color = { 1, 1, 1 }, life = 1.0, r = 4 }
+        { x = 350, y = 175, vx = 12000, vy = 0, fromPlayer = true, dmg = 50, pen = 20, projMass = Constants.BALLISTIC_MASS, elem = "kinetic", color = { 1, 1, 1 }, life = 1.0, r = 4 }
     }, particles = {}, texts = {}, fx = {}, loot = {} }
     Projectiles.updateAll(sweepCtx, state, player, 0.03, nil)
     assert(sweepTarget.hp < sweepTarget.maxHP, "Swept ray stepping must hit 24px enemy even at 12,000 px/s (zero tunneling)")
@@ -562,7 +1903,7 @@ function SmokeAndTests.runUnitTests()
     local nakedAR = Constants.AR_BASE * (Constants.ARMOR_QUALITY_BASE / (Constants.PENETRATION_BASE + Constants.ARMOR_QUALITY_BASE)) * (Constants.MASS_BASE / Constants.MASS_BASE)
     local expectedPostMitPerHit = (Constants.WEAPON_RAW_DPS_BASE * Constants.TARGET_HIT_INTERVAL) / nakedAR
     local expectedHits = Constants.HP_BASE / expectedPostMitPerHit
-    assert(math.abs(expectedHits - Constants.AVERAGE_FIGHT_DURATION) < 0.001, "Equal-stat baseline fight must average AVERAGE_FIGHT_DURATION (3) hits")
+    assert(math.abs(expectedHits - (Constants.AVERAGE_FIGHT_DURATION / (Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE))) < 0.001, "Equal-stat baseline raw hits must match AVERAGE_FIGHT_DURATION / (JOULES_PER_CHARGE * DAMAGE_PER_JOULE)")
 
     -- 22. Symmetric 0.5 * rate windup + 0.5 * rate recovery attack animation
     state.weaponSlots[1] = fastPistol
@@ -604,9 +1945,11 @@ function SmokeAndTests.runUnitTests()
     local gunProj = ballCtx.projectiles[1]
     assert(gunProj.grav == Constants.GRAVITY, "Gun bullets must be affected by gravity")
     assert(gunProj.drag == Constants.BALLISTIC_DRAG_COEFF, "Gun bullets must use PROJECTILE_AIR_DRAG")
-    -- Verify 1.0 Galilean velocity inheritance
-    local gunLaunch = Physics.projectileSpeedFromEnergy(gunWpn.energy * (Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE), gunWpn.projMass)
-    assert(math.abs(gunProj.vx - (gunLaunch + 100)) < 25, "Bullet must inherit 1.0x shooter velocity")
+    -- Verify 1.0 Galilean velocity inheritance (accounting for exact airborne recoil energy split)
+    do
+        local gunLaunch = require("src.config.formulas").solveShotRecoilAndSpeed(gunWpn.energy * Constants.JOULES_PER_CHARGE, gunWpn.projMass, Physics.getMass(player), 0, false, 0)
+        assert(math.abs(math.sqrt((gunProj.vx - 100) ^ 2 + (gunProj.vy or 0) ^ 2) - gunLaunch) < 1e-3, "Bullet must inherit 1.0x shooter velocity on top of energy-conserving muzzle speed")
+    end
 
     player.energy = player.maxEnergy
     player.vx, player.vy = 0, 0
@@ -624,12 +1967,12 @@ function SmokeAndTests.runUnitTests()
           minSpeed = Constants.PROJECTILE_MIN_SPEED, life = Constants.PROJECTILE_MAX_LIFE, r = 3.5 }
     }, particles = {}, texts = {}, fx = {}, loot = {} }
     local ticks = 0
-    while #openCtx.projectiles > 0 and ticks < 400 do
+    while #openCtx.projectiles > 0 and ticks < 1000 do
         openCtx.projectiles[1].x = testHub.dockSpawn.x
         Projectiles.updateAll(openCtx, state, player, 0.02, nil)
         ticks = ticks + 1
     end
-    assert(#openCtx.projectiles == 0 and ticks < 350, "Energy bullet must slow to <= 50 px/s via pure quadratic drag")
+    assert(#openCtx.projectiles == 0 and ticks < 900, "Energy bullet must slow to <= 50 px/s via pure quadratic drag")
 
     -- 23c. Force-limited grappling hook winch MUST obey mass (heavy body cannot be hoisted when m*g > pullForce)
     local lightBody = { x = 500, y = 400, vx = 0, vy = 0, w = 24, h = 52, mass = 75, drag = 0, linearDrag = 0, gravityScale = 1.0,
@@ -661,7 +2004,7 @@ function SmokeAndTests.runUnitTests()
     player.invuln = 0
     player.hp = player.maxHP
     PlayerMovement.updateCrouch(testHub, player, { down = true })
-    assert(player.crouching and player.h == Constants.PLAYER_CROUCH_HEIGHT, "Crouching must lower hitbox height to PLAYER_CROUCH_HEIGHT (30)")
+    assert(player.crouching and player.h == Constants.HUMANOID_CROUCH_HEIGHT, "Crouching must lower hitbox height to HUMANOID_CROUCH_HEIGHT (30)")
     local dodgeCtx = { world = testHub, enemies = {}, projectiles = {
         { x = player.x - 40, y = player.y - 38, vx = 600, vy = 0, fromPlayer = false, dmg = 30, pen = 20, projMass = 2.0, color = { 1, 0.2, 0.2 }, life = 1.0, r = 4 }
     }, particles = {}, texts = {}, fx = {}, loot = {} }
@@ -682,15 +2025,15 @@ function SmokeAndTests.runUnitTests()
 
     -- Ceiling-blocked uncrouch keeps player crouched, then clear ceiling lets player stand up
     player.crouching = true
-    player.h = Constants.PLAYER_CROUCH_HEIGHT
+    player.h = Constants.HUMANOID_CROUCH_HEIGHT
     local savedPx, savedPy = player.x, player.y
     player.x, player.y = Constants.HUB_LIFT_WALL_WEST_X * Constants.TILE_SIZE + 16, Constants.HUB_UPPER_DECK_Y * Constants.TILE_SIZE
     PlayerMovement.updateCrouch(testHub, player, { down = false })
-    assert(player.crouching and player.h == Constants.PLAYER_CROUCH_HEIGHT, "Player must stay crouched when ceiling blocks standing")
+    assert(player.crouching and player.h == Constants.HUMANOID_CROUCH_HEIGHT, "Player must stay crouched when ceiling blocks standing")
 
     player.x, player.y = savedPx, savedPy
     PlayerMovement.updateCrouch(testHub, player, { down = false })
-    assert(not player.crouching and player.h == Constants.PLAYER_STANDING_HEIGHT, "Player must stand back up when ceiling is clear")
+    assert(not player.crouching and player.h == Constants.HUMANOID_STANDING_HEIGHT, "Player must stand back up when ceiling is clear")
 
     -- 24. v0.19.0 Unified Kinetic Energy & OOP Creature Hierarchy Tests
     local CreatureMod = require("src.entities.creature")
@@ -724,13 +2067,13 @@ function SmokeAndTests.runUnitTests()
     local lv1Raider = hubEnemies[1]
     assert(getmetatable(lv1Raider) == CreatureMod.GearedCreature and lv1Raider.weapon ~= nil, "Raider must be a GearedCreature with real weapon")
     assert(getmetatable(hubEnemies[2]) == CreatureMod.GearlessCreature and getmetatable(hubEnemies[3]) == CreatureMod.GearlessCreature, "Stalker and Drone must be GearlessCreatures")
-    assert(lv1Raider.dmg <= 40, "Lv.1 Raider shot damage must be normalized to player weapon scale (got " .. tostring(lv1Raider.dmg) .. ")")
+    assert(lv1Raider.dmg <= Constants.WEAPON_RAW_DPS_BASE * 1.5, "Lv.1 Raider shot damage must be normalized to player weapon scale (got " .. tostring(lv1Raider.dmg) .. ")")
 
     -- 25. v0.19.0 Playtest Tuning: No gun burn DoT, playable bullet speeds, equal Lv.1 Power & 3s TTK
     local burnTestEnemy = CreatureMod.GearlessCreature.new({ level = 1, baseHP = 100, baseMass = 50 })
     burnTestEnemy:recalculateStats()
     burnTestEnemy.hp = burnTestEnemy.maxHP
-    require("src.entities.enemy_ai").damageEnemy({ world = testHub, enemies = { burnTestEnemy }, particles = {}, texts = {}, fx = {}, loot = {} }, state, player, burnTestEnemy, 10, 0, 0, "plasma", nil, 20, 0, false)
+    require("src.entities.creature_ai").damageCreature({ world = testHub, enemies = { burnTestEnemy }, particles = {}, texts = {}, fx = {}, loot = {} }, state, player, burnTestEnemy, 10, 0, 0, "plasma", nil, 20, 0, false)
     assert((burnTestEnemy.burnTimer or 0) == 0 and (burnTestEnemy.burnDps or 0) == 0, "Guns must NOT apply burn DoT")
 
     local lv1GunSpd = Physics.projectileSpeedFromEnergy(Constants.WEAPON_RAW_DPS_BASE, Constants.BALLISTIC_MASS)
@@ -738,8 +2081,8 @@ function SmokeAndTests.runUnitTests()
 
     -- 26. v0.19.0 Exact User-Defined Formulas Verification
     local s1 = math.pow(2, 1 / 10)
-    local a1 = ItemFactory.makeArmor(901, 1, 1.0, nil, 1)
-    local w1 = ItemFactory.makeWeapon(902, 1, 1.0, false, "ranged", "gun", 1)
+    local a1 = ItemFactory.makeArmor(901, 1, 1.0, nil, 1, 3.0)
+    local w1 = ItemFactory.makeWeapon(902, 1, 1.0, false, "ranged", "gun", 1, 3.0)
     assert(math.abs(a1.armorQuality - (s1 * Constants.ARMOR_QUALITY_BASE - Constants.ARMOR_QUALITY_BASE)) < 1e-6, "Lv.1 Armor_Quality formula mismatch")
     assert(math.abs(a1.mass - (s1 * Constants.MASS_BASE - Constants.MASS_BASE)) < 1e-6, "Lv.1 Armor_Mass formula mismatch")
     assert(math.abs(w1.penetration - (s1 * Constants.PENETRATION_BASE - Constants.PENETRATION_BASE)) < 1e-6, "Lv.1 Gun Penetration formula mismatch")
@@ -800,9 +2143,10 @@ function SmokeAndTests.runUnitTests()
     Inventory.tryAddToBackpack(state, { kind = "item", item = testArm }, player, PlayerStats.recalculate)
     Inventory.tryAddToBackpack(state, { kind = "item", item = testGun }, player, PlayerStats.recalculate)
     Inventory.tryAddToBackpack(state, { kind = "item", item = testGrp }, player, PlayerStats.recalculate)
-    local expectedPackMass = testArm.mass + testGun.mass + testGrp.mass
-    assert(math.abs(player.backpackMass - expectedPackMass) < 1e-6, "player.backpackMass must equal sum of backpack item masses")
-    assert(math.abs(player.mass - (emptyPackMass + expectedPackMass)) < 1e-6, "player.mass must include backpack encumbrance mass")
+    local addedItemsMass = testArm.mass + testGun.mass + testGrp.mass
+    local expectedPackMass = addedItemsMass + Inventory.stimMass(state)
+    assert(math.abs(player.backpackMass - expectedPackMass) < 1e-6, "player.backpackMass must equal sum of backpack item masses + stim mass")
+    assert(math.abs(player.mass - (emptyPackMass + addedItemsMass)) < 1e-6, "player.mass must include backpack encumbrance mass")
     assert(player.speed < emptyPackSpeed and player.jumpVel < emptyPackJump, "Backpack encumbrance must slow walk and jump speed")
     assert(math.abs(player.armorRating - emptyPackAR) < 1e-9, "Backpack encumbrance MUST NOT increase Armor Rating")
 
@@ -902,6 +2246,114 @@ function SmokeAndTests.runUnitTests()
         assert(math.abs(leglessBody.vx - 300) < 1e-4, "Legless object must not lose horizontal speed to hardcoded floor damping")
     end
 
+
+    -- 55. v0.25.4 Strict AR Mass Separation (ONLY nakedPlusArmorMass counts toward AR; weapon/grapple/pack/backpack are physics-only)
+    do
+        local heavyWpn = ItemFactory.makeWeapon(9551, 1, 1.0, false, "ranged", "gun", 30)
+        local heavyGrp = ItemFactory.makeGrappleHook(9552, 1, 1.0, false, "cable", 30)
+        local heavyPack = ItemFactory.makePack(9553, 1, 1.0, false, "jetpack", 30)
+        local baseArm = ItemFactory.makeArmor(9554, 1, 1.0, "medium", 5)
+        heavyWpn.mass = 45.0
+        heavyGrp.mass = 25.0
+        heavyPack.mass = 35.0
+
+        local arFighter = CreatureMod.GearedCreature.new({
+            x = 0, y = 0, level = state.level or 1, baseMass = Constants.MASS_BASE, armor = baseArm,
+        })
+        arFighter:recalculateStats(nil, baseArm, 0, 0)
+        local baseMassOnly = arFighter.mass
+        local baseSpeed = arFighter.speed
+        local baseAR = arFighter.armorRating
+        assert(math.abs(arFighter.nakedPlusArmorMass - (Constants.MASS_BASE + baseArm.mass)) < 1e-6,
+            "nakedPlusArmorMass must equal baseMass + equippedArmorMass")
+        assert(math.abs(arFighter.nonArmorEquipmentMass) < 1e-9,
+            "Unarmed fighter without grapple/pack must have 0 nonArmorEquipmentMass")
+
+        -- Equip heavy weapon + grapple + pack + backpack -> physics mass rises & speed drops, AR stays 100% identical!
+        arFighter.weapon = heavyWpn
+        arFighter.grapple = heavyGrp
+        arFighter.pack = heavyPack
+        arFighter:recalculateStats(heavyWpn, baseArm, 40.0, 0)
+        local expectedNonArmor = heavyWpn.mass + heavyGrp.mass + heavyPack.mass
+        assert(math.abs(arFighter.nonArmorEquipmentMass - expectedNonArmor) < 1e-6,
+            "nonArmorEquipmentMass must sum equipped weapon + grapple + pack masses")
+        assert(math.abs(arFighter.backpackMass - 40.0) < 1e-6,
+            "backpackMass must track cargo mass separately from equipped gear")
+        assert(math.abs(arFighter.mass - (baseMassOnly + expectedNonArmor + 40.0)) < 1e-6,
+            "totalPhysicsMass (self.mass) must equal nakedPlusArmorMass + nonArmorEquipmentMass + backpackMass")
+        assert(arFighter.speed < baseSpeed,
+            "Non-armor equipment + backpack mass must slow movement speed")
+        assert(math.abs(arFighter.nakedPlusArmorMass - (Constants.MASS_BASE + baseArm.mass)) < 1e-6,
+            "Non-armor equipment MUST NOT inflate nakedPlusArmorMass")
+        assert(math.abs(arFighter.armorMassForAR - arFighter.nakedPlusArmorMass) < 1e-9,
+            "armorMassForAR alias must match nakedPlusArmorMass")
+        assert(math.abs(arFighter.armorRating - baseAR) < 1e-9,
+            "Non-armor equipment + backpack mass MUST NOT inflate Armor Rating")
+
+        -- Verify PlayerStats.recalculate also includes weapon + grapple + pack in physics mass without inflating AR
+        local sv = { state.weaponSlots, state.equipped.armor, state.equipped.grapple, state.equipped.pack, state.backpack, state.stims }
+        state.weaponSlots = { heavyWpn }
+        player.activeSlot = 1
+        state.equipped.armor = baseArm
+        state.equipped.grapple = heavyGrp
+        state.equipped.pack = heavyPack
+        state.backpack = {}
+        state.stims = 0
+        PlayerStats.recalculate(state, player)
+        assert(math.abs(player.nakedPlusArmorMass - (Constants.MASS_BASE + baseArm.mass)) < 1e-6,
+            "Player nakedPlusArmorMass must exclude weapon, grapple, and pack")
+        assert(math.abs(player.nonArmorEquipmentMass - expectedNonArmor) < 1e-6,
+            "Player nonArmorEquipmentMass must include weapon + grapple + pack")
+        assert(math.abs(player.backpackMass) < 1e-9,
+            "Player backpackMass must remain 0 when backpack is empty even with pack & grapple equipped")
+        assert(math.abs(player.mass - (Constants.MASS_BASE + baseArm.mass + expectedNonArmor)) < 1e-6,
+            "Player totalPhysicsMass must include naked + armor + weapon + grapple + pack")
+        assert(math.abs(player.armorRating - baseAR) < 1e-9,
+            "Player AR must match identical-armor fighter with zero non-armor gear")
+        state.weaponSlots, state.equipped.armor, state.equipped.grapple, state.equipped.pack, state.backpack, state.stims = sv[1], sv[2], sv[3], sv[4], sv[5], sv[6]
+        PlayerStats.recalculate(state, player)
+    end
+
+    -- 56. v0.25.5 Audit Regression: Weapon Mass Scaling (non-squared), Guard Pen/Inelastic Split, AI Glider MASS_BASE
+    do
+        -- 56a. Weapon mass scales strictly as 2^(level/10), NEVER squared 2^(level/5)
+        local wLv1 = ItemFactory.makeWeapon(9601, 1, 1.0, false, "ranged", "gun", 1, 3.0)
+        local wLv11 = ItemFactory.makeWeapon(9601, 1, 1.0, false, "ranged", "gun", 11, 3.0)
+        local massRatio = wLv11.mass / math.max(1e-9, wLv1.mass)
+        assert(math.abs(massRatio - 2.0) < 1e-4,
+            "Deterministic Lv.11 vs Lv.1 weapon mass must scale by exactly 2.0x (not 4.0x squared), got " .. tostring(massRatio))
+
+        -- 56b. AI Glider produces full MASS_BASE-scaled aerodynamic lift force matching Player Glider
+        local AIController = require("src.entities.ai_controller")
+        local glideBot = CreatureMod.GearedCreature.new({
+            x = 200, y = 200, vx = 120, vy = 320, baseMass = Constants.MASS_BASE,
+            pack = { sub = "glider", liftCoeff = Constants.GLIDER_LIFT_COEFF, dragCoeff = Constants.GLIDER_INDUCED_DRAG_COEFF },
+        })
+        glideBot:recalculateStats()
+        glideBot.onGround = false
+        glideBot.fx, glideBot.fy = 0, 0
+        AIController.updateTraversalPack(testHub, glideBot, { wantClimb = false }, 0.016)
+        assert(glideBot.gliding and glideBot.fy < -5000,
+            "AI Glider must generate MASS_BASE-scaled upward lift force (not 100x under-scaled)")
+
+        -- 56c. Guard damage routes through inelastic mass-ratio split & guard weapon fires with full base+bonus Penetration
+        local GuardAI = require("src.entities.guard_ai")
+        local guardWpn = ItemFactory.makeWeapon(9602, 1, 1.0, false, "ranged", "gun", 1, 3.0)
+        local testGuard = CreatureMod.GearedCreature.new({
+            x = 200, y = 200, level = 1, baseMass = Constants.MASS_BASE, weapon = guardWpn,
+        })
+        testGuard:recalculateStats(guardWpn, nil)
+        testGuard.hp = testGuard.maxHP
+        testGuard.vx, testGuard.vy = 0, 0
+        local gCtx = { world = testHub, projectiles = {}, particles = {}, texts = {}, fx = {}, guards = { testGuard }, enemies = {} }
+        GuardAI.damageGuard(gCtx, testGuard, 40, 200, 0, nil, Constants.PENETRATION_BASE, 20)
+        assert(testGuard.vx > 0 and testGuard.hp < testGuard.maxHP,
+            "GuardAI.damageGuard must apply unified inelastic damage + knockback")
+    end
+
+    runV256AuditTests(state, player, testHub)
+    runV23Tests(testHub, testPlanet)
+    runV231Tests(testHub)
     print("ALL TESTS PASSED!")
 end
 

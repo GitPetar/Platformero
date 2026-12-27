@@ -12,12 +12,15 @@
 -- =============================================================================
 
 local Constants = require("src.config.constants")
+local Factions = require("src.config.factions")
+local WorldGrid = require("src.world.world_grid")
 local Creatures = require("src.config.creatures")
 local Random = require("src.core.random")
 local LootTables = require("src.config.loot_tables")
 local LootBudget = require("src.items.loot_budget")
 local ItemFactory = require("src.items.item_factory")
 local CreatureMod = require("src.entities.creature")
+local AIBrain = require("src.entities.ai_brain")
 
 local GearedCreature = CreatureMod.GearedCreature
 local GearlessCreature = CreatureMod.GearlessCreature
@@ -91,6 +94,15 @@ local function spawnFromDefinition(def, x, y, level, stats, rng, opts)
     local baseAttackInterval = Constants.TARGET_HIT_INTERVAL
 
     local weapon, armor = nil, nil
+    local tags = {
+        humanoid = (def.creatureClass == "geared"),
+        canWalk = not isFlying,
+        canJump = not isFlying,
+        canFly = isFlying,
+        canCrouch = (def.creatureClass == "geared" and not isBoss),
+        isBoss = isBoss,
+    }
+    local brain = AIBrain.new(def.id)
     local enemy
     if def.creatureClass == "geared" then
         local weaponSub = resolveWeaponSub(def.weaponPref, rng)
@@ -98,6 +110,9 @@ local function spawnFromDefinition(def, x, y, level, stats, rng, opts)
         armor = ItemFactory.makeArmor(itemSeed + 17, 1, 1.0, isBoss and "heavy" or nil, level)
         enemy = GearedCreature.new({
             x = x, y = y, w = def.w or 24, h = def.h or 52,
+            faction = def.faction or Factions.ID.HOSTILE,
+            tags = tags,
+            brain = brain,
             facing = isBoss and -1 or (rng:next() < 0.5 and 1 or -1),
             level = level, stats = stats,
             weapon = weapon, armor = armor,
@@ -107,6 +122,7 @@ local function spawnFromDefinition(def, x, y, level, stats, rng, opts)
             baseEnergyRegen = baseEnergyRegen,
             baseWalkSpeed = baseWalkSpeed,
             baseJumpSpeed = baseJumpSpeed,
+            groundAccelMult = def.groundAccelMult or 1.0,
             drag = Constants.BODY_QUADRATIC_DRAG,
             linearDrag = Constants.BODY_STOKES_DRAG,
             gravityScale = isFlying and 0.0 or 1.0,
@@ -115,6 +131,9 @@ local function spawnFromDefinition(def, x, y, level, stats, rng, opts)
     else
         enemy = GearlessCreature.new({
             x = x, y = y, w = def.w or 30, h = def.h or 28,
+            faction = def.faction or Factions.ID.HOSTILE,
+            tags = tags,
+            brain = brain,
             facing = isBoss and -1 or (rng:next() < 0.5 and 1 or -1),
             level = level, stats = stats,
             baseMass = baseMass,
@@ -123,6 +142,7 @@ local function spawnFromDefinition(def, x, y, level, stats, rng, opts)
             baseEnergyRegen = baseEnergyRegen,
             baseWalkSpeed = baseWalkSpeed,
             baseJumpSpeed = baseJumpSpeed,
+            groundAccelMult = def.groundAccelMult or 1.0,
             baseAttackEnergy = baseAttackEnergy,
             baseAttackInterval = baseAttackInterval,
             drag = Constants.BODY_QUADRATIC_DRAG,
@@ -165,8 +185,8 @@ local function spawnFromDefinition(def, x, y, level, stats, rng, opts)
 end
 
 local function makeStandardEnemy(marker, distanceScale, rng)
-    local powerVariance = Constants.ENEMY_RATING_VARIANCE_MIN
-        + rng:next() * (Constants.ENEMY_RATING_VARIANCE_MAX - Constants.ENEMY_RATING_VARIANCE_MIN)
+    local powerVariance = Constants.CREATURE_RATING_VARIANCE_MIN
+        + rng:next() * (Constants.CREATURE_RATING_VARIANCE_MAX - Constants.CREATURE_RATING_VARIANCE_MIN)
     local targetPowerMult = distanceScale * powerVariance
     local level = levelFromTargetPower(targetPowerMult)
     local stats = distributeTokens(level, rng)
@@ -197,6 +217,77 @@ function EnemySpawner.populatePlanet(world, node)
     end
 
     return enemies
+end
+
+
+function EnemySpawner.spawnLandingGuards(world, node)
+    local guards = {}
+    if not world or not world.portals or #world.portals == 0 then
+        return guards
+    end
+    local startPortal = world.portals[1]
+    local distanceScale = EnemySpawner.hubDistanceScale(node)
+    local planetLevel = levelFromTargetPower(distanceScale)
+    local guardLevel = planetLevel + Constants.GUARD_LEVEL_BONUS
+    local rng = Random.new((node and node.planetSeed or 1234) + 7711)
+
+    for idx = 1, Constants.GUARD_COUNT do
+        local side = (idx % 2 == 1) and -1 or 1
+        local gx = WorldGrid.wrapPixelX(startPortal.x + side * Constants.GUARD_POST_OFFSET_X)
+        local gy = startPortal.y
+        local itemSeed = rng:int(1, 9999999)
+        local stats = distributeTokens(guardLevel, rng)
+        local weaponSub = rng:next() < 0.55 and "gun" or "laser"
+        local weapon = ItemFactory.makeWeapon(itemSeed, 1, 1.0, false, "ranged", weaponSub, guardLevel)
+        local armor = ItemFactory.makeArmor(itemSeed + 17, 1, 1.0, nil, guardLevel)
+        local grapple = ItemFactory.makeGrappleHook(itemSeed + 31, 1, 1.0, false, nil, guardLevel)
+        local pack = ItemFactory.makePack(itemSeed + 47, 1, 1.0, false, nil, guardLevel)
+
+        local guard = GearedCreature.new({
+            x = gx, y = gy, w = 24, h = 52,
+            faction = Factions.ID.CORPORATE,
+            tags = { humanoid = true, canWalk = true, canJump = true, canCrouch = true },
+            brain = AIBrain.new("guard"),
+            facing = side,
+            level = guardLevel,
+            stats = stats,
+            weapon = weapon,
+            armor = armor,
+            grapple = grapple,
+            pack = pack,
+            baseMass = Constants.MASS_BASE,
+            baseHP = Constants.HP_BASE,
+            baseEnergy = Constants.CHARGE_BASE,
+            baseEnergyRegen = Constants.CHARGE_REGEN_BASE,
+            baseWalkSpeed = Constants.WALK_SPEED_BASE,
+            baseJumpSpeed = Constants.JUMP_SPEED_BASE,
+            drag = Constants.BODY_QUADRATIC_DRAG,
+            linearDrag = Constants.BODY_STOKES_DRAG,
+            gravityScale = 1.0,
+            restitution = Constants.BODY_RESTITUTION,
+        })
+        guard:recalculateStats(weapon, armor)
+        guard.hp = guard.maxHP
+        guard.energy = guard.maxEnergy
+        guard.isGuard = true
+        guard.name = "Security Guard"
+        guard.grapple = grapple
+        guard.pack = pack
+        guard.postX = gx
+        guard.postY = gy
+        guard.leashPost = { x = gx, y = gy, range = Constants.GUARD_LEASH_RANGE }
+        guard.postFacing = side
+        guard.aimAngle = side == 1 and 0 or math.pi
+        guard.shootCd = 0.25 + rng:next() * 0.25
+        guard.shootAnimTimer = 0
+        guard.hitFlash = 0
+        guard.slowTimer = 0
+        guard.animTime = rng:next() * 6
+        guard.tint = { 0.38, 0.88, 1.0 }
+        guards[#guards + 1] = guard
+    end
+
+    return guards
 end
 
 return EnemySpawner

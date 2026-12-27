@@ -5,6 +5,9 @@ local Tiles = require("src.config.tiles")
 local Biomes = require("src.config.biomes")
 local Random = require("src.core.random")
 local WorldGrid = require("src.world.world_grid")
+local Physics = require("src.world.physics")
+local FloatingPlatforms = require("src.world.floating_platforms")
+local NavGraph = require("src.world.nav_graph")
 
 local PlanetGenerator = {}
 
@@ -28,6 +31,7 @@ local function createBaseWorld(node, biome)
         stars = {},
         lights = {},
         decor = {},
+        floatingPlatforms = {},
         spriteBatch = nil,
         lightCanvas = nil,
     }
@@ -377,6 +381,141 @@ local function buildSurfaceFlora(world, biome, rng, portal1X, portal2X, shaftPos
     end
 end
 
+
+local function buildVerticalityAndPhysicsFeatures(world, node, rng, portal1X, portal2X, shaftPositions, midY, vaultY)
+    local tilePx = world.TILE
+    local W = world.W
+
+    -- 1. Giant Trees (5 towering multi-tier canopy landmarks with hookable TREE_TRUNK, boughs & treetop chests)
+    for i = 0, 4 do
+        local tx = (62 + i * 60 + rng:int(-6, 6)) % W
+        local farFromPortals = math.abs(WorldGrid.shortestHorizontalDistance(tx * tilePx, portal1X * tilePx)) > 10 * tilePx
+            and math.abs(WorldGrid.shortestHorizontalDistance(tx * tilePx, portal2X * tilePx)) > 10 * tilePx
+        if farFromPortals then
+            local baseY = world.surfaceY[tx]
+            local treeH = rng:int(14, 20)
+            local topY = math.max(6, baseY - treeH)
+            for y = topY, baseY - 1 do
+                WorldGrid.setTile(world, tx, y, TILE_ID.TREE_TRUNK)
+                WorldGrid.setTile(world, tx + 1, y, TILE_ID.TREE_TRUNK)
+                -- Alternating canopy boughs every 4 tiles
+                if (baseY - y) % 4 == 0 then
+                    local side = (((baseY - y) / 4) % 2 == 0) and -1 or 1
+                    local bStart = side < 0 and (tx - 5) or (tx + 2)
+                    local bEnd = side < 0 and (tx - 1) or (tx + 6)
+                    WorldGrid.placeHorizontalLine(world, bStart, bEnd, y, TILE_ID.CATWALK)
+                    WorldGrid.setTile(world, side < 0 and (tx - 4) or (tx + 5), y + 1, TILE_ID.GRAPPLE_BG)
+                end
+            end
+            -- Wide treetop canopy platform + chest + aerial guardian
+            WorldGrid.placeHorizontalLine(world, tx - 4, tx + 5, topY, TILE_ID.CATWALK)
+            world.chests[#world.chests + 1] = {
+                id = "tree_" .. i,
+                x = (tx + 0.5) * tilePx,
+                y = topY * tilePx,
+                tier = node.threat + 1,
+                opened = false,
+                kind = "supply",
+            }
+            world.spawnMarkers[#world.spawnMarkers + 1] = {
+                x = (tx + 2.5) * tilePx,
+                y = (topY - 2) * tilePx,
+                kind = Creatures.pickStandard(rng, true),
+            }
+        end
+    end
+
+    -- 2. Real-Physics Floating Platforms + Updraft Thermal Vents (sky islands & aerial lanes)
+    for i = 0, 7 do
+        local pxTile = (36 + i * 38 + rng:int(-4, 4)) % W
+        local surfY = world.surfaceY[pxTile]
+        local skyY = math.max(8, surfY - rng:int(7, 13))
+        world.planetLevel = world.planetLevel or Physics.getWorldLevel(world)
+        world.planetLevelScale = world.planetLevelScale or Physics.getWorldLevelScale(world)
+        world.floatingPlatforms[#world.floatingPlatforms + 1] = FloatingPlatforms.new({
+            x = (pxTile + 0.5) * tilePx,
+            y = skyY * tilePx,
+            w = 96,
+            h = 16,
+            mass = Constants.FLOAT_PLAT_DEFAULT_MASS,
+            levelScale = world.planetLevelScale,
+        })
+        -- Hang a GRAPPLE_BG anchor above every second floating platform
+        if i % 2 == 0 and skyY >= 5 then
+            WorldGrid.setTile(world, pxTile, skyY - 3, TILE_ID.GRAPPLE_BG)
+        end
+        -- Pair every second sky platform with a rising thermal UPDRAFT column from the surface
+        if i % 2 == 1 then
+            local ventX = (pxTile + 4) % W
+            local ventSurf = world.surfaceY[ventX]
+            for vy = math.max(6, skyY - 1), ventSurf - 1 do
+                if WorldGrid.getTile(world, ventX, vy) == TILE_ID.EMPTY then
+                    WorldGrid.setTile(world, ventX, vy, TILE_ID.UPDRAFT)
+                end
+            end
+        end
+    end
+
+    -- 3. Surface & Cavern Physics Tile Features (Ice, Mag-Rail, Bouncy Walls, Gravity Wells/Walls, Brittle Rock, Tar)
+    for i = 0, 3 do
+        local baseX = (14 + i * 76) % W
+        local sy = world.surfaceY[baseX]
+        -- Ice skating strip on surface
+        for ox = 0, 6 do
+            local ix = (baseX + ox) % W
+            local isy = world.surfaceY[ix]
+            if WorldGrid.getTile(world, ix, isy) == TILE_ID.TURF then
+                WorldGrid.setTile(world, ix, isy, TILE_ID.ICE)
+            end
+        end
+        -- Mag-Rail launch strip nearby
+        local mx = (baseX + 20) % W
+        for ox = 0, 5 do
+            local rx = (mx + ox) % W
+            local rsy = world.surfaceY[rx]
+            if WorldGrid.getTile(world, rx, rsy) == TILE_ID.TURF then
+                WorldGrid.setTile(world, rx, rsy, TILE_ID.MAG_RAIL)
+            end
+        end
+        -- Bouncy Wall bumper tower + grapple anchor overhead
+        local bx = (baseX + 34) % W
+        local bsy = world.surfaceY[bx]
+        for by = bsy - 3, bsy - 1 do
+            WorldGrid.setTile(world, bx, by, TILE_ID.BOUNCY_WALL)
+        end
+        WorldGrid.setTile(world, bx, bsy - 7, TILE_ID.GRAPPLE_BG)
+
+        -- Gravity Push & Pull anomaly pair (wall + background field)
+        local gx = (baseX + 48) % W
+        local gsy = world.surfaceY[gx]
+        WorldGrid.setTile(world, gx, gsy - 4, (i % 2 == 0) and TILE_ID.GRAV_PULL_BG or TILE_ID.GRAV_PUSH_BG)
+        WorldGrid.setTile(world, (gx + 3) % W, gsy - 2, (i % 2 == 0) and TILE_ID.GRAV_PUSH_WALL or TILE_ID.GRAV_PULL_WALL)
+    end
+
+    -- 4. Cavern Grapple Ceiling Anchors, Brittle Rock Secret Pockets, and Shaft Tar Crash Pads
+    for tx = 0, W - 1, 10 do
+        for ty = midY - 6, midY + 4 do
+            if WorldGrid.getTile(world, tx, ty) == TILE_ID.EMPTY and WorldGrid.isSolid(world, tx, ty - 1) then
+                WorldGrid.setTile(world, tx, ty, TILE_ID.GRAPPLE_BG)
+                break
+            end
+        end
+    end
+
+    for i, sx in ipairs(shaftPositions) do
+        -- Viscous Tar brake pad at the bottom of shafts
+        local padY = vaultY + 6
+        if WorldGrid.getTile(world, sx, padY) == TILE_ID.EMPTY then
+            WorldGrid.setTile(world, sx, padY, TILE_ID.TAR)
+        end
+        -- Brittle Rock destructible wall pocket off the shaft mid-level
+        local brX = (sx + 4) % W
+        local brY = midY
+        WorldGrid.setTile(world, brX, brY, TILE_ID.BRITTLE_ROCK)
+        WorldGrid.setTile(world, brX, brY - 1, TILE_ID.BRITTLE_ROCK)
+    end
+end
+
 function PlanetGenerator.generate(node, assets)
     local rng = Random.new(node.planetSeed)
     local biome = Biomes.LIST[node.biomeIdx] or Biomes.LIST[1]
@@ -399,9 +538,11 @@ function PlanetGenerator.generate(node, assets)
     buildMidCaverns(world, node, biome, rng, phase1, phase2, midY)
     local bossFloorY = buildDeepVaultAndBossArena(world, node, biome, vaultY)
     buildVerticalShafts(world, shaftPositions, vaultY)
+    buildVerticalityAndPhysicsFeatures(world, node, rng, portal1X, portal2X, shaftPositions, midY, vaultY)
     populateChestsAndSpawns(world, node, rng, midY, bossFloorY, portal1X)
     buildSurfaceFlora(world, biome, rng, portal1X, portal2X, shaftPositions)
 
+    world.navGraph = NavGraph.build(world)
     WorldGrid.attachGraphicsCaches(world, assets)
     return world
 end

@@ -8,7 +8,7 @@ local Constants = require("src.config.constants")
 
 local LootTables = {}
 
-LootTables.ENEMY_PROFILES = {
+LootTables.CREATURE_PROFILES = {
     stalker = {
         lootPct = 0.25,
         maxGearDrops = 1,
@@ -81,12 +81,12 @@ LootTables.GEAR_CATEGORY_WEIGHTS = {
 
 function LootTables.forEnemy(enemy)
     if enemy and enemy.isOmega then
-        return LootTables.ENEMY_PROFILES.boss
+        return LootTables.CREATURE_PROFILES.boss
     elseif enemy and enemy.isBoss then
-        return LootTables.ENEMY_PROFILES.guardian
+        return LootTables.CREATURE_PROFILES.guardian
     end
     local kind = enemy and enemy.kind or "raider"
-    return LootTables.ENEMY_PROFILES[kind] or LootTables.ENEMY_PROFILES.raider
+    return LootTables.CREATURE_PROFILES[kind] or LootTables.CREATURE_PROFILES.raider
 end
 
 function LootTables.forChest(chestKind)

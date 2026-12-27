@@ -20,6 +20,9 @@ local function fallbackTileColor(biome, tileId)
     elseif tileId == TILE_ID.STAIR_R or tileId == TILE_ID.STAIR_L then return biome.metal
     elseif tileId == TILE_ID.WINDOW then return biome.window or biome.crystal
     elseif tileId == TILE_ID.DOOR_CLOSED or tileId == TILE_ID.DOOR_OPEN then return biome.door or biome.metal
+    else
+        local def = Tiles.getDef(tileId)
+        if def and def.fallbackColor then return def.fallbackColor end
     end
     return { 1, 1, 1 }
 end
@@ -203,6 +206,14 @@ local function pickAutotileSlotAndTint(world, auto, tileId, tileX, tileY, biomeM
     elseif tileId == TILE_ID.STAIR_R or tileId == TILE_ID.STAIR_L or tileId == TILE_ID.WINDOW then
         local tint = tileId == TILE_ID.WINDOW and fallbackTileColor(world.biome, tileId) or { 1, 1, 1 }
         return tileId, tint
+    elseif Tiles.ATLAS_SLOT[tileId] then
+        local slot = Tiles.ATLAS_SLOT[tileId]
+        if tileId == TILE_ID.GRAV_PULL_BG or tileId == TILE_ID.GRAV_PUSH_BG
+            or tileId == TILE_ID.GRAV_PULL_WALL or tileId == TILE_ID.GRAV_PUSH_WALL
+            or tileId == TILE_ID.UPDRAFT or tileId == TILE_ID.MAG_RAIL then
+            return slot, { pulse, pulse, pulse }
+        end
+        return slot, { 1, 1, 1 }
     end
 
     return tileId, biomeMul

@@ -7,6 +7,7 @@
 -- =============================================================================
 
 local Constants = require("src.config.constants")
+local Factions = require("src.config.factions")
 local AssetLoader = require("src.assets.asset_loader")
 local Effects = require("src.entities.effects")
 local Inventory = require("src.items.inventory")
@@ -32,17 +33,27 @@ function PlayerStats.recalculate(gameState, player)
     player.stats = gameState.stats
     player.weapon = PlayerStats.activeWeapon(gameState, player)
     player.armor = gameState.equipped and gameState.equipped.armor or nil
+    -- Every carried item has real weight:
+    --   1. backpackMass = all backpack items + all carried Health Stims (STIM_MASS each).
+    --   2. nonArmorEquipmentMass = active weapon + holstered hotbar weapons + pack + grapple.
+    --   3. ONLY nakedPlusArmorMass (baseMass + equipped armor) counts toward Armor Rating (AR).
     local backpackMass = Inventory.backpackMass(gameState)
-    player:recalculateStats(player.weapon, player.armor, backpackMass)
+    local holsteredWeaponsMass = Inventory.inactiveWeaponSlotsMass(gameState, player.activeSlot)
+    local equippedPackMass = (gameState.equipped and gameState.equipped.pack and gameState.equipped.pack.mass) or 0
+    local equippedGrappleMass = (gameState.equipped and gameState.equipped.grapple and gameState.equipped.grapple.mass) or 0
+    local extraNonArmorMass = holsteredWeaponsMass + equippedPackMass + equippedGrappleMass
+    player:recalculateStats(player.weapon, player.armor, backpackMass, extraNonArmorMass)
 end
 
 function PlayerStats.newPlayer(gameState)
     local player = GearedCreature.new({
         isPlayer = true,
+        faction = Factions.ID.CORPORATE,
+        tags = { humanoid = true, canWalk = true, canJump = true, canCrouch = true },
         level = gameState.level or 1,
         stats = gameState.stats,
         w = 24,
-        h = Constants.PLAYER_STANDING_HEIGHT,
+        h = Constants.HUMANOID_STANDING_HEIGHT,
         baseMass = Constants.MASS_BASE,
         baseHP = Constants.HP_BASE,
         baseEnergy = Constants.CHARGE_BASE,

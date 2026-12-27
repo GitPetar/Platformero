@@ -73,7 +73,17 @@ function PlayerRenderer.draw(player, gameState, assets, screenX, screenY, aimAng
         weapon = weapon,
     })
 
-    local flashing = player.invuln > 0 and (math.floor(player.invuln * 18) % 2 == 0)
+    local flashing = (player.hitFlash or 0) > 0
+    if player.gliding then
+        love.graphics.setColor(0.28, 0.88, 1.0, 0.85)
+        love.graphics.polygon("fill", screenX - 30, screenY - 58, screenX, screenY - 72, screenX + 30, screenY - 58, screenX, screenY - 62)
+        love.graphics.setColor(0.85, 0.98, 1.0, 0.95)
+        love.graphics.line(screenX - 18, screenY - 60, screenX - 4, screenY - 38)
+        love.graphics.line(screenX + 18, screenY - 60, screenX + 4, screenY - 38)
+    elseif player.jetpacking then
+        love.graphics.setColor(1.0, 0.60, 0.18, 0.88)
+        love.graphics.polygon("fill", screenX - player.facing * 8 - 5, screenY - 14, screenX - player.facing * 8 + 5, screenY - 14, screenX - player.facing * 8, screenY + 8)
+    end
     SkeletonRenderer.drawHumanoid(pose, "player", {
         alpha = flashing and 0.72 or 1.0,
         tint = flashing and { 1.0, 0.48, 0.48 } or nil,

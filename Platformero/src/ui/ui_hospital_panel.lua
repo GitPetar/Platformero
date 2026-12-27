@@ -39,6 +39,7 @@ function UIHospitalPanel.drawDebtControls(session, x, y, includeStimButton)
             if state.pixels >= Constants.STIM_COST then
                 state.pixels = state.pixels - Constants.STIM_COST
                 state.stims = state.stims + 1
+                PlayerStats.recalculate(state, session.player) -- bought stims immediately add carry weight
                 AssetLoader.playSound(session.assets, "cash")
                 session:save()
             else

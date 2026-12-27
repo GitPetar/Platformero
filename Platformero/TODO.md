@@ -1,5 +1,79 @@
 # TODO
 
+## Completed (v0.25.0–v0.25.13) — Neural Lab, Gear/Grapple Randomization, AR Mass Separation, Physics Scaling & Full Creature Symmetry
+- [x] **Zero Player Invulnerability, Zero `PLAYER_*` Constants & Magic-Number Sweep (`v0.25.8`)**: Stripped all post-hit Player `invuln`, isolated `hazardCooldown` so spikes never block bullets, unified `Creature:tickTimers(dt)`, and removed artificial `COLLISION_DAMAGE_COOLDOWN` (`v0.25.9`) so every real kinetic impact registers, replaced all `PLAYER_*` / `ENEMY_*_ACCEL` constants with universal `CREATURE_*` / `HUMANOID_*` constants + justified `groundAccelMult` in `creatures.lua`, and hoisted core combat/movement magic numbers into `constants.lua`.
+- [x] **Universal Creature Hazard Symmetry & Weighted Inventory (`v0.25.7`)**: Unified full-AABB hazard overlap + canonical `Creature:applyHazardContact` across Player, Enemies (ground/flying/Omega boss), Guards, and Neural Lab fighters; added Guard fall/wall/ceiling collision damage; weighted Health Stims (`0.5 kg` each) and inactive hotbar weapon slots in carried physics mass (zero AR inflation).
+- [x] **Mass-Aware Drag, Pack/Tile/Hazard Exponential Scaling & Swap Fix (`v0.25.6`)**: Scaled Jetpack/Glider with `2^(L/10)`, made projectile & point-body drag obey `a = F_drag / mass`, scaled hazards/gravity-tiles/updrafts/tar/mag-rails/brittle-rock/floating-platforms exponentially with planet level, fixed weapon-swap mass recalc bug, extracted shared `Physics.applyGliderAerodynamics`, and added unambiguous item stat aliases.
+- [x] **Deep Recurrent Neural AI Lab (`v0.25.0–v0.25.1`)**: Pure LuaJIT FFI GRU network (`48 -> 64 -> 64 GRU -> 9`, `28,489` params) + OpenAI ES trainer (`--train`, `--watch`, `[F8]` live toggle) + Anti-Stuck & Smart Flying Probe overhaul.
+- [x] **Gear Stat Randomization & Neural Domain Randomization (`v0.25.2`)**: Fixed `armorQuality` & `penetration` per level; level-scaled + randomized `armor.mass`, `weapon.energy` (divided by `firingRate`), `weapon.projMass`, and `weapon`/`grapple`/`pack` mass; randomized `weapon.firingRate`; paired per-seed Neural Lab gear randomization.
+- [x] **AI Recovery Scaling & Grapple Length-vs-Pull Tradeoff (`v0.25.3`)**: AI recovery animation scales with `weapon.rate`; grapple `range` strictly randomized (no level scaling); `pullForce`/`pullSpeed` scale with level divided by length ratio; `swingForce` scales with level (`2^(level/10)`).
+- [x] **Strict AR Mass Separation (`v0.25.4`)**: Renamed mass variables unambiguously (`nakedPlusArmorMass`, `nonArmorEquipmentMass`, `backpackMass`, `totalPhysicsMass`); guaranteed weapon/grapple/pack/backpack mass NEVER inflates `AR`.
+- [x] **Codebase Audit, Bug Fixes & Speedups (`v0.25.5`)**: Fixed weapon mass double-scaling (`2^(L/5)` -> `2^(L/10)`), fixed AI glider 100× under-powered lift/drag, fixed guard & Neural Lab penetration/crit/recoil/drag bugs, optimized `projectiles.lua`, removed 4 dead root monolith files, and synced `Alignment.md`, `Bugs.md`, `Changelog.md`, and `TODO.md`.
+
+- [x] **Unified Creature Horizontal Motor, Universal Recoil & Raider 1:1 Parity (`v0.25.10`)**: Extracted shared `Physics.applyCreatureHorizontalMotor` (giving AI identical air-slingshot conservation & `recoilLockTimer` sliding), added universal `Creature:applyRecoilImpulse` across Player/Enemies/Omega Boss/Guards/Neural Lab, fixed Guard & NN `PROJECTILE_INHERIT_VELOCITY`, and set Raider `walkSpeedMult = 1.0`.
+
+- [x] **60-FPS Contact-Damage Fix, Piercing Parity & Dead-Import Cleanup (`v0.25.11`)**: Gated melee contact bites to melee creatures with `attackCd` + Charge spending, added `proj.pierce` parity to `checkHitPlayer`, hoisted `RAM_MIN_CLOSING_SPEED`, and removed all 4 unused `require` imports.
+
+- [x] **Zero `ENEMY_*` Constants & Hostile Guard/Enemy Body Collision Parity (`v0.25.12`)**: Dropped `ENEMY_PROJ_MASS`, renamed all `ENEMY_*` / `AI_ENEMY_*` constants to `CREATURE_*` / `AI_CREATURE_*`, and unified hostile body collisions & melee biting across Player and Hub Guards.
+
+- [x] **World-Scale Cache, Exact Platform Bounce Impulse & Hub Collision Parity (`v0.25.13`)**: Cached `Physics.getWorldLevelScale`, optimized `FloatingPlatforms` loops + exact Newton's 3rd Law bounce impulse, removed Player-only Hub collision immunity and magic `/ 360`.
+
+## Completed (v0.25.14–v0.26.8) — Ballistics Calibration, Non-Overhead Cushioning, `creature_ai` Rename & S-Tier Neural Lab
+- [x] **Ballistics Calibration & Non-Overhead Collision Cushioning (`v0.25.15–v0.25.16`)**: Calibrated `JOULES_PER_CHARGE = 750000`, `DAMAGE_PER_JOULE = 0.000003`, `BALLISTIC_MASS = 27`, `LASER_MASS = 30`, and drag so ballistic slugs arc ~978 px; cushioned all non-overhead impacts (floors, walls, side rams) via `Creature:getCollisionCushionSpeed()` while keeping overhead ceiling slams and head stomps un-cushioned.
+- [x] **Player == Creature Rename & Zero Drift (`v0.26.3`, `v0.26.7`)**: Renamed `enemy_ai.lua` -> `creature_ai.lua` (`CreatureAI.damageCreature`), `LootTables.ENEMY_PROFILES` -> `CREATURE_PROFILES`, and `damageEnemyFn` -> `damageCreatureFn`; verified 0 stale `PLAYER_*`/`ENEMY_*`/`enemy_ai`/`damageEnemy` references across `src/`.
+- [x] **1920×1080 Fair Vision, Residual GRU & S-Tier Patch-Proof ML (`v0.26.0–v0.26.8`)**: Upgraded to `72 -> 48 tanh -> 32 GRU + 72->9 Residual Skip -> 9` (`12,225` params, AdamW, paired Box-Muller, O(1) raycast LUT, Multi-Arena L/R-balanced CRN), competence-gated auto-annealing rewards (closest-approach aiming funnel, PBRS hunting >500 px, capped air+ground tiles, effective grapple displacement, adaptive `-400 -> -800` death penalty), 6-arena held-out validation, Stage 3 Hall-of-Fame League Self-Play, fixed Neural Lab `canCrouch` + 2× Charge regen + `[F8]` sight parity, and hoisted all ML magic numbers.
+
+## Open Design / Logic Review Items (Deferred by Request)
+- [ ] **Jetpacks Paused**: Decide later whether to keep (and unify fuel pool) or remove Jetpacks.
+- [ ] **Loaner Gear Redesign**: Rethink loaner items from scratch later.
+
+## Creature AI Architecture & Roadmap (Shallow Composition + 1 Shared 4-Stage Brain)
+Design principles:
+- **Composition over deep inheritance**: Keep `Creature -> GearedCreature / GearlessCreature` flat; describe capabilities via **tags** (`humanoid`, `canWalk`, `canJump`, `canFly`, `canCrouch`, `immovable`, `isBoss`) and **components** (`brain`, `weapon`, `grapple`, `pack`, `leashPost`). Keep tiles as flyweight `TileDef` + flat byte grid.
+- **One shared brain for all creatures**: `Sensors -> Memory -> Decision Maker -> Virtual Controller (Actuators)`, parameterized by personality weights & capability tags rather than per-species AI scripts.
+
+### AI Chunk 1 (v0.24.0) — Tags, Components, Unified Perception, Ballistic Aim & Terrain Feelers
+- [x] Add capability `tags` and `brain` / `leashPost` components across `creature.lua`, `player_stats.lua`, and `enemy_spawner.lua` (enemies & landing-pad guards).
+- [x] Create `src/entities/ai_perception.lua`: stepped tile-grid Line-of-Sight (LOS) raycast, unified `Factions.isHostile` target acquisition (`player` + `guards` + `enemies`), 2-iteration Newtonian velocity-lead & gravity-arc ballistic aim solver, physics-derived ground terrain feelers (clearable wall height from `jumpVel^2/(2g)`, hazards, cliffs, catwalks), and 4-way flying obstacle avoidance.
+- [x] Create `src/entities/ai_brain.lua`: shared Brain component with archetype personality profiles, short-term target & attacker threat memory, and soft behavioral ally separation (prevents same-faction stacking).
+- [x] Wire Chunk 1 into `enemy_ai.lua`, `guard_ai.lua`, and `projectiles.lua` so enemies and guards mutually detect and fight each other, respect LOS, lead shots, navigate walls/hazards/catwalks, and flank without stacking.
+
+### AI Chunk 2 (v0.24.1) — Utility Decision Maker & Tactical State Machine
+- [x] Replace ad-hoc chase/patrol branches with scored Utility Goals (`ENGAGE`, `REPOSITION_FOR_LOS`, `INVESTIGATE_LAST_SEEN`, `RECHARGE_COVER`, `HOLD_POST`, `PATROL`) using per-profile weights (`aggression`, `caution`, `preferredRange`, `leashWeight`) and hysteresis (`AI_STATE_SWITCH_BONUS`).
+- [x] Make creatures actively investigate `lastSeenX/Y` for `AI_MEMORY_DURATION` when LOS breaks and back off / hold fire while Charge is low (`AI_LOW_CHARGE_RATIO` -> `AI_RECHARGE_RESUME_RATIO`).
+
+### AI Chunk 3 (v0.24.2) — Unified Virtual Controller (Actuators), Crouch & Readable Telegraphs
+- [x] Route all AI movement/combat through a single player-equivalent virtual input struct (`src/entities/ai_controller.lua`: `moveDir`, `jump`, `crouch`, `dropThrough`, `aimAngle`, `fire`) so AI obeys 100% of player Newtonian physics.
+- [x] Add visible pre-shot attack windup (`AI_WINDUP_SCALE`, `AI_MIN_WINDUP` + muzzle telegraph glint in `world_objects_renderer.lua`) and tactical crouching (bracing heavy recoil & ducking incoming head-level shots) for humanoid Raiders & Guards.
+
+### AI Chunk 4 (v0.24.3) — Gear-Using AI (Grapple, Jetpack, Glider) & Archetype Signatures
+- [x] Let pack-equipped humanoids fire Clutch Jetpack bursts to recover from lethal falls/knockback or scale high ledges, deploy Aero Glider lift on hard descents, and let grapple-equipped Guards/Raiders winch-climb anchors/ledges via `actor.tether`.
+- [x] Add Stalker coiled ballistic pounce telegraph (`AI_POUNCE_WINDUP`), Probe vertical incoming-shot dodging (`AIController.senseFlyingThreatDodge`), and Boss phase-aware utility scaling.
+
+### AI Chunk 5 (v0.24.4) — Platform Navigation Graph (Vertical Hunting)
+- [x] Pre-bake lightweight platform nodes + jump/drop/drop_through/grapple links per planet chunk (`src/world/nav_graph.lua`) and integrate bounded A* vertical routing into `AIController.followNavPath`, `enemy_ai.lua`, and `guard_ai.lua` so creatures hunt across Giant Trees, Floating Platforms, and caverns.
+
+
+## Completed (v0.23.0) — Fun, Physics Tiles, Grapple Overhaul & Verticality
+### Phase 1: Tile Class Registry & New Physics Tiles
+- [x] Refactor `src/config/tiles.lua` into structured `TileDef` classes (`SolidTile`, `PlatformTile`, `BackgroundTile`, `FieldTile`) preserving full backward compatibility (`Tiles.ID`, `Tiles.IS_SOLID`, `Tiles.RESTITUTION`).
+- [x] Add new physics tiles: `BOUNCY_WALL` (`e = 1.0`), `ICE` (low friction), `GRAPPLE_BG` (hookable background), `GRAV_PULL_BG` & `GRAV_PUSH_BG`, `GRAV_PULL_WALL` & `GRAV_PUSH_WALL`, `UPDRAFT` (thermal wind vent), `BRITTLE_ROCK` (energy-fracture breakable rock), `MAG_RAIL` (tangential accelerator), `TAR` (viscous brake pad), `TREE_TRUNK` (hookable giant tree trunk).
+- [x] Add procedural pixel-art atlas slots (`128..139`) in `src/assets/tile_atlas.lua` and rendering in `src/world/world_renderer.lua`.
+- [x] Wire tile friction, gravity push/pull fields, updraft wind, tar drag, mag-rail boost, and kinetic brittle-rock shattering into `src/world/physics.lua`, `src/player/player_movement.lua`, and `src/entities/projectiles.lua`.
+
+### Phase 2: Grapple Overhaul, Active Jump-Bounce, Wall-Kick & Leg-Damped Stomp
+- [x] Overhaul `src/player/grappling_hook.lua`: hold `[F]` / Middle Mouse to extend, release to start retraction; latch solid walls on impact; latch platforms & `GRAPPLE_BG`/`TREE_TRUNK` on retraction; support two-body enemy grapple tether.
+- [x] Add Hold-Jump Active Bounce in `src/world/physics.lua`: holding Jump on floor/catwalk bounce injects exact Jump Work ($W_{\text{jump}} = \frac{1}{2} m v_{\text{jump}}^2$) into upward rebound KE ($v_y' = -\sqrt{(e v)^2 + v_{\text{jump}}^2}$).
+- [x] Add Wall-Kick in `src/player/player_movement.lua`: jumping off a wall in mid-air injects Jump Work along wall normal + upward.
+- [x] Fix Leg-Damped Enemy Stomping in `src/entities/enemy_ai.lua`: downward feet-first stomp applies `safeLand` to player (legs absorb impact) while enemy takes full `safeSpeed = 0` damage; holding Jump on stomp vaults player upward and drives enemy down by Newton's 3rd Law.
+
+### Phase 3: Vertical World, Real-Physics Floating Platforms, Jetpacks, Gliders & UI
+- [x] Create `src/world/floating_platforms.lua`: real-physics rigid-body floating platforms (`mass`, spring-buoyancy $F = k(y_0 - y) - c v_y$, Newton's 3rd Law landing weight, jump-off recoil, projectile momentum transfer) and render in `world_objects_renderer.lua`.
+- [x] Add `pack` equipment slot (`Jetpack` burning Ship Jump Fuel LY for real upward thrust $F/m$; `Glider` with real 2D aerodynamic lift & induced drag $F_{\text{lift}} \propto C_L v^2$, synergizing with `UPDRAFT` vents) across `items_data.lua`, `item_factory.lua`, `inventory.lua`, `game_state.lua`, `ui_cargo_panel.lua`, `ui_depot_panel.lua`, `ui_planet_hud.lua`, `player_movement.lua`, `player_renderer.lua`.
+- [x] Upgrade `src/world/planet_generator.lua`: Giant Trees (`TREE_TRUNK` + branching canopy + treetop chests), Floating Isles with real-physics Floating Platforms, Updraft Vents, Bouncy Wall shafts, Ice patches, Gravity Push/Pull anomalies, Brittle Rock secret pockets, Mag-Rails, Tar crash pads, and `GRAPPLE_BG` anchor rails.
+- [x] Add scrollable unlimited Backpack in `src/ui/ui_cargo_panel.lua` + `main.lua` (`wheelmoved` + Prev/Next buttons).
+- [x] Add comprehensive unit tests in `src/game/smoke_and_tests.lua` covering every single new feature, run full verification (`0` syntax errors, `0` global writes, `ALL TESTS PASSED!`), update all docs, and package `Platformero_Build_v0.23.0.zip`.
+
 ## Completed (v0.16.0)
 - [x] Uncoupled creature & weapon PNGs and built pure mathematical 2-bone IK `src/assets/skeleton_rig.lua` + vector `src/entities/skeleton_renderer.lua` (Player, Hub NPCs, Raiders, Guardians, Stalkers, Drones, Sovereign Architect Boss, all weapon archetypes).
 - [x] Implemented `2^(1/10)` Gear Levels (`[Lv.X]` UI badges everywhere), `ArmorMass = ARMOR_SLOT_MASS * Random(1, 5) * P_item^0.25`, and `EnergyCostPerShot = WEAPON_BASE_ENERGY_DRAW * P_item^0.25 * Random(1, 5) / FiringRate`.
@@ -83,7 +157,6 @@
 - [x] Full Keybind Remapping (`src/core/keybinds.lua`, `src/ui/ui_keybinds_panel.lua`), live Physics Telemetry HUD, grapple range ring & anchor reticle, **WALL SLAM!** bonus damage, screen shake, afterimages, layered weapons, and glowing trails.
 
 ## Future Ideas
-- [ ] Weapon mass / bulk trade-offs (heavier weapons adding minor mass/inertia or slower swap vs higher projectile mass & wall-slam force).
 - [ ] Planet-specific gravity modifiers (`gravityOverride` directly supported by unified `Physics.step()`).
 - [ ] Destructible physics crates & explosive barrels in planet caverns and vaults.
 - [ ] Optional grapple hook upgradeable winch perks (pulling lightweight enemies or loot canisters using the same `body.tether` constraint!).

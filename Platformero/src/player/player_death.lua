@@ -8,6 +8,17 @@ local GrapplingHook = require("src.player.grappling_hook")
 local PlayerDeath = {}
 
 function PlayerDeath.handleDeath(gameState, player, onDeathCallback, assets)
+    if gameState and gameState.isTestArena then
+        GrapplingHook.reset(player)
+        player.hp = player.maxHP
+        player.energy = player.maxEnergy
+        player.vx = 0
+        player.vy = 0
+        AssetLoader.playSound(assets, "portal")
+        local report = { isTestArena = true }
+        if onDeathCallback then onDeathCallback(report) end
+        return report
+    end
     local currentNode = GalaxyMap.getNodeByKey(gameState.seed, gameState.currentNodeKey)
     local nearestHub, distanceLY = GalaxyMap.nearestHub(gameState.seed, currentNode.x, currentNode.y)
     local medicalBill = Constants.MEDICAL_BILL_FLAT
@@ -26,8 +37,8 @@ function PlayerDeath.handleDeath(gameState, player, onDeathCallback, assets)
         if not item or item.isLoaner then
             return -- Loaner gear automatically returns to the Hub Armory
         end
-        local halfValue = math.floor((item.value or 40) * 0.50)
-        local deliveryFee = math.ceil(distanceLY * 3.5 * (item.bulk or 1))
+        local halfValue = math.floor((item.value or 40) * Constants.IMPOUND_VALUE_RATIO)
+        local deliveryFee = math.ceil(distanceLY * Constants.IMPOUND_DELIVERY_PER_LY_BULK * (item.bulk or 1))
         gameState.impound[#gameState.impound + 1] = {
             item = item,
             originName = currentNode.name,
@@ -44,7 +55,7 @@ function PlayerDeath.handleDeath(gameState, player, onDeathCallback, assets)
         gameState.weaponSlots[slotIndex] = nil
     end
 
-    for _, slotName in ipairs({ "armor", "grapple" }) do
+    for _, slotName in ipairs({ "armor", "grapple", "pack" }) do
         impoundItem(gameState.equipped[slotName])
         gameState.equipped[slotName] = nil
     end
@@ -69,7 +80,6 @@ function PlayerDeath.handleDeath(gameState, player, onDeathCallback, assets)
     player.activeSlot = 1
     player.swapTimer = 0
     player.pendingSlot = nil
-    player.invuln = 1.0
 
     local report = {
         hubName = nearestHub.name,

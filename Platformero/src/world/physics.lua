@@ -13,6 +13,7 @@
 -- =============================================================================
 
 local Constants = require("src.config.constants")
+local Factions = require("src.config.factions")
 local Formulas = require("src.config.formulas")
 local Tiles = require("src.config.tiles")
 local WorldGrid = require("src.world.world_grid")
@@ -56,6 +57,9 @@ end
 function Physics.combineRestitution(e1, e2)
     local a = clamp(safeNum(e1, 0), 0, 1)
     local b = clamp(safeNum(e2, 0), 0, 1)
+    if a >= 1.0 or b >= 1.0 then
+        return 1.0
+    end
     if a <= 0 or b <= 0 then
         return 0
     end
@@ -113,6 +117,7 @@ end
 --   Returns (impulseMag, closingSpeed) if bodies were approaching, else (0, 0).
 function Physics.resolvePairCollision(bodyA, bodyB, nx, ny, restitution)
     if not bodyA or not bodyB then return 0, 0 end
+    if not Factions.canCollide(bodyA, bodyB) then return 0, 0 end
     local nLen = math.sqrt(safeNum(nx, 0) ^ 2 + safeNum(ny, 0) ^ 2)
     if nLen < 1e-6 then
         nx, ny = 1, 0
@@ -166,6 +171,50 @@ function Physics.applyGroundFriction(body, frictionDecel, dt)
     end
 end
 
+-- Universal horizontal locomotion motor shared identically by Player, Raiders, Stalkers,
+-- Guards, and Neural Lab fighters (Player == Creature policy):
+--   - Grounded + recoilLockTimer > 0: yields motor to crouch-braced ground friction so heavy recoil visibly slides.
+--   - Grounded: accelerates via CREATURE_GROUND_ACCEL * groundAccelMult * motorMassRatio * surfaceFriction,
+--     and brakes via CREATURE_GROUND_FRICTION * crouchBraceMult when above maxMoveSpeed or stopping.
+--   - Airborne: steers via CREATURE_AIR_ACCEL / CREATURE_AIR_BRAKE, and ALWAYS conserves high-speed
+--     slingshot velocity (|vx| >= maxMoveSpeed) when pushing in the same direction!
+function Physics.applyCreatureHorizontalMotor(body, moveDir, maxMoveSpeed, dt, sepVx)
+    local massRatio = body.motorMassRatio or (((body.baseMass or Constants.MASS_BASE) * math.sqrt(body.strengthMult or 1.0)) / Physics.getMass(body))
+    local isCrouching = body.crouching and body.onGround
+    local crouchBraceMult = isCrouching and Constants.HUMANOID_CROUCH_BRACING_MULT or 1.0
+    local surfFriction = body.groundFriction or 1.0
+    local dir = moveDir or 0
+    local speedCap = math.max(0, maxMoveSpeed or body.speed or Constants.WALK_SPEED_BASE)
+    local sep = sepVx or 0
+
+    if body.onGround then
+        if (body.recoilLockTimer or 0) > 0 then
+            Physics.applyGroundFriction(body, Constants.CREATURE_GROUND_FRICTION * massRatio * crouchBraceMult * surfFriction, dt)
+        elseif dir ~= 0 or math.abs(sep) > 2 then
+            local targetVx = dir * speedCap + sep
+            local accel = (math.abs(body.vx or 0) > math.abs(targetVx) and (body.vx * targetVx) > 0)
+                and (Constants.CREATURE_GROUND_FRICTION * massRatio * crouchBraceMult * surfFriction)
+                or (Constants.CREATURE_GROUND_ACCEL * (body.groundAccelMult or 1.0) * massRatio * math.max(Constants.MIN_SURFACE_ACCEL_MULT, surfFriction))
+            Physics.accelerateTowardsX(body, targetVx, accel, dt)
+        else
+            Physics.applyGroundFriction(body, Constants.CREATURE_GROUND_FRICTION * massRatio * crouchBraceMult * surfFriction, dt)
+        end
+    else
+        if dir ~= 0 then
+            local vx = body.vx or 0
+            local pushingSameDir = (vx * dir) > 0
+            if pushingSameDir and math.abs(vx) >= speedCap then
+                -- Conserve higher mid-air momentum (grapple slingshots, explosions, knockback)!
+            else
+                local baseAccel = pushingSameDir and Constants.CREATURE_AIR_ACCEL or Constants.CREATURE_AIR_BRAKE
+                Physics.accelerateTowardsX(body, dir * speedCap + sep, baseAccel * massRatio, dt)
+            end
+        elseif math.abs(sep) > 2 then
+            Physics.accelerateTowardsX(body, sep, Constants.CREATURE_AIR_ACCEL * massRatio, dt)
+        end
+    end
+end
+
 -- -----------------------------------------------------------------------------
 -- 3. Force Integration (Gravity + Implicit Linear & Quadratic Air Drag)
 -- -----------------------------------------------------------------------------
@@ -185,7 +234,7 @@ function Physics.integrateForces(body, dt, gravityOverride)
     body.fy = 0
 
     -- 2. Mass-scaled aerodynamic drag: F_drag = k1*v + k2*v^2 => a_drag = F_drag / m.
-    --    At PLAYER_MASS (75 kg) dragMassScale == 1.0; heavier bodies carry greater inertia.
+    --    At MASS_BASE (75 kg) dragMassScale == 1.0; heavier bodies carry greater inertia.
     local dragCoeff = body.drag
     local linearDrag = body.linearDrag
     if dragCoeff > 0 or linearDrag > 0 then
@@ -209,6 +258,11 @@ local function solveTetherConstraint(body, dt)
     local tether = body.tether
     if not tether then return end
 
+    local target = tether.targetBody
+    if target then
+        tether.anchorX = target.x
+        tether.anchorY = target.y - (target.h or 32) * 0.5
+    end
     local offsetY = tether.offsetY or 0
     local attachX = body.x
     local attachY = body.y + offsetY
@@ -239,43 +293,62 @@ local function solveTetherConstraint(body, dt)
     local nx = outX / dist
     local ny = outY / dist
 
-    -- Apply optional tangential swing pump force along perpendicular to rope (F = m * a).
+    -- Apply tangential pendulum swing pump ONLY when airborne, taut, and hanging below the anchor (ny > MIN_NY).
+    -- Never fires while grounded or on a slack/horizontal rope!
     local pumpForce = safeNum(tether.tangentialForce, 0)
-    if pumpForce ~= 0 then
+    tether.tangentialForce = 0
+    local isTautNow = dist >= tether.length - Constants.GRAPPLE_TAUT_SLACK_MARGIN
+    if pumpForce ~= 0 and not body.onGround and isTautNow and ny > Constants.GRAPPLE_PENDULUM_MIN_NY then
         local tx, ty = ny, -nx
-        if tx < 0 then tx, ty = -tx, -ty end
         body.vx = body.vx + (tx * pumpForce * invMass) * dt
         body.vy = body.vy + (ty * pumpForce * invMass) * dt
-        tether.tangentialForce = 0
     end
 
     -- Force-limited Newtonian winch motor: a_winch = pullForce / body.mass, capped at -reelSpeed.
     -- Heavier bodies accelerate slower and cannot vertically hoist if body.mass * g > pullForce.
     local isReelingIn = reelSpeed > 0 and dist > minLen and pullForce > 0
     if isReelingIn then
-        local radialVel = body.vx * nx + body.vy * ny
+        local targetInvMass = target and (1 / Physics.getMass(target)) or 0
+        local relVx = body.vx - (target and (target.vx or 0) or 0)
+        local relVy = body.vy - (target and (target.vy or 0) or 0)
+        local radialVel = relVx * nx + relVy * ny
         if radialVel > -reelSpeed then
-            local maxDelta = (pullForce * invMass) * dt
+            local totalInvMass = invMass + targetInvMass
+            local maxRelDelta = (pullForce * totalInvMass) * dt
             local needed = (-reelSpeed) - radialVel -- negative (inward)
-            local delta = math.max(needed, -maxDelta)
-            body.vx = body.vx + nx * delta
-            body.vy = body.vy + ny * delta
+            local relDelta = math.max(needed, -maxRelDelta)
+            local impulse = relDelta / totalInvMass
+            body.vx = body.vx + nx * (impulse * invMass)
+            body.vy = body.vy + ny * (impulse * invMass)
+            if target then
+                target.vx = (target.vx or 0) - nx * (impulse * targetInvMass)
+                target.vy = (target.vy or 0) - ny * (impulse * targetInvMass)
+            end
         end
     end
 
-    -- Passive non-stretching steel cable constraint (purely geometric; never pulls inward by itself).
+    -- Passive non-stretching steel cable constraint (two-body momentum-conserving when targetBody is set).
     if dist >= tether.length - 1.0 then
         tether.isTaut = true
 
-        local radialVel = body.vx * nx + body.vy * ny -- >0 moving away, <0 moving toward anchor
+        local targetInvMass = target and (1 / Physics.getMass(target)) or 0
+        local totalInvMass = invMass + targetInvMass
+        local relVx = body.vx - (target and (target.vx or 0) or 0)
+        local relVy = body.vy - (target and (target.vy or 0) or 0)
+        local radialVel = relVx * nx + relVy * ny -- >0 moving apart, <0 moving together
         local stretch = math.max(0, dist - tether.length)
         local correctionVel = math.min(Constants.GRAPPLE_MAX_CORRECTION_SPEED, stretch * Constants.GRAPPLE_STRETCH_CORRECTION_RATE)
         local desiredRadial = -correctionVel
 
-        if radialVel > desiredRadial then
+        if radialVel > desiredRadial and totalInvMass > 0 then
             local deltaRadial = desiredRadial - radialVel
-            body.vx = body.vx + nx * deltaRadial
-            body.vy = body.vy + ny * deltaRadial
+            local impulse = deltaRadial / totalInvMass
+            body.vx = body.vx + nx * (impulse * invMass)
+            body.vy = body.vy + ny * (impulse * invMass)
+            if target then
+                target.vx = (target.vx or 0) - nx * (impulse * targetInvMass)
+                target.vy = (target.vy or 0) - ny * (impulse * targetInvMass)
+            end
         end
 
         -- Mass-scaled rope air damping (heavier swings conserve more momentum).
@@ -294,6 +367,207 @@ end
 -- -----------------------------------------------------------------------------
 -- 5. Axis-Separated AABB Tile Collision, Restitution, Stairs & Elevator
 -- -----------------------------------------------------------------------------
+
+
+-- Computes the planet's integer level from its distance to the Central Hub (0, 0).
+-- Plain English: farther planets have higher levels; Hub or test worlds default to level 1.
+local LOG2 = math.log(2)
+function Physics.getWorldLevel(world)
+    if not world then return 1 end
+    if world.planetLevel and world.planetLevel >= 1 then
+        return world.planetLevel
+    end
+    local node = world.node
+    if not node or world.isHub then
+        return 1
+    end
+    local dx = node.x or 0
+    local dy = node.y or 0
+    local distLY = math.sqrt(dx * dx + dy * dy)
+    local distScale = math.max(1.0, 1.0 + distLY * Constants.HUB_DISTANCE_RATING_SCALE)
+    return math.max(1, math.floor(1 + 5 * (math.log(distScale) / LOG2) + 0.5))
+end
+
+-- Exponential planet scaling factor: 2^((planetLevel - 1) / 10).
+-- Plain English: Lv.1 planet = 1.0x, Lv.11 = 2.0x, Lv.21 = 4.0x.
+-- Matches equipment mass growth so physics tiles, hazards, and floating platforms
+-- stay just as strong against heavy high-level armor as they are at Lv.1.
+function Physics.getWorldLevelScale(world)
+    if not world then return 1.0 end
+    if world.planetLevelScale and world.planetLevelScale > 0 then
+        return world.planetLevelScale
+    end
+    local lvl = Physics.getWorldLevel(world)
+    -- Fast O(1) cache: avoids running math.pow hundreds of times per frame on tiles/projectiles.
+    if world._cachedWorldLevel == lvl and world._cachedWorldLevelScale then
+        return world._cachedWorldLevelScale
+    end
+    local scale = math.pow(2, math.max(0, lvl - 1) / 10)
+    world._cachedWorldLevel = lvl
+    world._cachedWorldLevelScale = scale
+    return scale
+end
+
+-- Shared 2D aerodynamic Glider lift + induced drag solver (used by BOTH Player and AI).
+-- Plain English: air pushes the wing UP (perpendicular to flight path) and BACK (drag).
+-- Force scales with MASS_BASE * coeff * speed^2; Physics.integrateForces divides by body.mass.
+function Physics.applyGliderAerodynamics(body, liftCoeff, dragCoeff)
+    if not body then return false end
+    local windY = body._localWindY or 0
+    local relVx = body.vx or 0
+    local relVy = (body.vy or 0) - windY
+    local speedSq = relVx * relVx + relVy * relVy
+    if speedSq <= Constants.GLIDER_MIN_AIRSPEED_SQ then
+        return false
+    end
+    local speed = math.sqrt(speedSq)
+    local ux, uy = relVx / speed, relVy / speed
+    -- Perpendicular wing-lift normal pointing upward (ly <= 0)
+    local lx, ly = -uy, ux
+    if ly > 0 then lx, ly = -lx, -ly end
+    -- Pitch slightly forward when dropping nearly straight down so the glider glides forward
+    if math.abs(lx) < Constants.GLIDER_MIN_HORIZ_LIFT and relVy > 0 then
+        local dir = (relVx > 15 and 1) or (relVx < -15 and -1) or (body.facing or 1)
+        lx = lx + dir * Constants.GLIDER_FORWARD_PITCH_BIAS
+        local ln = math.sqrt(lx * lx + ly * ly)
+        lx, ly = lx / ln, ly / ln
+    end
+    local refMass = Constants.MASS_BASE
+    local liftMag = refMass * (liftCoeff or Constants.GLIDER_LIFT_COEFF) * speedSq
+    local dragMag = refMass * (dragCoeff or Constants.GLIDER_INDUCED_DRAG_COEFF) * speedSq
+    Physics.addForce(body, lx * liftMag - ux * dragMag, ly * liftMag - uy * dragMag)
+    return true
+end
+
+-- Shatters a breakable tile (e.g. BRITTLE_ROCK) if absorbed kinetic energy >= level-scaled breakEnergy.
+function Physics.tryShatterTile(world, tileX, tileY, absorbedJoules, contact)
+    if not world then return false end
+    local tileId = WorldGrid.getTile(world, tileX, tileY)
+    local def = Tiles.getDef(tileId)
+    if not def or def.breakEnergy <= 0 then return false end
+    local requiredEnergy = def.breakEnergy * Physics.getWorldLevelScale(world)
+    if (absorbedJoules or 0) >= requiredEnergy then
+        WorldGrid.setTile(world, tileX, tileY, TILE_ID.EMPTY)
+        if contact then
+            contact.shatteredTiles = contact.shatteredTiles or {}
+            contact.shatteredTiles[#contact.shatteredTiles + 1] = {
+                tx = tileX, ty = tileY,
+                x = (tileX + 0.5) * Constants.TILE_SIZE,
+                y = (tileY + 0.5) * Constants.TILE_SIZE,
+            }
+        end
+        return true
+    end
+    return false
+end
+
+-- Applies tile-based physical fields (gravity push/pull wells & walls, updraft wind, tar drag, mag-rail boost).
+
+-- Samples net gravitational push/pull field acceleration (ax, ay) at any world point (used by bodies & projectiles).
+-- Scales with planet level (worldLevelScale) so high-level gravity anomalies stay dramatic.
+function Physics.sampleGravityFieldAccel(world, cx, cy)
+    if not world then return 0, 0 end
+    local tilePx = Constants.TILE_SIZE
+    local centerTx = math.floor(cx / tilePx)
+    local centerTy = math.floor(cy / tilePx)
+    local rad = Constants.GRAV_FIELD_RADIUS_TILES
+    local soft = Constants.GRAV_FIELD_SOFTENING
+    local maxDistPx = (rad + 0.5) * tilePx
+    local worldScale = Physics.getWorldLevelScale(world)
+    local ax, ay = 0, 0
+
+    for ty = centerTy - rad, centerTy + rad do
+        if ty >= 0 and ty < world.H then
+            for tx = centerTx - rad, centerTx + rad do
+                local tid = WorldGrid.getTile(world, tx, ty)
+                if Tiles.IS_FIELD[tid] then
+                    local def = Tiles.getDef(tid)
+                    if def.gravSign ~= 0 and def.gravAccel > 0 then
+                        local tileCx = (tx + 0.5) * tilePx
+                        local tileCy = (ty + 0.5) * tilePx
+                        local dx = WorldGrid.shortestHorizontalDistance(tileCx, cx)
+                        local dy = tileCy - cy
+                        local dist = math.sqrt(dx * dx + dy * dy)
+                        if dist > 1 and dist <= maxDistPx then
+                            local falloff = soft / (dist + soft)
+                            local accel = def.gravAccel * worldScale * falloff * def.gravSign
+                            ax = ax + accel * (dx / dist)
+                            ay = ay + accel * (dy / dist)
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return ax, ay
+end
+
+-- Applies ALL special tile forces (Gravity Wells/Walls, Updraft Wind, Viscous Tar, Mag-Rails).
+-- Every force scales by worldLevelScale (2^((planetLevel - 1)/10)) and divides by body.mass
+-- so tiles keep consistent physical feel against heavy level-matched armor.
+function Physics.applyTileFieldForces(world, body, dt)
+    if not world or dt <= 0 then return end
+    local tilePx = Constants.TILE_SIZE
+    local mass = Physics.getMass(body)
+    local invMass = 1 / mass
+    local worldScale = Physics.getWorldLevelScale(world)
+    local massDragScale = Constants.MASS_BASE * invMass
+    local cx = body.x
+    local cy = body.y - (body.h or 32) * 0.5
+
+    -- 1. Gravity Push / Pull background & wall fields (reuses canonical sampler)
+    local gax, gay = Physics.sampleGravityFieldAccel(world, cx, cy)
+    if gax ~= 0 or gay ~= 0 then
+        Physics.addForce(body, mass * gax, mass * gay)
+    end
+
+    -- 2. Direct-overlap fields (Updraft thermal wind, Viscous Tar)
+    local halfW = (body.w or 24) * 0.5
+    local leftTx = math.floor((cx - halfW + 2) / tilePx)
+    local rightTx = math.floor((cx + halfW - 2) / tilePx)
+    local topTy = math.floor((body.y - (body.h or 32) + 2) / tilePx)
+    local botTy = math.floor((body.y - 2) / tilePx)
+    local inUpdraft = 0
+    local tarDrag = 0
+    for ty = topTy, botTy do
+        for tx = leftTx, rightTx do
+            local tid = WorldGrid.getTile(world, tx, ty)
+            if Tiles.IS_FIELD[tid] then
+                local def = Tiles.getDef(tid)
+                if def.updraftSpeed > inUpdraft then inUpdraft = def.updraftSpeed end
+                if def.viscousDrag > tarDrag then tarDrag = def.viscousDrag end
+            end
+        end
+    end
+
+    body._localWindY = -inUpdraft
+    if inUpdraft > 0 then
+        local wingMult = body.gliding and Constants.GLIDER_UPDRAFT_AREA_MULT or 1.0
+        local relVy = (-inUpdraft) - body.vy
+        local accelY = relVy * Constants.UPDRAFT_DRAG_COEFF * wingMult * worldScale * massDragScale
+        Physics.addForce(body, 0, mass * accelY)
+    end
+    if tarDrag > 0 then
+        local factor = 1 / (1 + tarDrag * worldScale * massDragScale * dt)
+        body.vx = body.vx * factor
+        body.vy = body.vy * factor
+    end
+
+    -- 3. Surface tile under feet: friction & Mag-Rail tangential accelerator
+    if body.onGround then
+        local footTile = WorldGrid.getTile(world, math.floor(cx / tilePx), math.floor((body.y + 1) / tilePx))
+        local def = Tiles.getDef(footTile)
+        body.groundFriction = def and def.friction or 1.0
+        if def and def.boostAccel > 0 then
+            local thresh = Constants.MAG_RAIL_DIR_THRESHOLD
+            local dir = (body.vx > thresh and 1) or (body.vx < -thresh and -1) or (body.facing or 1)
+            local accel = def.boostAccel * worldScale * massDragScale
+            Physics.addForce(body, mass * accel * dir, 0)
+        end
+    else
+        body.groundFriction = 1.0
+    end
+end
 
 local function resolveHorizontalSubstep(world, entity, dt, contact)
     local tilePx = Constants.TILE_SIZE
@@ -316,6 +590,11 @@ local function resolveHorizontalSubstep(world, entity, dt, contact)
                     contact.impactVx = entity.vx
                     contact.wallRestitution = effE
                 end
+                local impactSpeed = math.abs(entity.vx)
+                local absKE = 0.5 * Physics.getMass(entity) * impactSpeed * impactSpeed * (1 - effE * effE)
+                if Physics.tryShatterTile(world, rightTile, tileY, absKE, contact) then
+                    break
+                end
                 entity.x = WorldGrid.wrapPixelX(rightTile * tilePx - halfWidth - 0.01)
                 if effE > 0 then
                     entity.vx = -entity.vx * effE
@@ -323,6 +602,7 @@ local function resolveHorizontalSubstep(world, entity, dt, contact)
                     entity.vx = 0
                 end
                 contact.hitWall = true
+                contact.wallDir = 1
                 break
             end
         end
@@ -335,6 +615,11 @@ local function resolveHorizontalSubstep(world, entity, dt, contact)
                     contact.impactVx = entity.vx
                     contact.wallRestitution = effE
                 end
+                local impactSpeed = math.abs(entity.vx)
+                local absKE = 0.5 * Physics.getMass(entity) * impactSpeed * impactSpeed * (1 - effE * effE)
+                if Physics.tryShatterTile(world, leftTile, tileY, absKE, contact) then
+                    break
+                end
                 entity.x = WorldGrid.wrapPixelX((leftTile + 1) * tilePx + halfWidth + 0.01)
                 if effE > 0 then
                     entity.vx = -entity.vx * effE
@@ -342,26 +627,25 @@ local function resolveHorizontalSubstep(world, entity, dt, contact)
                     entity.vx = 0
                 end
                 contact.hitWall = true
+                contact.wallDir = -1
                 break
             end
         end
     end
 end
 
+-- Subtracts exact Jump Work (0.5*m*jv^2) from horizontal kinetic energy (0.5*m*vx^2).
+-- Since mass cancels out: v_new = sqrt(max(0, vx^2 - jv^2)).
 local function dampHorizontalByJumpWork(entity)
     local jv = entity.jumpVel or 0
     if jv <= 0 or entity.vx == 0 then
         return
     end
-    local m = Physics.getMass(entity)
-    local horizKE = 0.5 * m * entity.vx * entity.vx
-    local jumpWork = 0.5 * m * jv * jv
-    local remKE = math.max(0, horizKE - jumpWork)
-    local newSpeed = math.sqrt((2 * remKE) / m)
+    local newSpeed = math.sqrt(math.max(0, entity.vx * entity.vx - jv * jv))
     entity.vx = (entity.vx > 0 and newSpeed or -newSpeed)
 end
 
-local function resolveVerticalSubstep(world, entity, dt, dropThroughPlatforms, contact)
+local function resolveVerticalSubstep(world, entity, dt, dropThroughPlatforms, jumpHeld, contact)
     local tilePx = Constants.TILE_SIZE
     local halfWidth = entity.w * 0.5
     local bounce = entity.restitution or 0
@@ -385,9 +669,20 @@ local function resolveVerticalSubstep(world, entity, dt, dropThroughPlatforms, c
                     contact.impactVy = entity.vy
                     contact.floorRestitution = effE
                 end
+                local impactVy = entity.vy
+                local absKE = 0.5 * Physics.getMass(entity) * impactVy * impactVy * (1 - effE * effE)
+                if Physics.tryShatterTile(world, tileX, bottomTile, absKE, contact) then
+                    break
+                end
                 entity.y = bottomTile * tilePx
-                if effE > 0 and entity.vy > legAbsorbSpeed and entity.vy > restThreshold then
-                    entity.vy = -entity.vy * effE
+                entity.groundFriction = Tiles.getFriction(tileId)
+                local jv = entity.jumpVel or 0
+                if jumpHeld and jv > 0 and impactVy > restThreshold then
+                    local reboundVy = impactVy * effE
+                    entity.vy = -math.sqrt(reboundVy * reboundVy + jv * jv)
+                    contact.activeBounced = true
+                elseif effE > 0 and impactVy > legAbsorbSpeed and impactVy > restThreshold then
+                    entity.vy = -impactVy * effE
                     dampHorizontalByJumpWork(entity)
                 else
                     entity.vy = 0
@@ -400,9 +695,16 @@ local function resolveVerticalSubstep(world, entity, dt, dropThroughPlatforms, c
                     contact.impactVy = entity.vy
                     contact.floorRestitution = effE
                 end
+                local impactVy = entity.vy
                 entity.y = bottomTile * tilePx
-                if effE > 0 and entity.vy > legAbsorbSpeed and entity.vy > restThreshold then
-                    entity.vy = -entity.vy * effE
+                entity.groundFriction = Tiles.getFriction(tileId)
+                local jv = entity.jumpVel or 0
+                if jumpHeld and jv > 0 and impactVy > restThreshold then
+                    local reboundVy = impactVy * effE
+                    entity.vy = -math.sqrt(reboundVy * reboundVy + jv * jv)
+                    contact.activeBounced = true
+                elseif effE > 0 and impactVy > legAbsorbSpeed and impactVy > restThreshold then
+                    entity.vy = -impactVy * effE
                     dampHorizontalByJumpWork(entity)
                 else
                     entity.vy = 0
@@ -423,6 +725,10 @@ local function resolveVerticalSubstep(world, entity, dt, dropThroughPlatforms, c
                 if upSpeed > (contact.ceilingImpactVy or 0) then
                     contact.ceilingImpactVy = upSpeed
                     contact.ceilingRestitution = effE
+                end
+                local absKE = 0.5 * Physics.getMass(entity) * upSpeed * upSpeed * (1 - effE * effE)
+                if Physics.tryShatterTile(world, tileX, topTile, absKE, contact) then
+                    break
                 end
                 entity.y = (topTile + 1) * tilePx + entity.h
                 if effE > 0 then
@@ -498,7 +804,7 @@ function Physics.hasCeilingClearance(world, x, bottomY, width, targetHeight)
 end
 
 -- Moves an AABB body through the tile grid with automatic anti-tunneling substeps.
-function Physics.moveAndCollide(world, entity, dt, dropThroughPlatforms)
+function Physics.moveAndCollide(world, entity, dt, dropThroughPlatforms, jumpHeld)
     Physics.ensureBody(entity)
     local safeDt = clamp(safeNum(dt, 0), 0, MAX_STEP_DT)
     local wasOnGround = entity.onGround and true or false
@@ -506,14 +812,17 @@ function Physics.moveAndCollide(world, entity, dt, dropThroughPlatforms)
         onGround = false,
         landed = false,
         hitWall = false,
+        wallDir = 0,
         hitCeiling = false,
         touchedHazard = false,
+        activeBounced = false,
         impactVx = 0,
         impactVy = 0,
         ceilingImpactVy = 0,
         wallRestitution = 0,
         floorRestitution = 0,
         ceilingRestitution = 0,
+        shatteredTiles = nil,
     }
 
     if safeDt <= 0 or not world then
@@ -528,7 +837,7 @@ function Physics.moveAndCollide(world, entity, dt, dropThroughPlatforms)
     for _ = 1, substeps do
         entity.onGround = false
         resolveHorizontalSubstep(world, entity, subDt, contact)
-        local prevBottom = resolveVerticalSubstep(world, entity, subDt, dropThroughPlatforms, contact)
+        local prevBottom = resolveVerticalSubstep(world, entity, subDt, dropThroughPlatforms, jumpHeld, contact)
         resolveStairsAndElevator(world, entity, prevBottom, dropThroughPlatforms)
         if entity.onGround then
             contact.onGround = true
@@ -537,6 +846,28 @@ function Physics.moveAndCollide(world, entity, dt, dropThroughPlatforms)
 
     entity.onGround = contact.onGround
     contact.landed = (not wasOnGround) and contact.onGround
+
+    -- Universal hazard overlap scan: ANY creature (walking, jumping, or flying)
+    -- whose body touches a hazard tile gets contact.touchedHazard = true.
+    -- This guarantees no creature can bypass spikes/lava by moving sideways or upward.
+    if not contact.touchedHazard then
+        local tilePx = Constants.TILE_SIZE
+        local halfWidth = entity.w * 0.5
+        local leftTile = math.floor((entity.x - halfWidth + 2) / tilePx)
+        local rightTile = math.floor((entity.x + halfWidth - 2.01) / tilePx)
+        local topTile = math.floor((entity.y - entity.h + 2) / tilePx)
+        local bottomTile = math.floor((entity.y + 2) / tilePx)
+        for ty = topTile, bottomTile do
+            for tx = leftTile, rightTile do
+                if WorldGrid.getTile(world, tx, ty) == TILE_ID.HAZARD then
+                    contact.touchedHazard = true
+                    break
+                end
+            end
+            if contact.touchedHazard then break end
+        end
+    end
+
     return contact
 end
 
@@ -554,6 +885,9 @@ function Physics.step(world, body, dt, options)
     local opts = options or {}
 
     if not opts.skipForces then
+        if world and not opts.skipTileFields then
+            Physics.applyTileFieldForces(world, body, safeDt)
+        end
         Physics.integrateForces(body, safeDt, opts.gravityOverride)
     end
 
@@ -561,7 +895,7 @@ function Physics.step(world, body, dt, options)
         solveTetherConstraint(body, safeDt)
     end
 
-    return Physics.moveAndCollide(world, body, safeDt, opts.dropThroughPlatforms and true or false)
+    return Physics.moveAndCollide(world, body, safeDt, opts.dropThroughPlatforms and true or false, opts.jumpHeld and true or false)
 end
 
 -- Unified point-body step for bouncy projectiles (grenades) and particles.
@@ -585,7 +919,9 @@ function Physics.stepPoint(world, point, dt, options)
     local linearDrag = point.linearDrag or 0
     if dragCoeff > 0 or linearDrag > 0 then
         local speed = math.sqrt(point.vx * point.vx + point.vy * point.vy)
-        local damping = 1 / (1 + (linearDrag + dragCoeff * speed) * safeDt)
+        -- Newton's 2nd Law: heavier point bodies (like heavy dropped gear) resist air drag more.
+        local dragMassScale = (point.mass and point.mass > 0) and (Constants.MASS_BASE / point.mass) or 1.0
+        local damping = 1 / (1 + (linearDrag + dragCoeff * speed) * dragMassScale * safeDt)
         point.vx = point.vx * damping
         point.vy = point.vy * damping
     end

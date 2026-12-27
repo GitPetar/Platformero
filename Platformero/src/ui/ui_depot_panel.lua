@@ -21,7 +21,9 @@ local function rentLoanerItem(session, loaner)
     local state = session.state
     local item
     if loaner.slotType == "grapple" then
-        item = ItemFactory.makeGrappleHook(math.random(1, 999999), 1, 1, true, loaner.grappleId)
+        item = ItemFactory.makeGrappleHook(math.random(1, 999999), 1, 1, true, loaner.grappleId or loaner.sub)
+    elseif loaner.slotType == "pack" then
+        item = ItemFactory.makePack(math.random(1, 999999), 1, 1, true, loaner.sub)
     else
         item = ItemFactory.makeWeapon(math.random(1, 999999), 1, 1, true, loaner.kind, loaner.sub)
     end
@@ -163,6 +165,7 @@ function UIDepotPanel.drawCrateAndStimButtons(session, x, y, width, currentThrea
             if state.pixels >= Constants.STIM_COST then
                 state.pixels = state.pixels - Constants.STIM_COST
                 state.stims = state.stims + 1
+                PlayerStats.recalculate(state, session.player) -- bought stims immediately add carry weight
                 AssetLoader.playSound(session.assets, "cash")
                 session:save()
             else

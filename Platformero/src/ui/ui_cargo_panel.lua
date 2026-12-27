@@ -28,6 +28,7 @@ local STAT_ROWS = {
 local EQUIP_SLOTS = {
     { key = "armor",   label = "ARMOR" },
     { key = "grapple", label = "GRAPPLE [F]" },
+    { key = "pack",    label = "PACK [L-SHIFT]" },
 }
 
 local function drawStatsAndWeapons(session, colX, startY)
@@ -160,12 +161,30 @@ local function drawBackpackColumn(session, x, y, width, colX)
     local packMass = Inventory.backpackMass(state)
 
     love.graphics.setColor(0.42, 0.95, 0.62, 1)
-    love.graphics.print(string.format("BACKPACK: %.1f kg (%d items)  |  Stims: %d", packMass, #state.backpack, state.stims), colX, y + 12)
+    love.graphics.print(string.format("BACKPACK: %.1f kg (%d items)  |  Stims: %d (%.1f kg)", packMass, #state.backpack, state.stims, Inventory.stimMass(state)), colX, y + 12)
+
+    local visibleRows = Constants.BACKPACK_VISIBLE_ROWS
+    local totalItems = #state.backpack
+    local maxScroll = math.max(0, totalItems - visibleRows)
+    session.backpackScroll = math.max(0, math.min(maxScroll, session.backpackScroll or 0))
+    local scroll = session.backpackScroll
+
+    if maxScroll > 0 then
+        UIButtons.draw("bp_up", x + width - 140, y + 8, 54, 22, "Prev", function()
+            session.backpackScroll = math.max(0, (session.backpackScroll or 0) - Constants.BACKPACK_SCROLL_STEP)
+        end)
+        UIButtons.draw("bp_dn", x + width - 80, y + 8, 54, 22, "Next", function()
+            session.backpackScroll = math.min(maxScroll, (session.backpackScroll or 0) + Constants.BACKPACK_SCROLL_STEP)
+        end)
+    end
 
     local rowWidth = width - (colX - x) - 20
-    for index, entry in ipairs(state.backpack) do
-        if index <= 11 and entry.kind == "item" then
-            local ry = y + 38 + (index - 1) * 40
+    local drawn = 0
+    for index = scroll + 1, math.min(totalItems, scroll + visibleRows) do
+        local entry = state.backpack[index]
+        if entry and entry.kind == "item" then
+            drawn = drawn + 1
+            local ry = y + 38 + (drawn - 1) * 40
             love.graphics.setColor(0.12, 0.16, 0.24, 0.95)
             love.graphics.rectangle("fill", colX, ry, rowWidth, 35, 4, 4)
 

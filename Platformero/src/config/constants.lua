@@ -29,18 +29,18 @@ Constants.TARGET_HIT_INTERVAL = 1 -- Starter gun firing interval (1 shot/s)
 Constants.DAMAGE_ROLL_MIN = 0.5 -- Post-mitigation damage roll floor (50%)
 Constants.DAMAGE_ROLL_MAX = 1.5 -- Post-mitigation damage roll ceiling (150%)
 Constants.WEAPON_CHARGE_PER_SEC = Constants.CHARGE_BASE / Constants.AVERAGE_FIGHT_DURATION -- Baseline weapon Charge draw per second
-Constants.JOULES_PER_CHARGE = 500000 -- Muzzle Kinetic Energy (J) produced per 1.0 Charge spent
+Constants.JOULES_PER_CHARGE = 750000 -- Muzzle Kinetic Energy (J) produced per 1.0 Charge spent
 Constants.WEAPON_POWER_WATTS = Constants.WEAPON_CHARGE_PER_SEC * Constants.JOULES_PER_CHARGE -- Baseline weapon kinetic output power in Watts (J/s)
-Constants.DAMAGE_PER_JOULE = 0.000002 -- Universal Kinetic Energy to raw HP damage (bullets & walls)
+Constants.DAMAGE_PER_JOULE = 0.000003 -- Universal Kinetic Energy to raw HP damage (bullets & walls)
 Constants.WEAPON_RAW_DPS_BASE = Constants.WEAPON_POWER_WATTS * Constants.DAMAGE_PER_JOULE -- Baseline Lv.1 weapon raw DPS at muzzle
 Constants.COLLISION_PEN_PER_KG = Constants.PENETRATION_BASE / Constants.MASS_BASE -- Mass-scaled collision Penetration (Square-Cube Law)
 Constants.ITEM_MASS_PER_BULK = 2 -- Physical mass (kg) per bulk unit for non-armor items (weapons & grapples)
 
 -- Ballistics & Drag
-Constants.BALLISTIC_MASS = 20 -- Base ballistic slug mass (scales with gun level 2^(L/10), keeping muzzle speed constant)
-Constants.BALLISTIC_DRAG_COEFF = 0.0012 -- Pure quadratic air drag coefficient for ballistic slugs
-Constants.LASER_MASS = 8 -- Base laser bolt effective impulse mass (zero gravity; scales with gun level 2^(L/10))
-Constants.LASER_DRAG_COEFF = 0.0032 -- Pure quadratic atmospheric attenuation drag for laser bolts
+Constants.BALLISTIC_MASS = 27 -- Base ballistic slug mass (scales with gun level 2^(L/10), keeping muzzle speed constant)
+Constants.BALLISTIC_DRAG_COEFF = 0.0005 -- Pure quadratic air drag coefficient for ballistic slugs
+Constants.LASER_MASS = 30 -- Base laser bolt effective impulse mass (zero gravity; scales with gun level 2^(L/10))
+Constants.LASER_DRAG_COEFF = 0.0012 -- Pure quadratic atmospheric attenuation drag for laser bolts
 Constants.GRAVITY = 1140 -- Standard downward gravitational acceleration
 Constants.BODY_QUADRATIC_DRAG = 0.0005 -- Quadratic air drag at MASS_BASE (scales by MASS_BASE / mass)
 Constants.BODY_STOKES_DRAG = 0.3 -- Linear Stokes air resistance at MASS_BASE
@@ -56,8 +56,8 @@ Constants.ATTRIBUTE_STEP = math.pow(2, 0.1) -- 2^(1/10) multiplier per attribute
 Constants.RAW_LEVEL1_COMBAT_RATING = Constants.WEAPON_RAW_DPS_BASE * (Constants.HP_BASE * (Constants.AR_BASE * 0.5 * Constants.ATTRIBUTE_STEP)) -- Unnormalized Lv.1 geared Combat Rating (DPS * EHP)
 Constants.LEVEL1_COMBAT_RATING_ANCHOR = 25 -- Normalized Lv.1 Combat Rating (= RewardBudget, 4 kills -> 100 XP)
 Constants.HUB_DISTANCE_RATING_SCALE = 0.045 -- Enemy Combat Rating scaling per LY from Hub
-Constants.ENEMY_RATING_VARIANCE_MIN = 0.75 -- Per-enemy random Combat Rating floor (75%)
-Constants.ENEMY_RATING_VARIANCE_MAX = 1.3 -- Per-enemy random Combat Rating ceiling (130%)
+Constants.CREATURE_RATING_VARIANCE_MIN = 0.75 -- Per-enemy random Combat Rating floor (75%)
+Constants.CREATURE_RATING_VARIANCE_MAX = 1.3 -- Per-enemy random Combat Rating ceiling (130%)
 Constants.GUARDIAN_RATING_MULT = 3.5 -- Vault Guardian Combat Rating multiplier
 Constants.OMEGA_RATING_MULT = 12 -- Final Boss Combat Rating multiplier
 Constants.CHEST_SUPPLY_RATING_MULT = 1.5 -- Supply chest reward budget multiplier
@@ -76,7 +76,6 @@ Constants.WORLD_HALF_WIDTH_PIXELS = Constants.WORLD_WIDTH_PIXELS * 0.5
 Constants.PROJECTILE_MIN_SPEED = 50 -- Negligible speed (px/s) at which bullets dissipate naturally
 Constants.PROJECTILE_MAX_LIFE = 30 -- Safety ceiling (s) so stalled bullets can never leak memory
 Constants.PROJECTILE_INHERIT_VELOCITY = 1 -- Full Galilean shooter velocity addition (zero magic fractions)
-Constants.ENEMY_PROJ_MASS = 8 -- Fallback enemy projectile mass for symmetric inelastic knockback
 
 -- Progression & Rating
 Constants.PROGRESSION_EXPONENT = 0.5 -- Sub-linear x^0.5 scaling (Value ~ P_item^2)
@@ -91,37 +90,41 @@ Constants.LOOT_PARETO_ALPHA = 2 -- 5-Step Pareto Loot Roll alpha
 Constants.AVERAGE_PARETO_DISTRIBUTION_BONUS = Constants.LOOT_PARETO_ALPHA / (Constants.LOOT_PARETO_ALPHA - 1.0) -- Equals 2.0
 Constants.LOOT_UNIFORM_ROLL_MAX = 2.0 / Constants.AVERAGE_PARETO_DISTRIBUTION_BONUS -- Equals 1.0 (0%..100%)
 
--- Kinematics & AI
-Constants.PLAYER_GROUND_ACCEL = 1180 -- Weighty run acceleration (scaled by BaseMass * sqrt(strMult) / TotalMass)
-Constants.PLAYER_GROUND_FRICTION = 1080 -- Weighty stopping/bracing inertia (scaled by BaseMass * sqrt(strMult) / TotalMass)
-Constants.PLAYER_AIR_ACCEL = 540 -- Mid-air steering (conserves slingshot speed!)
-Constants.PLAYER_AIR_BRAKE = 340 -- Mid-air counter-steering force
+-- Kinematics & Universal Creature Movement (Player == Creature policy: zero PLAYER_* physics constants!)
+Constants.CREATURE_GROUND_ACCEL = 1180 -- Universal baseline ground acceleration (scaled by groundAccelMult * motorMassRatio)
+Constants.CREATURE_GROUND_FRICTION = 1080 -- Universal stopping/bracing inertia (scaled by motorMassRatio)
+Constants.CREATURE_AIR_ACCEL = 540 -- Universal mid-air steering acceleration (conserves slingshot speed!)
+Constants.CREATURE_AIR_BRAKE = 340 -- Universal mid-air counter-steering force
+Constants.CREATURE_SLOW_SPEED_MULT = 0.55 -- Walk speed multiplier while slowed
 Constants.WALL_SLAM_MIN_SPEED = 205 -- Impact speed threshold for wall-slam FX
 Constants.HEAVY_LANDING_SPEED = 360 -- Fall speed that triggers landing dust + camera thud
-Constants.ENEMY_GROUND_ACCEL = 900 -- Baseline ground acceleration at enemy baseMass
-Constants.ENEMY_AIR_ACCEL = 360 -- Baseline air steering acceleration at enemy baseMass
-Constants.ENEMY_GROUND_FRICTION = 460 -- Baseline ground friction at enemy baseMass
-Constants.ENEMY_BOSS_ACCEL = 650 -- Baseline boss acceleration at boss baseMass
-Constants.ENEMY_FLY_ACCEL_X = 520 -- Baseline horizontal hover thrust at drone baseMass
-Constants.ENEMY_FLY_ACCEL_Y = 460 -- Baseline vertical hover thrust at drone baseMass
-Constants.ENEMY_FLY_MAX_VY = 140 -- Target vertical hover climb speed (px/s)
-Constants.ENEMY_FLY_Y_GAIN = 2.5 -- Proportional altitude tracking gain (1/s)
+Constants.CREATURE_FLY_ACCEL_X = 520 -- Baseline horizontal hover thrust for flying creatures
+Constants.CREATURE_FLY_ACCEL_Y = 460 -- Baseline vertical hover thrust for flying creatures
+Constants.CREATURE_FLY_MAX_VY = 140 -- Target vertical hover climb speed (px/s)
+Constants.CREATURE_FLY_Y_GAIN = 2.5 -- Proportional altitude tracking gain (1/s)
 
--- Collision Damage
+-- Collision, Hazards & Combat Timers (Shared Identically by ALL Creatures)
 Constants.TILE_WALL_MASS = 1000000 -- Solid wall/floor/ceiling tile mass (kg) -> M_wall/(M_body+M_wall) ≈ 1.0
 Constants.COLLISION_MIN_HP_RATIO = 0.05 -- Ignore collision damage if post-mitigation damage < 5% of target maxHP
-Constants.SAFE_LANDING_JUMP_MULT = 1.15 -- Floor landing speed cushion multiplier relative to creature jumpVel
-Constants.HAZARD_BASE_DAMAGE = 12 -- Base raw damage on hazard contact
-Constants.HAZARD_THREAT_DAMAGE = 4 -- Extra raw hazard damage per planet threat tier
+Constants.BODY_COLLISION_OVERLAP_RATIO = 0.45 -- Hitbox overlap fraction for creature-to-creature ramming/stomp
+Constants.RAM_MIN_CLOSING_SPEED = 180 -- Minimum closing speed (px/s) that counts as a physical ram impact
+Constants.SAFE_LANDING_JUMP_MULT = 1.15 -- Non-overhead collision cushion (floors, walls, side rams) relative to creature jumpVel
+Constants.HIT_FLASH_DURATION = 0.12 -- Brief white damage flash duration (s) on any creature hit
+Constants.HAZARD_BASE_DAMAGE = 12 -- Base raw damage on hazard contact (scales exponentially with planet level)
+Constants.HAZARD_TICK_COOLDOWN = 0.65 -- Cooldown (s) between repeated spike/lava ticks ONLY (NEVER blocks bullets!)
+Constants.HAZARD_REPULSION_X_RATIO = 0.45 -- Horizontal knock-back ratio relative to vertical hazard repulsion speed
 
--- Player & Weapons
-Constants.PLAYER_STANDING_HEIGHT = 52 -- Standing collision hitbox height (inside 64x64 visual frame)
-Constants.PLAYER_CROUCH_HEIGHT = 30 -- Crouched hitbox height (ducks under horizontal chest-height bolts)
-Constants.PLAYER_STANDING_SHOULDER_Y = -34 -- Standing shoulder/muzzle/grapple origin offset from feet
-Constants.PLAYER_CROUCH_SHOULDER_Y = -20 -- Crouched shoulder/muzzle/grapple origin offset from feet
-Constants.PLAYER_CROUCH_SPEED_RATIO = 0.45 -- Walk speed multiplier while crouching
-Constants.PLAYER_CROUCH_BRACING_MULT = 2.5 -- Ground bracing friction & horizontal recoil absorption multiplier while crouched
-Constants.PLAYER_RECOIL_GROUND_LOCK = 0.1 -- Brief motor-yield window after firing so ground recoil visibly slides
+-- Humanoid Geometry, Stance & Weapons (Shared by Player, Raiders, Guards, Neural Lab Fighters)
+Constants.HUMANOID_STANDING_HEIGHT = 52 -- Standing collision hitbox height (inside 64x64 visual frame)
+Constants.HUMANOID_CROUCH_HEIGHT = 30 -- Crouched hitbox height (ducks under horizontal chest-height bolts)
+Constants.HUMANOID_STANDING_SHOULDER_Y = -34 -- Standing shoulder/muzzle/grapple origin offset from feet
+Constants.HUMANOID_CROUCH_SHOULDER_Y = -20 -- Crouched shoulder/muzzle/grapple origin offset from feet
+Constants.HUMANOID_CROUCH_SPEED_RATIO = 0.45 -- Walk speed multiplier while crouching
+Constants.HUMANOID_CROUCH_BRACING_MULT = 2.5 -- Ground bracing friction & horizontal recoil absorption multiplier while crouched
+Constants.CREATURE_RECOIL_GROUND_LOCK = 0.1 -- Brief motor-yield window after firing so ground recoil visibly slides
+Constants.MOTION_TRAIL_MIN_SPEED = 260 -- Minimum speed (px/s) to spawn high-velocity afterimage trail
+Constants.MOTION_TRAIL_MIN_SPEED_SQ = Constants.MOTION_TRAIL_MIN_SPEED * Constants.MOTION_TRAIL_MIN_SPEED
+Constants.MOTION_TRAIL_LIFETIME = 0.18 -- Lifetime (s) of each motion-trail ghost frame
 Constants.RECOIL_MOMENTUM_SCALE = 1 -- Exact 1:1 Newton's Third Law recoil momentum (pellets * m_p * v_0)
 Constants.GROUND_RECOIL_BRACE_MULT = 1 -- Grounded leg-brace impulse multiplier relative to walking momentum (mass * walkSpeed)
 Constants.WEAPON_WINDUP_FRACTION = 0.5 -- Pre-shot attack animation fraction of weapon.rate (0.5 before shot)
@@ -136,9 +139,10 @@ Constants.GRAPPLE_RETRACT_SPEED = 1450
 Constants.GRAPPLE_MIN_ROPE_LENGTH = 28 -- Shortest reel-in length (px)
 Constants.GRAPPLE_BASE_PULL_FORCE = 250000 -- Default winch force (N); snappy lift at 93 kg, still fails if m*g > 250 kN!
 Constants.GRAPPLE_SWING_FORCE = 75000 -- Tangential pump force (N) when pressing A/D on rope (a = F / body.mass)
+Constants.GRAPPLE_MIN_RANGE = 160     -- Minimum randomized grapple cable length (px)
 Constants.GRAPPLE_REEL_OUT_RATIO = 0.65 -- Speed ratio of rappelling down when holding S
 Constants.GRAPPLE_RELEASE_JUMP_FACTOR = 0.92 -- Mass-scaled jump-off factor on Space (-player.jumpVel * factor)
-Constants.GRAPPLE_SWING_DAMPING = 0.1 -- Rope air damping at PLAYER_MASS (scales by PLAYER_MASS / body.mass)
+Constants.GRAPPLE_SWING_DAMPING = 0.1 -- Rope air damping at MASS_BASE (scales by MASS_BASE / body.mass)
 Constants.GRAPPLE_STRETCH_CORRECTION_RATE = 10 -- Baumgarte passive cable stretch recovery gain (1/s)
 Constants.GRAPPLE_MAX_CORRECTION_SPEED = 260 -- Passive cable stretch recovery velocity cap (px/s)
 
@@ -154,6 +158,8 @@ Constants.LOOT_CHARGE_RATIO = 0.5 -- Dropped items deduct 50% of sticker value f
 Constants.VENDOR_BASE_BUDGET = 650 -- Persisted Hub Quartermaster sticker budget at Threat 1
 Constants.VENDOR_RESTOCK_COST = 75 -- Fee to summon a fresh vendor shipment at current Hub
 Constants.STIM_COST = 55
+Constants.STIM_MASS = 0.5 -- Physical mass (kg) per carried Health Stim (1000 stims = 500 kg!)
+Constants.STIM_HEAL_FRACTION = 0.45 -- Fraction of maxHP restored when consuming a Health Stim
 Constants.MEDICAL_BILL_FLAT = 150
 Constants.DEBT_INTEREST_INTERVAL = 60
 Constants.DEBT_INTEREST_RATE = 0.05
@@ -211,5 +217,177 @@ Constants.HUB_DOOR_RANGE_Y = 64
 Constants.HUB_LIFT_CALL_RANGE_X = 76
 Constants.HUB_DOOR_CLEAR_PADDING = 14
 Constants.HUB_LIFT_STAND_TOLERANCE = 14
+
+-- v0.23.0 Physics Tiles, Wall-Kick, Stomp, Floating Platforms, Jetpack & Glider
+Constants.GRAV_FIELD_RADIUS_TILES = 3
+Constants.GRAV_BG_ACCEL = 980
+Constants.GRAV_WALL_ACCEL = 1280
+Constants.GRAV_FIELD_SOFTENING = 28
+Constants.UPDRAFT_WIND_SPEED = 560
+Constants.UPDRAFT_DRAG_COEFF = 3.2
+Constants.TAR_VISCOUS_DRAG = 6.5
+Constants.MAG_RAIL_BOOST_ACCEL = 1100
+Constants.BRITTLE_TILE_BREAK_ENERGY = 2500000
+Constants.ICE_FRICTION_MULT = 0.10
+Constants.TAR_FRICTION_MULT = 2.60
+Constants.MAG_RAIL_FRICTION_MULT = 0.18
+
+Constants.WALL_KICK_COYOTE_SECONDS = 0.14
+Constants.WALL_KICK_HORIZONTAL_SHARE = 0.45
+Constants.STOMP_NORMAL_MIN_Y = 0.40
+
+Constants.FLOAT_PLAT_DEFAULT_MASS = 280
+Constants.FLOAT_PLAT_SPRING_K = 4200
+Constants.FLOAT_PLAT_DAMPING = 900
+Constants.FLOAT_PLAT_HORIZ_SPRING_K = 1600
+Constants.FLOAT_PLAT_HORIZ_DAMPING = 500
+Constants.FLOAT_PLAT_RESTITUTION = 0.40
+
+Constants.JETPACK_THRUST_FORCE = 225000
+Constants.JETPACK_FUEL_LY_PER_SEC = 1.2
+Constants.GLIDER_LIFT_COEFF = 0.0048
+Constants.GLIDER_INDUCED_DRAG_COEFF = 0.0022
+Constants.GLIDER_UPDRAFT_AREA_MULT = 2.6
+
+Constants.MAG_RAIL_DIR_THRESHOLD = 10
+Constants.MIN_SURFACE_ACCEL_MULT = 0.12
+Constants.PROJECTILE_MAX_BOUNCES = 3
+Constants.GLIDER_AUTO_DEPLOY_VY = 40
+Constants.GLIDER_MIN_AIRSPEED_SQ = 100
+Constants.GLIDER_MIN_HORIZ_LIFT = 0.25
+Constants.GLIDER_FORWARD_PITCH_BIAS = 0.35
+Constants.FLOAT_PLAT_WIDTH = 96
+Constants.FLOAT_PLAT_HEIGHT = 16
+Constants.FLOAT_PLAT_LAND_TOLERANCE_VY = 20
+Constants.FLOAT_PLAT_SNAP_ABOVE = 10
+Constants.FLOAT_PLAT_SNAP_BELOW = 12
+Constants.FLOAT_PLAT_BOUNCE_MIN_VY = 15
+Constants.BACKPACK_VISIBLE_ROWS = 11
+Constants.BACKPACK_SCROLL_STEP = 4
+Constants.IMPOUND_VALUE_RATIO = 0.50
+Constants.IMPOUND_DELIVERY_PER_LY_BULK = 3.5
+Constants.GRAPPLE_RETRACT_SUBSTEP_PX = 12
+Constants.GRAPPLE_SNAP_RANGE_MULT = 1.65
+
+Constants.GRAPPLE_PENDULUM_MIN_NY = 0.15 -- Min downward normal component (ny) below anchor for pendulum swing pumping
+Constants.GRAPPLE_TAUT_SLACK_MARGIN = 2.0 -- Max slack (px) for tether to count as taut for swing pumping
+
+Constants.GUARD_COUNT = 2 -- Humanoid security guards posted at planet starting platform
+Constants.GUARD_LEVEL_BONUS = 10 -- Guard level bonus above planet baseline enemy level
+Constants.GUARD_POST_OFFSET_X = 76 -- Horizontal offset (px) from landing portal for left/right guard posts
+Constants.GUARD_LEASH_RANGE = 420 -- Max distance (px) guards patrol away from their post
+Constants.GUARD_DETECT_RANGE = 560 -- Max threat engagement range (px) for landing-pad guards
+Constants.GUARD_PREFERRED_RANGE = 220 -- Preferred combat engagement distance (px) for guards
+
+-- Unified Creature AI (v0.24.0 — Chunk 1: Perception, Ballistics, Feelers, Separation)
+Constants.AI_LOS_STEP_PX = 14               -- Tile-raycast step size (px) for line-of-sight checks
+Constants.AI_MEMORY_DURATION = 3.5          -- Seconds creature remembers last-seen target position
+Constants.AI_THREAT_MEMORY_DURATION = 4.0   -- Seconds creature prioritizes a recent attacker
+Constants.AI_SEPARATION_RADIUS = 44         -- Soft ally spacing radius (px) to prevent same-faction stacking
+Constants.AI_SEPARATION_SPEED_RATIO = 0.45  -- Max walk-speed fraction contributed by soft ally separation
+Constants.AI_BALLISTIC_MAX_LEAD_TIME = 1.25 -- Cap (s) on ballistic/velocity lead prediction horizon
+Constants.AI_CLIFF_SAFE_DROP_TILES = 4      -- Max drop (tiles) ground AI walks off without jumping/braking
+Constants.AI_FLY_FEELER_DIST_PX = 48        -- Obstacle-avoidance feeler length (px) for flying creatures
+Constants.AI_CREATURE_DETECT_RANGE = 560       -- Unified hostile scan range (px) for enemies
+Constants.AI_LOW_CHARGE_RATIO = 0.22        -- Charge ratio below which ranged AI enters RECHARGE_COVER
+Constants.AI_RECHARGE_RESUME_RATIO = 0.55   -- Charge ratio hysteresis to resume ENGAGE after recharging
+Constants.AI_LOW_HP_RATIO = 0.28            -- HP ratio threshold for cautious archetypes to fall back
+Constants.AI_STATE_SWITCH_BONUS = 0.08      -- Utility hysteresis bonus preventing frame-to-frame state flicker
+Constants.AI_INVESTIGATE_ARRIVE_PX = 24     -- Horizontal arrival radius (px) to clear lastSeenX investigation
+Constants.AI_DODGE_DETECT_RANGE = 260       -- Max distance (px) at which humanoid AI detects incoming head-level shots to crouch-dodge
+Constants.AI_WINDUP_SCALE = 0.45            -- AI pre-shot windup fraction of fire rate (readable telegraph before firing)
+Constants.AI_MIN_WINDUP = 0.14              -- Minimum visible pre-shot telegraph duration (s)
+Constants.AI_PACK_MAX_FUEL = 1.6            -- Internal pack burst budget (s) for AI Jetpack usage
+Constants.AI_PACK_REGEN_RATE = 0.45         -- Grounded recharge rate (s/s) for AI Jetpack fuel
+Constants.AI_GRAPPLE_COOLDOWN = 2.4         -- Cooldown (s) between AI grapple-hook climbs
+Constants.AI_GRAPPLE_MAX_DURATION = 1.6     -- Max duration (s) an AI stays tethered before releasing
+Constants.AI_POUNCE_MIN_DIST = 85           -- Min distance (px) for Stalker coiled ballistic pounce
+Constants.AI_POUNCE_MAX_DIST = 260          -- Max distance (px) for Stalker coiled ballistic pounce
+Constants.AI_POUNCE_WINDUP = 0.26           -- Readable coil telegraph duration (s) before Stalker pounce
+Constants.AI_POUNCE_COOLDOWN = 2.2          -- Cooldown (s) between Stalker ballistic pounces
+Constants.AI_PROBE_DODGE_VEL = 220          -- Vertical evasive jink target velocity (px/s) for flying Probes
+Constants.NAV_CHUNK_TILES = 16              -- Horizontal spatial bucket width (tiles) for Platform Navigation Graph
+Constants.NAV_MAX_SPAN_TILES = 12           -- Max platform node span (tiles) before splitting for localized vertical routing
+Constants.NAV_MAX_JUMP_UP_PX = 128          -- Max vertical jump-up link height (px) pre-baked in NavGraph
+Constants.NAV_MAX_JUMP_HORIZ_PX = 210       -- Max horizontal jump gap (px) pre-baked in NavGraph
+Constants.NAV_MAX_DROP_PX = 280             -- Max safe vertical drop link height (px) pre-baked in NavGraph
+Constants.NAV_MAX_DROP_HORIZ_PX = 140       -- Max horizontal offset (px) for drop-down links in NavGraph
+Constants.NAV_MAX_GRAPPLE_UP_PX = 340       -- Max vertical climb height (px) for grapple/jetpack NavGraph links
+Constants.NAV_MAX_GRAPPLE_HORIZ_PX = 240    -- Max horizontal reach (px) for grapple/jetpack NavGraph links
+Constants.NAV_MAX_ASTAR_EXPANSIONS = 96     -- Bounded A* node expansion cap per path query
+Constants.NAV_REPATH_INTERVAL = 0.45        -- Minimum seconds between AI NavGraph A* repaths
+Constants.NAV_ENGAGE_DY_PX = 48             -- Vertical delta (px) above which ground AI engages NavGraph routing
+Constants.NAV_TAKEOFF_TOLERANCE_PX = 24     -- Horizontal proximity (px) to edge takeoffX to trigger jump/drop/grapple
+Constants.NAV_ARRIVE_TOLERANCE_PX = 28      -- Vertical tolerance (px) to advance to the next NavGraph edge
+Constants.AI_STUCK_TIME = 0.45              -- Seconds of blocked movement before triggering AI unstick reflex
+Constants.AI_STUCK_MIN_MOVE_PX = 10         -- Minimum displacement (px) per stuck window to count as progress
+Constants.AI_UNSTICK_DURATION = 0.28        -- Duration (s) of brief unstick back-step / jump recovery
+Constants.AI_FLY_WALL_SCAN_TILES = 10       -- Vertical scan depth (tiles) for flying AI to clear blocking walls
+Constants.AI_FLY_STRAFE_INTERVAL = 1.8      -- Seconds between flying Probe orbital strafe direction flips
+Constants.NN_SIGHT_HALF_W = 960             -- Half of 1920px screen width: horizontal player sight limit (px)
+Constants.NN_SIGHT_HALF_H = 540             -- Half of 1080px screen height: vertical player sight limit (px)
+Constants.NN_SIGHT_RADIUS = math.sqrt(Constants.NN_SIGHT_HALF_W * Constants.NN_SIGHT_HALF_W + Constants.NN_SIGHT_HALF_H * Constants.NN_SIGHT_HALF_H) -- Screen center-to-corner sight radius (~1101.45 px)
+Constants.NN_INPUT_SIZE = 72                -- Fair player-parity 1920x1080 vision + HUD sensor vector length
+Constants.NN_HIDDEN_SIZE = 48               -- Feed-forward hidden layer width (tanh)
+Constants.NN_GRU_SIZE = 32                  -- Recurrent GRU memory cell width
+Constants.NN_OUTPUT_SIZE = 9                -- Virtual controller continuous/discrete action outputs
+Constants.NN_DECISION_INTERVAL = 0.08       -- Seconds between neural forward passes (~12.5 Hz play-time inference)
+Constants.NN_RAY_MAX_DIST = Constants.NN_SIGHT_RADIUS -- Max tile-raycast length (px) matching 1920x1080 corner radius
+Constants.NN_PROJ_VEL_NORM = 1500           -- Projectile speed normalization scale (px/s) so fast bullets never clip
+Constants.NN_ES_SIGMA = 0.05               -- OpenAI ES Gaussian perturbation std-dev
+Constants.NN_ES_LR = 0.02                  -- OpenAI ES Adam learning rate
+Constants.NN_ES_PAIRS = 24                  -- Antithetic mirrored noise pairs per ES generation (32 rollouts/gen)
+Constants.NN_EVAL_ARENAS = 2                -- Distinct randomized arenas averaged per candidate per generation (CRN)
+Constants.NN_WEIGHT_DECAY = 0.0005          -- Gentle L2 weight decay for stable overnight training
+Constants.NN_SIM_DT = 1 / 30                -- Fixed headless physics timestep (s) for NN training rollouts
+Constants.NN_EPISODE_SECONDS = 16.0         -- Max episode duration (s) per training evaluation rollout
+Constants.NN_REWARD_DAMAGE_TAKEN_PER_MAX_HP = -100 -- -1 per -1 HP taken at 100 maxHP (scales cleanly by % maxHP)
+Constants.NN_REWARD_DAMAGE_DEALT_PER_MAX_HP = 200  -- +2 per -1 enemy HP dealt at 100 maxHP (scales cleanly by % maxHP)
+Constants.NN_REWARD_DEATH_EARLY = -400      -- Early-stage death penalty (keeps 50/50 fights positive EV while learning)
+Constants.NN_REWARD_DEATH = -800            -- Full survival-priority death penalty once competent (emaWinRate >= 65%)
+Constants.NN_DEATH_SCALE_WIN_START = 0.25   -- Rolling win rate where death penalty begins ramping from -400 to -800
+Constants.NN_DEATH_SCALE_WIN_END = 0.65     -- Rolling win rate where death penalty reaches full -800
+Constants.NN_REWARD_KILL = 400              -- Bonus for finishing off the enemy
+Constants.NN_REWARD_TIME_PER_SEC = -1       -- Gentle -1/s time cost to encourage decisive engagements
+Constants.NN_SHAPING_FADE_DMG = 0.75        -- Competence-gated auto-annealing: shaping fades to 0 at 75% avg dmg dealt
+Constants.NN_REWARD_NEW_TILE = 2            -- +2 per newly visited tile including air (verticality & exploration)
+Constants.NN_REWARD_NEW_TILE_CAP = 36       -- Max exploration bonus per episode (18 unique tiles; prevents map-painting)
+Constants.NN_REWARD_GRAPPLE_SWING = 2       -- +2 per effective tethered grapple swing (real displacement, zero spam)
+Constants.NN_GRAPPLE_MIN_DISP_PX = 128      -- Min displacement (px, 4 tiles) while tethered to count as an effective swing
+Constants.NN_REWARD_GRAPPLE_CAP = 12        -- Max grapple shaping bonus per episode (6 effective swings)
+Constants.NN_CLOSE_MISS_RADIUS = 250        -- Closest-approach aiming funnel radius (px) for missed projectiles
+Constants.NN_REWARD_CLOSE_MISS_MAX = 2.0    -- Max bonus for a near-miss grazing the opponent (divided by pellet count)
+Constants.NN_REWARD_CLOSE_MISS_CAP = 15.0   -- Max projectile closest-approach bonus per episode
+Constants.NN_HUNT_RANGE_PX = 500            -- Distance outside which PBRS hunting potential applies (0 bias inside 500px)
+Constants.NN_REWARD_HUNT_PER_100PX = 4.0    -- Telescoping potential reward per 100px closed from outside combat range
+Constants.NN_REWARD_HUNT_CAP = 20.0         -- Clamp on net PBRS hunting reward per episode
+Constants.NN_ES_LR_DECAY = 0.0005           -- Inverse-time LR decay per gen: lr = NN_ES_LR / (1 + gen * decay)
+Constants.NN_HOF_MAX_SIZE = 12              -- Max historical snapshots kept in Stage 3 Hall-of-Fame pool
+Constants.NN_HOF_SAVE_INTERVAL = 10         -- Generations between Hall-of-Fame snapshot captures
+Constants.NN_VAL_ARENAS = 6                 -- Held-out validation arenas (3 L->R, 3 R->L) probed every 10 gens
+Constants.NN_EMA_ALPHA = 0.10               -- Rolling EMA smoothing factor for fitness, damage, and win rate
+Constants.NN_MIN_KILL_DMG_FRAC = 0.05       -- Min % enemy maxHP dealt required to earn kill bonus (blocks suicide freebies)
+Constants.NN_VEL_NORM_X = 500               -- Horizontal body speed normalization (px/s) for NN inputs
+Constants.NN_VEL_NORM_Y = 700               -- Vertical body speed normalization (px/s) for NN inputs
+Constants.NN_MOVE_DEADZONE = 0.15           -- Horizontal stick deadzone for NN move output
+Constants.NN_AIM_DEADZONE = 0.05            -- Aim vector deadzone for NN aim output
+Constants.NN_THRESH_JUMP = 0.10             -- Output threshold to trigger jump
+Constants.NN_THRESH_CROUCH = 0.20           -- Output threshold to trigger crouch
+Constants.NN_THRESH_DROP = 0.25             -- Output threshold to drop through catwalks
+Constants.NN_THRESH_FIRE = 0.0              -- Output threshold to pull trigger (centered at tanh midpoint)
+Constants.NN_THRESH_GRAPPLE = 0.15          -- Output threshold to fire grapple hook
+Constants.NN_GRAPPLE_AIM_X = 140            -- Horizontal aim offset scale (px) for NN grapple targeting
+Constants.NN_GRAPPLE_AIM_Y = 180            -- Vertical upward aim offset (px) for NN grapple targeting
+Constants.NN_BOT_MIN_RANGE = 160            -- Sparring bot preferred close-range backstep threshold (px)
+Constants.NN_BOT_MAX_RANGE = 360            -- Sparring bot preferred far-range approach threshold (px)
+Constants.NN_STAGE1_BOT_FIRE_MULT = 2.0     -- Stage 1 sparring bot fire-interval multiplier (slower shots)
+Constants.NN_STAGE1_BOT_SPEED = 0.45        -- Stage 1 sparring bot movement speed multiplier
+Constants.NN_STAGE1_BOT_JITTER = 0.14       -- Stage 1 sparring bot aim sway (rad, ~8 deg)
+Constants.NN_STAGE2_BOT_FIRE_MULT = 1.0     -- Stage 2 sparring bot fire-interval multiplier (full weapon rate)
+Constants.NN_STAGE2_BOT_SPEED = 0.85        -- Stage 2 sparring bot movement speed multiplier
+Constants.NN_STAGE2_BOT_JITTER = 0.04       -- Stage 2 sparring bot aim sway (rad, ~2.3 deg)
+Constants.NN_STAGE_MIN_GENS = 30            -- Minimum generations per stage before auto-advancing
+Constants.NN_STAGE1_THRESHOLD = 180         -- Mean fitness to auto-advance Stage 1 -> Stage 2
+Constants.NN_STAGE2_THRESHOLD = 280         -- Mean fitness to auto-advance Stage 2 -> Stage 3 (Self-Play)
 
 return Constants

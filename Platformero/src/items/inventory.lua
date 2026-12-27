@@ -15,10 +15,31 @@ function Inventory.entryMass(entry)
     return math.max(0.5, (item.bulk or 2) * Constants.ITEM_MASS_PER_BULK)
 end
 
--- Total carried backpack mass (kg). Adds to player physics mass (slowing movement/jumps),
--- but NEVER increases Armor Rating (AR).
-function Inventory.backpackMass(gameState)
+-- Physical mass (kg) of all carried Health Stims.
+-- Punishes 1,000-potion hoarders: 1,000 stims = 500 kg of real dead weight (zero AR bonus).
+function Inventory.stimMass(gameState)
+    local count = math.max(0, (gameState and gameState.stims) or 0)
+    return count * Constants.STIM_MASS
+end
+
+-- Physical mass (kg) of holstered/inactive weapons sitting in the player's hotbar slots.
+-- Carrying a 50 kg cannon in Slot 2 while holding a 5 kg pistol in Slot 1 still weighs 55 kg total.
+function Inventory.inactiveWeaponSlotsMass(gameState, activeSlot)
     local totalMass = 0
+    local slots = gameState and gameState.weaponSlots
+    if not slots then return 0 end
+    for slotIndex, weapon in pairs(slots) do
+        if slotIndex ~= activeSlot and type(weapon) == "table" and (weapon.mass or 0) > 0 then
+            totalMass = totalMass + weapon.mass
+        end
+    end
+    return totalMass
+end
+
+-- Total carried backpack + consumable mass (kg).
+-- Adds to player physics mass (slowing movement/jumps), NEVER increases Armor Rating (AR).
+function Inventory.backpackMass(gameState)
+    local totalMass = Inventory.stimMass(gameState)
     for _, entry in ipairs((gameState and gameState.backpack) or {}) do
         totalMass = totalMass + Inventory.entryMass(entry)
     end

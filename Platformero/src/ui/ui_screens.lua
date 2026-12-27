@@ -5,6 +5,7 @@
 -- =============================================================================
 
 local Constants = require("src.config.constants")
+local BuildFlags = require("src.config.build_flags")
 local Random = require("src.core.random")
 local SaveGame = require("src.core.save_game")
 local GameState = require("src.core.game_state")
@@ -45,7 +46,8 @@ function UIScreens.drawTitleScreen(session, screenWidth, screenHeight)
     drawStarfieldBackdrop(screenWidth, screenHeight)
 
     local panelW = Constants.TITLE_PANEL_WIDTH
-    local panelH = session.state and (Constants.TITLE_PANEL_HEIGHT + Constants.TITLE_BUTTON_GAP) or Constants.TITLE_PANEL_HEIGHT
+    local extraRows = (session.state and 1 or 0) + (BuildFlags.ENABLE_TEST_ARENA and 1 or 0)
+    local panelH = Constants.TITLE_PANEL_HEIGHT + extraRows * Constants.TITLE_BUTTON_GAP
     local px = math.floor((screenWidth - panelW) * 0.5)
     local py = math.floor((screenHeight - panelH) * 0.5)
 
@@ -100,6 +102,13 @@ function UIScreens.drawTitleScreen(session, screenWidth, screenHeight)
         session:toast("New game started at Aegis Central Hub!")
     end, { 0.22, 0.42, 0.64 })
     by = by + Constants.TITLE_BUTTON_GAP
+
+    if BuildFlags.ENABLE_TEST_ARENA then
+        UIButtons.draw("t_arena", bx, by, Constants.TITLE_BUTTON_WIDTH, Constants.TITLE_BUTTON_HEIGHT, "Physics Test Arena [DEV]", function()
+            session:enterTestArena()
+        end, { 0.14, 0.48, 0.50 })
+        by = by + Constants.TITLE_BUTTON_GAP
+    end
 
     UIButtons.draw("t_quit", bx, by, Constants.TITLE_BUTTON_WIDTH, Constants.TITLE_BUTTON_HEIGHT, "Quit", function()
         love.event.quit(0)

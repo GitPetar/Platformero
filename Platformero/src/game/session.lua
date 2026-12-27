@@ -5,6 +5,7 @@
 -- =============================================================================
 
 local Constants = require("src.config.constants")
+local BuildFlags = require("src.config.build_flags")
 local SaveGame = require("src.core.save_game")
 local GameState = require("src.core.game_state")
 local AssetLoader = require("src.assets.asset_loader")
@@ -12,6 +13,8 @@ local GalaxyMap = require("src.galaxy.galaxy_map")
 local ShipFuel = require("src.galaxy.ship_fuel")
 local HubGenerator = require("src.world.hub_generator")
 local PlanetGenerator = require("src.world.planet_generator")
+local TestArenaGenerator = require("src.world.test_arena_generator")
+local ItemFactory = require("src.items.item_factory")
 local PlayerStats = require("src.player.player_stats")
 local GrapplingHook = require("src.player.grappling_hook")
 local EnemySpawner = require("src.entities.enemy_spawner")
@@ -56,6 +59,8 @@ function Session.new(assets)
         toastTimer = 0,
         saveTimer = 0,
         smokeMode = false,
+        isTestArena = false,
+        suppressFireUntilRelease = false,
     }, Session)
 end
 
@@ -93,6 +98,7 @@ function Session:getShakeOffset()
 end
 
 function Session:save()
+    if self.isTestArena then return end
     SaveGame.write(self.state, not self.smokeMode)
 end
 
@@ -130,6 +136,7 @@ function Session:enterHub(spawnTag)
     self.ctx = {
         world = world,
         enemies = {},
+        guards = {},
         projectiles = {},
         particles = {},
         texts = {},
@@ -142,6 +149,7 @@ function Session:enterHub(spawnTag)
     self.state.location = "hub"
     self.hubOverlay = nil
     self.invOpen = false
+    self.suppressFireUntilRelease = true
     self:save()
 end
 
@@ -174,6 +182,7 @@ function Session:beamDown(portalId)
     self.ctx = {
         world = world,
         enemies = EnemySpawner.populatePlanet(world, node),
+        guards = EnemySpawner.spawnLandingGuards(world, node),
         projectiles = {},
         particles = {},
         texts = {},
@@ -193,6 +202,7 @@ function Session:beamDown(portalId)
     self.state.location = "planet"
     self.hubOverlay = nil
     self.invOpen = false
+    self.suppressFireUntilRelease = true
     AssetLoader.playSound(self.assets, "portal")
     self:save()
 end
@@ -254,6 +264,7 @@ function Session:emergencyTow()
 end
 
 function Session:activateState(newState, shouldSave)
+    self.isTestArena = false
     self.state = GameState.normalizeLoaded(newState)
     self.player = PlayerStats.newPlayer(self.state)
     local currentNode = GalaxyMap.getNodeByKey(self.state.seed, self.state.currentNodeKey)
@@ -276,6 +287,76 @@ function Session:activateState(newState, shouldSave)
         self.uiTab = "map"
         if shouldSave then self:save() end
     end
+end
+
+
+function Session:enterTestArena()
+    if not BuildFlags.ENABLE_TEST_ARENA then
+        return false
+    end
+
+    local arenaState = GameState.new(9999)
+    arenaState.isTestArena = true
+    arenaState.pixels = 9999
+    arenaState.stims = 5
+    arenaState.ship.maxFuel = 999
+    arenaState.ship.fuel = 999
+    arenaState.weaponSlots[1] = ItemFactory.makeWeapon(9901, 1, 1.0, false, "ranged", "gun", 3)
+    arenaState.weaponSlots[2] = ItemFactory.makeWeapon(9902, 1, 1.0, false, "ranged", "laser", 3)
+    arenaState.equipped.armor = ItemFactory.makeArmor(9903, 1, 1.0, "medium", 3)
+    arenaState.equipped.grapple = ItemFactory.makeGrappleHook(9904, 1, 1.0, false, "cable", 3)
+    arenaState.equipped.pack = ItemFactory.makePack(9905, 1, 1.0, false, "jetpack", 3)
+    arenaState.backpack = {
+        { kind = "item", item = ItemFactory.makePack(9906, 1, 1.0, false, "glider", 3) },
+    }
+
+    self.isTestArena = true
+    self.state = arenaState
+    self.player = PlayerStats.newPlayer(arenaState)
+
+    local world = TestArenaGenerator.generate(self.assets)
+    self.player.x = world.spawn.x
+    self.player.y = world.spawn.y
+    self.player.vx = 0
+    self.player.vy = 0
+    self.player.hp = self.player.maxHP
+    self.player.energy = self.player.maxEnergy
+    GrapplingHook.reset(self.player)
+
+    self.ctx = {
+        world = world,
+        enemies = EnemySpawner.populatePlanet(world, world.node),
+        guards = {},
+        projectiles = {},
+        particles = {},
+        texts = {},
+        loot = {},
+        unlocked = { arena_reset = true, arena_exit = true },
+        onToast = function(msg) self:toast(msg) end,
+        onAutoSave = function() end,
+        onShake = function(power, dur) self:shake(power, dur) end,
+        onDeath = function()
+            self.player.x = world.spawn.x
+            self.player.y = world.spawn.y
+            self.player.vx = 0
+            self.player.vy = 0
+            self.state.ship.fuel = self.state.ship.maxFuel
+            self:toast("Respawned in Test Arena (no penalty).")
+        end,
+    }
+
+    self.state.location = "planet"
+    self.titleOpen = false
+    self.pauseOpen = false
+    self.controlsOpen = false
+    self.rebindingAction = nil
+    self.deathModal = false
+    self.invOpen = false
+    self.hubOverlay = nil
+    self.suppressFireUntilRelease = true
+    AssetLoader.playSound(self.assets, "portal")
+    self:toast("Physics Test Arena loaded! [TAB] swaps Jetpack/Glider.")
+    return true
 end
 
 return Session

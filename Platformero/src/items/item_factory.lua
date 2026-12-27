@@ -23,6 +23,7 @@ local SLOT_BASE_STICKER = {
     weapon  = Constants.GEAR_BASE_VALUE,
     armor   = Constants.GEAR_BASE_VALUE,
     grapple = 70,
+    pack    = 70,
 }
 
 function ItemFactory.baseStickerForSlot(slotType)
@@ -127,23 +128,32 @@ end
 function ItemFactory.makeWeapon(seed, basePower, minPowerBonus, isLoaner, forcedKind, forcedSub, forcedLevel, forcedDrawRoll)
     local rng = Random.new(seed)
     local level, itemPower = resolveLevelAndPower(rng, basePower, minPowerBonus, isLoaner, forcedLevel)
-    local drawRoll = forcedDrawRoll or (isLoaner and 2.5 or rollUniform1To5(rng))
+    local meanRoll = Constants.GEAR_RANDOM_ROLL_MEAN
+    local deterministic = isLoaner or (forcedDrawRoll ~= nil)
+    local drawRoll = forcedDrawRoll or (isLoaner and meanRoll or rollUniform1To5(rng))
+    local rateRoll = deterministic and meanRoll or rollUniform1To5(rng)
+    local projMassRoll = deterministic and meanRoll or rollUniform1To5(rng)
+    local massRoll = deterministic and meanRoll or rollUniform1To5(rng)
+
     local element = rng:pick(ItemsData.ELEMENTS)
     local prefix = isLoaner and "Loaner" or rng:pick(ItemsData.PREFIXES)
     local template = findTemplateByField(ItemsData.RANGED_TYPES, "sub", forcedSub) or rng:pick(ItemsData.RANGED_TYPES)
 
     local pellets = math.max(1, template.pellets or 1)
-    local firingRate = 1.0 / template.rate
-    -- Exact user formulas:
-    --   Starter gun spends CHARGE_BASE / 3 = 33.333... per shot at rate = 1.0s (exact float!)
-    --   Weapon Penetration = 2^(level/10) * PENETRATION_BASE - PENETRATION_BASE
+    local rateMult = rateRoll / meanRoll
+    local shotRate = template.rate * rateMult
+    local firingRate = 1.0 / shotRate
+
+    -- Fixed with level: Weapon Penetration = 2^(level/10) * PENETRATION_BASE - PENETRATION_BASE
+    -- Grows with level AND randomized: Charge Cost, Projectile Mass, Weapon Mass
+    -- Randomized (independent of level): Firing Rate
     local levelScale = math.pow(2, level / 10)
-    local energyCost = (Constants.CHARGE_BASE / Constants.AVERAGE_FIGHT_DURATION) * template.rate * levelScale
+    local energyCost = (Constants.CHARGE_BASE / Constants.AVERAGE_FIGHT_DURATION) * shotRate * levelScale * (drawRoll / meanRoll)
     local energyPerShot = energyCost * (Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE)
     local energyPerProj = energyPerShot / pellets
     local weaponPen = levelScale * Constants.PENETRATION_BASE - Constants.PENETRATION_BASE
-    local scaledProjMass = template.projMass * levelScale
-    local itemMass = (template.bulk or 2) * Constants.ITEM_MASS_PER_BULK
+    local scaledProjMass = template.projMass * levelScale * (projMassRoll / meanRoll)
+    local itemMass = (template.bulk or 2) * Constants.ITEM_MASS_PER_BULK * levelScale * (massRoll / meanRoll)
 
     return {
         id = ItemIds.next(),
@@ -163,12 +173,17 @@ function ItemFactory.makeWeapon(seed, basePower, minPowerBonus, isLoaner, forced
         bulk = template.bulk,
         mass = itemMass,
         firingRate = firingRate,
-        rate = template.rate,
+        shotsPerSec = firingRate,          -- clear alias: shots per second
+        rate = shotRate,
+        shotCooldownSec = shotRate,        -- clear alias: seconds between shots (1 / shotsPerSec)
         energy = energyCost,
+        chargeCost = energyCost,           -- clear alias: suit Charge spent per shot
         energyPerShot = energyPerShot,
+        muzzleDamage = energyPerShot,      -- clear alias: total raw damage at muzzle
         energyPerProj = energyPerProj,
         damage = energyPerProj,
         penetration = weaponPen,
+        bonusPenetration = weaponPen,      -- clear alias: BONUS pen added to PENETRATION_BASE
         projMass = scaledProjMass,
         gravityScale = template.gravityScale,
         drag = template.drag,
@@ -206,8 +221,10 @@ function ItemFactory.makeArmor(seed, basePower, minPowerBonus, forcedWeightId, f
     -- Exact user formulas:
     --   Armor_Quality = 2^(level/10) * ARMOR_QUALITY_BASE - ARMOR_QUALITY_BASE
     --   Armor_Mass    = 2^(level/10) * MASS_BASE - MASS_BASE
+    -- Fixed with level: Armor Quality
+    -- Grows with level AND randomized: Armor Mass (weightRoll / GEAR_RANDOM_ROLL_MEAN)
     local levelScale = math.pow(2, level / 10)
-    local armorMass = levelScale * Constants.MASS_BASE - Constants.MASS_BASE
+    local armorMass = (levelScale * Constants.MASS_BASE - Constants.MASS_BASE) * (weightRoll / Constants.GEAR_RANDOM_ROLL_MEAN)
     local armorQuality = levelScale * Constants.ARMOR_QUALITY_BASE - Constants.ARMOR_QUALITY_BASE
     local value = ItemFactory.stickerValueForLevel(level, ItemFactory.baseStickerForSlot("armor"))
 
@@ -225,26 +242,36 @@ function ItemFactory.makeArmor(seed, basePower, minPowerBonus, forcedWeightId, f
         bulk = profile.bulk,
         mass = armorMass,
         armorQuality = armorQuality,
+        bonusArmorQuality = armorQuality,  -- clear alias: BONUS quality added to ARMOR_QUALITY_BASE
         maxHP = 0,
         maxEnergy = 0,
         value = value,
     }
 end
 
-function ItemFactory.makeGrappleHook(seed, basePower, minPowerBonus, isLoaner, forcedId, forcedLevel)
+function ItemFactory.makeGrappleHook(seed, basePower, minPowerBonus, isLoaner, forcedId, forcedLevel, forcedLengthRoll)
     local rng = Random.new(seed)
     local level, itemPower = resolveLevelAndPower(rng, basePower, minPowerBonus, isLoaner, forcedLevel)
-    local pQuarter = ItemFactory.statScaleFromPower(itemPower)
     local template = findTemplateByField(ItemsData.GRAPPLE_TYPES, "id", forcedId) or rng:pick(ItemsData.GRAPPLE_TYPES)
     local prefix = isLoaner and "Loaner " or ""
 
-    -- Smooth uncapped power-law scaling; pullForce scales with P_item^0.25
-    local range = math.floor(template.range * math.pow(itemPower, 0.35) + 0.5)
-    local pullSpeed = math.floor(template.pullSpeed * math.pow(itemPower, 0.30) + 0.5)
-    local pullForce = math.floor((template.pullForce or Constants.GRAPPLE_BASE_PULL_FORCE) * pQuarter + 0.5)
-    local launchSpeed = math.floor(template.launchSpeed * math.pow(itemPower, 0.35) + 0.5)
+    -- Length does NOT scale with level; strictly randomized around template.range.
+    -- Pull scales with level AND is inversely proportional to length (short = explosive pull, long = reach).
+    -- Swing force scales with level (2^(level/10)) so heavy high-level armor still swings crisply.
+    local meanRoll = Constants.GEAR_RANDOM_ROLL_MEAN
+    local lengthRoll = forcedLengthRoll or (isLoaner and meanRoll or rollUniform1To5(rng))
+    local lengthMult = lengthRoll / meanRoll
+    local range = math.max(Constants.GRAPPLE_MIN_RANGE, math.floor(template.range * lengthMult + 0.5))
+    local effectiveLenRatio = range / math.max(1, template.range)
+
+    local levelScale = math.pow(2, level / 10)
+    local pullForce = math.floor(((template.pullForce or Constants.GRAPPLE_BASE_PULL_FORCE) * levelScale / effectiveLenRatio) + 0.5)
+    local pullSpeed = math.floor((template.pullSpeed * math.sqrt(levelScale) / math.sqrt(effectiveLenRatio)) + 0.5)
+    local swingForce = math.floor((Constants.GRAPPLE_SWING_FORCE * levelScale) + 0.5)
+    local launchSpeed = math.floor(template.launchSpeed * math.pow(itemPower, 0.20) + 0.5)
     local cooldown = math.floor((template.cooldown / math.sqrt(itemPower)) * 100 + 0.5) / 100
-    local itemMass = (template.bulk or 2) * Constants.ITEM_MASS_PER_BULK
+    local massMult = isLoaner and 1.0 or (rollUniform1To5(rng) / meanRoll)
+    local itemMass = (template.bulk or 2) * Constants.ITEM_MASS_PER_BULK * levelScale * massMult
 
     return {
         id = ItemIds.next(),
@@ -254,17 +281,53 @@ function ItemFactory.makeGrappleHook(seed, basePower, minPowerBonus, isLoaner, f
         level = level,
         power = itemPower,
         powerScale = itemPower,
+        lengthRoll = lengthRoll,
         threat = math.max(1, math.floor(basePower or 1)),
         bulk = template.bulk,
         mass = itemMass,
         range = range,
         pullSpeed = pullSpeed,
         pullForce = pullForce,
+        swingForce = swingForce,
         launchSpeed = launchSpeed,
         cooldown = cooldown,
         color = template.color,
         isLoaner = isLoaner and true or false,
         value = isLoaner and 0 or ItemFactory.stickerValueForLevel(level, ItemFactory.baseStickerForSlot("grapple")),
+    }
+end
+
+
+function ItemFactory.makePack(seed, basePower, minPowerBonus, isLoaner, forcedId, forcedLevel)
+    local rng = Random.new(seed)
+    local level, itemPower = resolveLevelAndPower(rng, basePower, minPowerBonus, isLoaner, forcedLevel)
+    local template = findTemplateByField(ItemsData.PACK_TYPES, "id", forcedId) or rng:pick(ItemsData.PACK_TYPES)
+    local prefix = isLoaner and "Loaner " or ""
+    -- Pack thrust, wing lift/drag, and physical mass all scale with 2^(level/10)
+    -- so a level-matched Jetpack or Glider can always lift level-matched armor!
+    local levelScale = math.pow(2, level / 10)
+    local massMult = isLoaner and 1.0 or (rollUniform1To5(rng) / Constants.GEAR_RANDOM_ROLL_MEAN)
+    local itemMass = (template.mass or ((template.bulk or 3) * Constants.ITEM_MASS_PER_BULK)) * levelScale * massMult
+
+    return {
+        id = ItemIds.next(),
+        slotType = "pack",
+        packId = template.id,
+        sub = template.sub,
+        name = prefix .. template.name,
+        level = level,
+        power = itemPower,
+        powerScale = itemPower,
+        threat = math.max(1, math.floor(basePower or 1)),
+        bulk = template.bulk,
+        mass = itemMass,
+        thrustForce = template.thrustForce and math.floor(template.thrustForce * levelScale + 0.5) or nil,
+        fuelPerSec = template.fuelPerSec,
+        liftCoeff = template.liftCoeff and (template.liftCoeff * levelScale) or nil,
+        dragCoeff = template.dragCoeff and (template.dragCoeff * levelScale) or nil,
+        color = template.color,
+        isLoaner = isLoaner and true or false,
+        value = isLoaner and 0 or ItemFactory.stickerValueForLevel(level, ItemFactory.baseStickerForSlot("pack")),
     }
 end
 
@@ -279,6 +342,8 @@ function ItemFactory.makeGearAtMaxBudget(seed, category, maxStickerValue)
         return ItemFactory.makeWeapon(seed, 1, 1.0, false, "ranged", nil, level)
     elseif slot == "armor" then
         return ItemFactory.makeArmor(seed, 1, 1.0, nil, level)
+    elseif slot == "pack" then
+        return ItemFactory.makePack(seed, 1, 1.0, false, nil, level)
     else
         return ItemFactory.makeGrappleHook(seed, 1, 1.0, false, nil, level)
     end
@@ -286,12 +351,14 @@ end
 
 function ItemFactory.rollRandomGear(seed, basePower, minPowerBonus)
     local roll = math.random()
-    if roll < 0.56 then
+    if roll < 0.50 then
         return ItemFactory.makeWeapon(seed, basePower, minPowerBonus)
-    elseif roll < 0.84 then
+    elseif roll < 0.76 then
         return ItemFactory.makeArmor(seed, basePower, minPowerBonus)
-    else
+    elseif roll < 0.90 then
         return ItemFactory.makeGrappleHook(seed, basePower, minPowerBonus)
+    else
+        return ItemFactory.makePack(seed, basePower, minPowerBonus)
     end
 end
 
@@ -309,21 +376,29 @@ function ItemFactory.describeItem(item)
     local lvlLabel = "LV " .. level
     local massKg = item.mass or ((item.bulk or 2) * Constants.ITEM_MASS_PER_BULK)
     if item.slotType == "weapon" then
-        local pen = item.penetration or Constants.PENETRATION_BASE
+        local totalPen = Constants.PENETRATION_BASE + (item.penetration or 0)
         local modeTag = (item.projectileType == "energy" or item.sub == "laser") and "LASER (0G)" or "BALLISTIC"
-        return string.format("%s | %s | DMG %.0f | PEN %.1f | %.0fkg", lvlLabel, modeTag, item.damage or 0, pen, massKg)
+        return string.format("%s | %s | DMG %.0f | %.1f/s | CHG %.0f | PEN %.1f | %.1fkg", lvlLabel, modeTag, item.damage or 0, item.firingRate or 1, item.energy or 0, totalPen, massKg)
     elseif item.slotType == "armor" then
         local pieceQuality = item.armorQuality or ItemFactory.armorQualityFromValue(item.value or Constants.GEAR_BASE_VALUE)
-        local totalMass = Constants.MASS_BASE + massKg
+        local nakedPlusArmorMass = Constants.MASS_BASE + massKg
         local totalQuality = Constants.ARMOR_QUALITY_BASE + pieceQuality
-        local ar = Constants.AR_BASE * (totalQuality / (Constants.PENETRATION_BASE + totalQuality)) * (totalMass / Constants.MASS_BASE)
+        local ar = Constants.AR_BASE * (totalQuality / (Constants.PENETRATION_BASE + totalQuality)) * (nakedPlusArmorMass / Constants.MASS_BASE)
         local mitPct = math.floor((1.0 - (1.0 / math.max(1e-9, ar))) * 100 + 0.5)
-        local spdPct = math.floor(math.sqrt(Constants.MASS_BASE / totalMass) * 100 + 0.5)
+        local spdPct = math.floor(math.sqrt(Constants.MASS_BASE / nakedPlusArmorMass) * 100 + 0.5)
         local classLabel = item.weightClass or "Standard"
         return string.format("%s | %s +%.1fkg | +Q %.2f | MIT %d%% | %d%% SPD", lvlLabel, classLabel, massKg, pieceQuality, mitPct, spdPct)
     elseif item.slotType == "grapple" then
         local forceKN = math.floor(((item.pullForce or Constants.GRAPPLE_BASE_PULL_FORCE) / 1000) + 0.5)
-        return string.format("%s | Range %dpx | Force %dkN | CD %.2fs | %.0fkg", lvlLabel, item.range, forceKN, item.cooldown, massKg)
+        local swingKN = math.floor(((item.swingForce or Constants.GRAPPLE_SWING_FORCE) / 1000) + 0.5)
+        return string.format("%s | Len %dpx | Pull %dkN | Swing %dkN | %.1fkg", lvlLabel, item.range, forceKN, swingKN, massKg)
+    elseif item.slotType == "pack" then
+        if item.sub == "jetpack" then
+            local kN = math.floor(((item.thrustForce or Constants.JETPACK_THRUST_FORCE) / 1000) + 0.5)
+            return string.format("%s | Thrust %dkN | %.1f LY/s | %.0fkg", lvlLabel, kN, item.fuelPerSec or Constants.JETPACK_FUEL_LY_PER_SEC, massKg)
+        else
+            return string.format("%s | Aero Lift %.4f | Zero Fuel | %.0fkg", lvlLabel, item.liftCoeff or Constants.GLIDER_LIFT_COEFF, massKg)
+        end
     end
     return ""
 end

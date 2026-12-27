@@ -9,7 +9,7 @@ Every file has one clear job and short, plain-English functions:
   - `constants.lua` — Pure-Lua source of truth for all tunable progression (`HP_BASE = 100`, `CHARGE_BASE = 100`, `MASS_BASE = 100`, `ARMOR_QUALITY_BASE = 1`, `PENETRATION_BASE = 1`, `JOULES_PER_CHARGE = 500000`, `DAMAGE_PER_JOULE = 0.000002`, `BODY_RESTITUTION = 0.20`, `SAFE_LANDING_JUMP_MULT = 1.15`, `ITEM_MASS_PER_BULK = 2`), Newtonian physics (zero hard caps, zero `MIN_BOUNCE_SPEED`, zero knockback stun), fuel (`SHIP_FUEL_START = 30`, `SHIP_MAX_FUEL_BASE = 40`), economy, and UI numbers.
   - `formulas.lua` — Pure mathematical physics, combat, armor rating, and progression formulas.
   - `creatures.lua` — Data-driven creature roster (`Creatures.LIST`) with justified multipliers.
-  - `tiles.lua` — Named tile IDs (`EMPTY`, `DIRT`, `GRASS`, `STAIR_L`, `DOOR_CLOSED`, etc.).
+  - `tiles.lua` — OOP `TileDef` class registry (`SolidTile`, `PlatformTile`, `BackgroundTile`, `FieldTile`) including `BOUNCY_WALL`, `ICE`, `GRAPPLE_BG`, `GRAV_PULL/PUSH_BG/WALL`, `UPDRAFT`, `BRITTLE_ROCK`, `MAG_RAIL`, `TAR`, and `TREE_TRUNK`.
   - `biomes.lua` — 5 planet biome themes, palettes, and decorative grass/flower tables.
   - `fuels.lua` — Unified Jump Fuel (`LY`) pricing and auto-pickup drop helpers.
   - `items_data.lua` — Continuous power-color readout (`itemColor` / `colorForPowerScale`, NO discrete rarity tiers), elements, weapon (`pen`, `projMass`), tech, **grapple** archetypes, weight-classed **Light/Medium/Heavy** armor profiles (`ARMOR_PROFILES`), and Loaner catalog.
@@ -40,6 +40,7 @@ Every file has one clear job and short, plain-English functions:
   - `physics.lua` — **Single unified 2D Newtonian physics engine** (zero hard velocity caps, zero safe-speed floors): `ensureBody` (`NaN`/`Inf`/mass sanitization), `addForce`/`applyForce`/`applyImpulse`, exact 1:1 two-body `resolvePairCollision`, gravity + implicit linear/quadratic aerodynamic drag, velocity-space tether/pendulum/winch solver (`body.tether`, zero teleportation), `hasCeilingClearance` (crouch safety), auto-substepped AABB tile collision (`MAX_SUBSTEPS = 256`) with restitution/catwalks/stairs/elevator/hazards (`Physics.step`), uncapped `knockbackSpeedFromEnergy` / `projectileSpeedFromEnergy`, and point-body step (`Physics.stepPoint`).
   - `planet_generator.lua` — Surface terrain, catwalk shafts (spaced every 2 tiles for tuned jump), caverns, vaults, portals, and Boss Arena.
   - `hub_generator.lua` — 3-deck walkable Hub Station interior (7 doors, 2 staircases, Turbolift, 5 terminals).
+  - `floating_platforms.lua` — Real-physics spring-buoyant dynamic floating platforms (landing weight, jump recoil, projectile momentum).
   - `hub_mechanics.lua` — Hub door animations and Turbolift cab movement.
   - `world_renderer.lua` — Parallax sky, surface trees/props, and autotiled `SpriteBatch` terrain.
   - `lighting_renderer.lua` — Underground darkness mask, directional flashlight cone, projectile glow, and subtle atmospheric vignette.
