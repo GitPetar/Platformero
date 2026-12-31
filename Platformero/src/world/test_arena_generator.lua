@@ -187,9 +187,9 @@ function TestArenaGenerator.generate(assets)
     world.spawnMarkers = {
         { x = 182 * tilePx, y = ARENA_GROUND_Y * tilePx,       kind = "stalker",      levelOverride = 2 },
         { x = 185 * tilePx, y = (ARENA_GROUND_Y - 4) * tilePx, kind = "bomber_probe", levelOverride = 2 },
-        { x = 188 * tilePx, y = ARENA_GROUND_Y * tilePx,       kind = "raider",       levelOverride = 2 },
+        { x = 188 * tilePx, y = ARENA_GROUND_Y * tilePx,       kind = "humanoid",       levelOverride = 2 },
         { x = 194 * tilePx, y = (ARENA_GROUND_Y - 5) * tilePx, kind = "drone",        levelOverride = 2 },
-        { x = 199 * tilePx, y = ARENA_GROUND_Y * tilePx,       kind = "raider",       levelOverride = 2 },
+        { x = 199 * tilePx, y = ARENA_GROUND_Y * tilePx,       kind = "humanoid",       levelOverride = 2 },
     }
     world.targetDummies = {
         -- Starter target right next to spawn hub

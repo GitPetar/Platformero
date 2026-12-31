@@ -331,7 +331,7 @@ function TutorialMissionGenerator.generate(assets)
     world.guardSpawn = { x = 196.5 * tilePx, y = DECK_Y * tilePx }
     world.stage7SpawnMarkers = {
         { x = 204 * tilePx, y = DECK_Y * tilePx,       kind = "stalker",      levelOverride = -2 },
-        { x = 209 * tilePx, y = DECK_Y * tilePx,       kind = "raider",       levelOverride = -2 },
+        { x = 209 * tilePx, y = DECK_Y * tilePx,       kind = "humanoid",       levelOverride = -2 },
         { x = 214 * tilePx, y = (DECK_Y - 6) * tilePx, kind = "drone",        levelOverride = -2 },
         { x = 220 * tilePx, y = (DECK_Y - 2) * tilePx, kind = "bomber_probe", levelOverride = -2 },
     }

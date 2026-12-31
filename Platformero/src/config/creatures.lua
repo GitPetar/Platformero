@@ -1,172 +1,152 @@
 -- =============================================================================
--- PLATFORMERO — CREATURES REGISTRY (src/config/creatures.lua)
--- Single source of truth for all enemies & bosses (zero build step).
+-- PLATFORMERO — CREATURES REGISTRY (src/config/creatures.lua — v0.31.0)
+-- Composable component & bucket definitions resolved by CreatureComponents.
 --
--- EQUAL-POWER CREATURE RULE:
---   1. All same-level creatures draw from identical base constants in
---      src/config/constants.lua (HP_BASE, MASS_BASE, CHARGE_BASE,
---      WEAPON_CHARGE_PER_SEC, WALK_SPEED_BASE, JUMP_SPEED_BASE).
---   2. Any multiplier ~= 1.0 MUST include a clear `justification` string.
---   3. To add a brand-new creature to the game, copy any entry in
---      Creatures.LIST, change id/displayName/multipliers/tint, and run play.bat.
+-- HOW TO ADD A NEW CREATURE OR VARIANT:
+--   1. Copy any entry or set `extends = "<parent_id>"` (arbitrary bucket depth!).
+--   2. Use `remove = { "comp" }` to strip inherited components.
+--   3. Use `components = { ... }` with multiplier-only (*Mult) overrides.
+--   4. Startup validation automatically catches circular inheritance, mutually
+--      exclusive slot conflicts, and flat numeric overrides.
 -- =============================================================================
 
-local Creatures = {}
-Creatures.LIST = {
+local Factions = require("src.config.factions")
+local CreatureComponents = require("src.config.creature_components")
+
+local RAW_CREATURES = {
+    -- Base Humanoid bucket (shared by Player, Hostile Humanoids, Guards, and Bosses)
     {
-        id = "raider",
-        displayName = "Raider",
+        id = "humanoid",
+        displayName = "Humanoid",
         role = "standard",
-        creatureClass = "geared",
-        visualRig = "raider",
-        aiBehavior = "ranged_kite",
-        weaponPref = "mixed",
+        visualRig = "humanoid",
         spawnWeight = 1,
-        hpMult = 1,
-        massMult = 1,
-        chargeMult = 1,
-        attackMult = 1,
-        walkSpeedMult = 1.0,
-        jumpSpeedMult = 1,
-        groundAccelMult = 1.0,
-        w = 24,
-        h = 52,
-        pellets = 1,
-        shootCd = 1.35,
         tint = { 1.0000, 1.0000, 1.0000 },
-        justification = "Raider: 1:1 humanoid peer to the Player (1.0x HP, mass, charge, gear, walk speed, jump speed, and ground acceleration).",
+        components = {
+            body = { hpMult = 1.0, massMult = 1.0, chargeMult = 1.0, baseW = 24, baseH = 52 },
+            movement = { mode = "walk", walkSpeedMult = 1.0, jumpSpeedMult = 1.0, groundAccelMult = 1.0, canCrouch = true },
+            equipment = { weaponPref = "mixed", allowArmor = true, allowGrapple = false, allowPack = false, pellets = 1, shootCdMult = 1.0 },
+            ai_profile = { profile = "raider", behavior = "ranged_kite", faction = Factions.ID.HOSTILE },
+        },
+        justification = "Humanoid: Canonical 1:1 bipedal base bucket shared by Player, Guards, and Hostile Humanoids (1.0x HP, mass, charge, gear, walk speed, jump speed, and ground acceleration).",
     },
+    -- Corporate Security Guard: inherits ALL Humanoid components + adds post_regeneration!
+    {
+        id = "guard",
+        displayName = "Security Guard",
+        extends = "humanoid",
+        role = "guard",
+        spawnWeight = 0,
+        tint = { 0.3800, 0.8800, 1.0000 },
+        components = {
+            equipment = { allowGrapple = true, allowPack = true },
+            post_regeneration = { hpPerSecMult = 1.0, outOfCombatDelayMult = 1.0, postRadiusMult = 1.0 },
+            ai_profile = { profile = "guard", behavior = "ranged_kite", faction = Factions.ID.CORPORATE, leashRangeMult = 1.0 },
+        },
+        justification = "Security Guard: Inherits 1:1 Humanoid bucket + adds post_regeneration (heals over time when standing on designated post out of combat) and Corporate Guard AI.",
+    },
+    -- Agile Quadruped Melee Predator
     {
         id = "stalker",
         displayName = "Stalker",
         role = "standard",
-        creatureClass = "gearless",
         visualRig = "stalker",
-        aiBehavior = "melee_leap",
-        weaponPref = "none",
         spawnWeight = 1,
-        hpMult = 1,
-        massMult = 0.8,
-        chargeMult = 1,
-        attackMult = 1,
-        walkSpeedMult = 1.15,
-        jumpSpeedMult = 1.1,
-        groundAccelMult = 1.15,
-        w = 34,
-        h = 28,
-        pellets = 1,
-        shootCd = 0,
         tint = { 1.0000, 1.0000, 1.0000 },
-        justification = "Stalker: Lean agile melee predator, so Mass_Mult = 0.80. Must close distance without guns, so Walk_Speed_Mult = 1.15 and Jump_Speed_Mult = 1.10. Equal 1.0x HP and Attack.",
+        components = {
+            body = { hpMult = 1.0, massMult = 0.8, chargeMult = 1.0, baseW = 34, baseH = 28 },
+            movement = { mode = "walk", walkSpeedMult = 1.15, jumpSpeedMult = 1.1, groundAccelMult = 1.15, canCrouch = false },
+            natural_attack = { style = "melee", weaponPref = "none", attackMult = 1.0, pellets = 1 },
+            ai_profile = { profile = "stalker", behavior = "melee_leap", faction = Factions.ID.HOSTILE },
+        },
+        justification = "Stalker: Lean agile melee predator (massMult = 0.80). Must close distance without guns (walkSpeedMult = 1.15, jumpSpeedMult = 1.10, groundAccelMult = 1.15). Equal 1.0x HP and Attack.",
     },
+    -- Newtonian Thruster Flyer
     {
         id = "drone",
         displayName = "Probe",
         role = "standard",
-        creatureClass = "gearless",
         visualRig = "drone",
-        aiBehavior = "flying_ranged",
-        weaponPref = "laser",
         spawnWeight = 1,
-        hpMult = 0.8,
-        massMult = 0.7,
-        chargeMult = 1,
-        attackMult = 1,
-        walkSpeedMult = 0.85,
-        jumpSpeedMult = 0,
-        groundAccelMult = 1.0,
-        w = 30,
-        h = 24,
-        pellets = 1,
-        shootCd = 1.35,
         tint = { 1.0000, 1.0000, 1.0000 },
-        justification = "Probe: Legless Newtonian thruster flyer under full gravity with an independent fixed fuel tank and zero jump collision cushioning (Jump_Speed_Mult = 0). Fragile airborne chassis (HP_Mult = 0.80, Mass_Mult = 0.70, Walk_Speed_Mult = 0.85). Equal 1.0x Attack.",
+        components = {
+            body = { hpMult = 0.8, massMult = 0.7, chargeMult = 1.0, baseW = 30, baseH = 24 },
+            movement = { mode = "fly", walkSpeedMult = 0.85, groundAccelMult = 1.0, fuelMult = 1.0, canCrouch = false },
+            natural_attack = { style = "ranged", weaponPref = "laser", attackMult = 1.0, pellets = 1, shootCdMult = 1.0 },
+            ai_profile = { profile = "drone", behavior = "flying_ranged", faction = Factions.ID.HOSTILE },
+        },
+        justification = "Probe: Legless Newtonian thruster flyer under full gravity with fixed fuel tank and zero jump collision cushioning. Fragile airborne chassis (hpMult = 0.80, massMult = 0.70, walkSpeedMult = 0.85). Equal 1.0x Attack.",
     },
+    -- Volatile Explosive Flyer: inherits Probe (`drone`) + adds `explosive_core`!
     {
         id = "bomber_probe",
         displayName = "Bomber Probe",
+        extends = "drone",
         role = "standard",
-        creatureClass = "gearless",
         visualRig = "bomber_probe",
-        aiBehavior = "flying_bomber",
-        weaponPref = "none",
         spawnWeight = 0.55,
-        hpMult = 0.65,
-        massMult = 0.65,
-        chargeMult = 1,
-        attackMult = 1,
-        walkSpeedMult = 1.05,
-        jumpSpeedMult = 0,
-        groundAccelMult = 1.0,
-        w = 28,
-        h = 24,
-        pellets = 1,
-        shootCd = 0,
         tint = { 1.0000, 0.3800, 0.1800 },
-        justification = "Bomber Probe: Legless Newtonian thruster flyer under full gravity with independent fixed fuel tank and zero jump collision cushioning (Jump_Speed_Mult = 0). Volatile explosive chassis trades durability and mass (HP_Mult = 0.65, Mass_Mult = 0.65) for dive thrust (Walk_Speed_Mult = 1.05) and detonates via physical blast wave on death or proximity fuse.",
+        components = {
+            body = { hpMult = 0.65, massMult = 0.65, baseW = 28, baseH = 24 },
+            movement = { walkSpeedMult = 1.05 },
+            natural_attack = { style = "none", weaponPref = "none" },
+            explosive_core = { blastRadiusMult = 1.0, blastDamageMult = 1.0, proximityFuse = true },
+            ai_profile = { profile = "bomber_probe", behavior = "flying_bomber" },
+        },
+        justification = "Bomber Probe: Inherits Probe thruster bucket + adds explosive_core. Volatile chassis trades durability and mass (hpMult = 0.65, massMult = 0.65) for dive thrust (walkSpeedMult = 1.05).",
     },
+    -- Armored Planet Mini-Boss: inherits Humanoid!
     {
         id = "guardian",
         displayName = "Vault Guardian",
+        extends = "humanoid",
         role = "guardian",
-        creatureClass = "geared",
         visualRig = "guardian",
-        aiBehavior = "boss_guardian",
-        weaponPref = "gun",
         spawnWeight = 0,
-        hpMult = 1.25,
-        massMult = 1.15,
-        chargeMult = 1,
-        attackMult = 1,
-        walkSpeedMult = 0.85,
-        jumpSpeedMult = 1,
-        groundAccelMult = 0.85,
-        w = 34,
-        h = 58,
-        pellets = 3,
-        shootCd = 1.25,
         tint = { 1.0000, 1.0000, 1.0000 },
-        justification = "Vault Guardian: Armored planet mini-boss built for a longer duel (HP_Mult = 1.25). Heavy armored frame resists knockback (Mass_Mult = 1.15) and moves more deliberately (Walk_Speed_Mult = 0.85).",
+        components = {
+            body = { hpMult = 1.25, massMult = 1.15, baseW = 34, baseH = 58 },
+            movement = { walkSpeedMult = 0.85, groundAccelMult = 0.85, canCrouch = false },
+            equipment = { weaponPref = "gun", pellets = 3, shootCdMult = 1.25 / 1.35 },
+            boss_aura = { tier = "guardian", phaseCount = 1 },
+            ai_profile = { profile = "guardian", behavior = "boss_guardian" },
+        },
+        justification = "Vault Guardian: Inherits Humanoid bucket + boss_aura. Armored mini-boss built for a longer duel (hpMult = 1.25, massMult = 1.15, walkSpeedMult = 0.85, groundAccelMult = 0.85).",
     },
+    -- Final Omega Boss: multi-level inheritance (humanoid -> guardian -> boss)!
     {
         id = "boss",
         displayName = "The Sovereign Architect",
+        extends = "guardian",
         role = "omega",
-        creatureClass = "geared",
         visualRig = "boss",
-        aiBehavior = "boss_omega",
-        weaponPref = "laser",
         spawnWeight = 0,
-        hpMult = 1.8,
-        massMult = 1.4,
-        chargeMult = 1.5,
-        attackMult = 1,
-        walkSpeedMult = 0.9,
-        jumpSpeedMult = 1,
-        groundAccelMult = 0.65,
-        w = 68,
-        h = 112,
-        pellets = 3,
-        shootCd = 1.2,
         tint = { 1.0000, 1.0000, 1.0000 },
-        justification = "Sovereign Architect: Final multi-phase Omega boss (HP_Mult = 1.80). Massive frame resists knockback (Mass_Mult = 1.40), oversized core sustains volleys (Charge_Mult = 1.50), slower stride (Walk_Speed_Mult = 0.90).",
+        components = {
+            body = { hpMult = 1.8, massMult = 1.4, chargeMult = 1.5, baseW = 68, baseH = 112 },
+            movement = { walkSpeedMult = 0.9, groundAccelMult = 0.65 },
+            equipment = { weaponPref = "laser", pellets = 3, shootCdMult = 1.2 / 1.35 },
+            boss_aura = { tier = "omega", phaseCount = 3 },
+            ai_profile = { profile = "boss", behavior = "boss_omega" },
+        },
+        justification = "Sovereign Architect: Inherits Vault Guardian (humanoid -> guardian -> boss). Massive Omega boss frame (hpMult = 1.80, massMult = 1.40, chargeMult = 1.50, walkSpeedMult = 0.90, groundAccelMult = 0.65).",
     },
 }
 
-Creatures.BY_ID = {}
-for _, def in ipairs(Creatures.LIST) do
-    Creatures.BY_ID[def.id] = def
-end
+local Creatures = {}
+Creatures.RAW_LIST = RAW_CREATURES
+Creatures.LIST, Creatures.BY_ID = CreatureComponents.resolveAll(RAW_CREATURES)
 
 function Creatures.get(id)
+    if id == "raider" then id = "humanoid" end
     return Creatures.BY_ID[id] or Creatures.LIST[1]
 end
 
 function Creatures.getSpawnPool(allowFlying)
     local pool = {}
     for _, def in ipairs(Creatures.LIST) do
-        if def.role == 'standard' and (def.spawnWeight or 0) > 0 then
-            local isFlying = (def.aiBehavior == 'flying_ranged' or def.aiBehavior == 'flying_bomber')
+        if def.role == "standard" and (def.spawnWeight or 0) > 0 then
+            local isFlying = def.tags and def.tags.canFly
             if allowFlying or (not isFlying) then
                 pool[#pool + 1] = def
             end
@@ -178,7 +158,7 @@ end
 function Creatures.pickStandard(rng, allowFlying)
     local pool = Creatures.getSpawnPool(allowFlying)
     if #pool == 0 then pool = Creatures.getSpawnPool(true) end
-    if #pool == 0 then return 'raider' end
+    if #pool == 0 then return "humanoid" end
     local total = 0
     for _, def in ipairs(pool) do total = total + (def.spawnWeight or 1) end
     local roll = rng:next() * total
@@ -191,11 +171,11 @@ function Creatures.pickStandard(rng, allowFlying)
 end
 
 function Creatures.getBoss(isOmega)
-    local targetRole = isOmega and 'omega' or 'guardian'
+    local targetRole = isOmega and "omega" or "guardian"
     for _, def in ipairs(Creatures.LIST) do
         if def.role == targetRole then return def end
     end
-    return Creatures.BY_ID[isOmega and 'boss' or 'guardian'] or Creatures.LIST[1]
+    return Creatures.BY_ID[isOmega and "boss" or "guardian"] or Creatures.LIST[1]
 end
 
 return Creatures

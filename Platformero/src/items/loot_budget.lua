@@ -89,7 +89,7 @@ end
 -- Unified 5-Step Pareto Reward Pipeline (shared by Enemies & Chests).
 function LootBudget.settleReward(sourcePower, profile, threatLevel, forcedMultiplier, forcedDrops)
     local threat = math.max(1, threatLevel or 1)
-    local prof = profile or LootTables.CREATURE_PROFILES.raider
+    local prof = profile or LootTables.CREATURE_PROFILES.humanoid
 
     -- Step 1: Split Reward Budget into Loot Budget & XP (Chests use 100% Loot Budget).
     local rewardBudget = LootBudget.computeRewardUnits(sourcePower)

@@ -88,6 +88,8 @@ AIBrain.PROFILES = {
     },
 }
 
+AIBrain.PROFILES.humanoid = AIBrain.PROFILES.raider
+
 function AIBrain.new(profileName)
     local profile = AIBrain.PROFILES[profileName] or AIBrain.PROFILES.raider
     return setmetatable({

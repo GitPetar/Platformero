@@ -21,6 +21,7 @@
 
 local Constants = require("src.config.constants")
 local Factions = require("src.config.factions")
+local CreatureComponents = require("src.config.creature_components")
 local Physics = require("src.world.physics")
 
 local Creature = {}
@@ -98,6 +99,9 @@ function Creature.new(spec, mt)
         hasGear = spec.hasGear and true or false,
         faction = spec.faction or (spec.isPlayer and Factions.ID.CORPORATE or Factions.ID.HOSTILE),
         tags = spec.tags or {},
+        components = spec.components or {},
+        _sinceDamageTimer = 999,
+        _isPostRegenerating = false,
         brain = spec.brain,
 
         -- Species baseline properties (floats)
@@ -261,8 +265,16 @@ function Creature:tickEnergy(dt)
     self.energy = math.min(self.maxEnergy or Constants.CHARGE_BASE, (self.energy or 0) + regen * dt)
 end
 
+function Creature:hasComponent(name)
+    return self.components ~= nil and self.components[name] ~= nil
+end
+
+function Creature:getComponent(name)
+    return self.components and self.components[name] or nil
+end
+
 -- Unified per-frame timer tick shared by EVERY creature (Player, Enemies, Guards, Neural Lab fighters).
--- Keeps Charge regen, damage flash, hazard tick cooldown, recoil slide lock, and slow timers 100% symmetric (zero invuln, zero collision cooldown).
+-- Keeps Charge regen, damage flash, hazard tick cooldown, recoil slide lock, slow timers, and attached components 100% symmetric.
 function Creature:tickTimers(dt)
     self.hitFlash = math.max(0, (self.hitFlash or 0) - dt)
     self.attackCd = math.max(0, (self.attackCd or 0) - dt)
@@ -270,7 +282,9 @@ function Creature:tickTimers(dt)
     self.recoilLockTimer = math.max(0, (self.recoilLockTimer or 0) - dt)
     self.slowTimer = math.max(0, (self.slowTimer or 0) - dt)
     self.shootAnimTimer = math.max(0, (self.shootAnimTimer or 0) - dt)
+    self._sinceDamageTimer = (self._sinceDamageTimer or 999) + dt
     self:tickEnergy(dt)
+    CreatureComponents.tick(self, dt)
 end
 
 -- Spends Charge without pausing regeneration. Returns true if creature had enough Charge.
@@ -333,6 +347,10 @@ function Creature:takeDamage(rawDamage, incomingPenetration, knockX, knockY, pro
     local postArDamage = ((rawDamage or 0) * damageFraction) / math.max(1e-9, ar)
     local finalDamage = Creature.rollPostMitigation(postArDamage, opts.forcedRoll)
     self.hp = self.hp - finalDamage
+    if finalDamage > 0 then
+        self._sinceDamageTimer = 0
+        self._isPostRegenerating = false
+    end
     self.hitFlash = Constants.HIT_FLASH_DURATION
 
     local kbSpeed = 0

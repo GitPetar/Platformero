@@ -30,7 +30,7 @@ LootTables.CREATURE_PROFILES = {
         guaranteed = {},
         weights = { fuel = 55, gear = 25, stim = 20, pixels = 40 },
     },
-    raider = {
+    humanoid = {
         lootPct = 0.50,
         maxGearDrops = 1,
         maxItemDraws = 2,
@@ -92,8 +92,9 @@ function LootTables.forEnemy(enemy)
     elseif enemy and enemy.isBoss then
         return LootTables.CREATURE_PROFILES.guardian
     end
-    local kind = enemy and enemy.kind or "raider"
-    return LootTables.CREATURE_PROFILES[kind] or LootTables.CREATURE_PROFILES.raider
+    local kind = enemy and enemy.kind or "humanoid"
+    if kind == "raider" then kind = "humanoid" end
+    return LootTables.CREATURE_PROFILES[kind] or LootTables.CREATURE_PROFILES.humanoid
 end
 
 function LootTables.forChest(chestKind)

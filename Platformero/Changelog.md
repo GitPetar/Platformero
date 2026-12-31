@@ -1,3 +1,21 @@
+## v0.31.0 — Composable Creature Components & Multi-Level Bucket System
+- **Composable Component Engine (`src/config/creature_components.lua`, `src/config/constants.lua`)**:
+  - Added canonical component schemas (`body`, `movement` with `mode = "walk" | "fly"`, `equipment`, `natural_attack`, `explosive_core`, `post_regeneration`, `ai_profile`, `boss_aura`).
+  - Supports multi-level bucket inheritance (`extends`), component removal (`remove = { ... }`), multiplier-only numeric overrides (`*Mult`), and `CreatureComponents.createVariant(baseDef, spec)` for runtime variants.
+  - Build-time startup validation catches circular inheritance, unknown components/fields, flat numeric overrides, and mutually exclusive slot conflicts (`equipment` vs `natural_attack`), while auto-deriving capability `tags` (`canWalk`, `canJump`, `canFly`, `canCrouch`, `isBoss`, etc.).
+- **Bucket-Based Creature Registry (`src/config/creatures.lua`, `src/entities/creature.lua`, `src/player/player_stats.lua`, `src/entities/enemy_spawner.lua`, `src/entities/guard_ai.lua`)**:
+  - `guard` now inherits the entire `humanoid` bucket and adds `post_regeneration` (heals 8% maxHP/sec with green particles when standing on its designated `leashPost` after 4s out of combat).
+  - `bomber_probe` inherits `drone` + adds `explosive_core`; `guardian` inherits `humanoid` + adds `boss_aura`; `boss` inherits `guardian` (`humanoid -> guardian -> boss`).
+  - `Creature:hasComponent(name)`, `Creature:getComponent(name)`, and `CreatureComponents.tick(self, dt)` run uniformly for every creature.
+
+## v0.30.7 — Multi-Platform Hold-Down Descent & Canonical Humanoid Unification
+- **Continuous Multi-Platform Drop-Through (`src/entities/world_simulator.lua`)**:
+  - Holding `Down` while airborne (or during `dropTimer`) now keeps `dropThroughPlatforms = true` across every one-way Catwalk, Stair, and Floating Platform below until `Down` is released or solid ground is reached, while holding `Down` alone on a platform still crouches.
+- **Canonical `Humanoid` Species (`src/config/creatures.lua`, `src/player/player_stats.lua`, `src/entities/enemy_spawner.lua`, `src/config/loot_tables.lua`, `src/entities/ai_brain.lua`, `src/entities/skeleton_renderer.lua`, `src/entities/world_objects_renderer.lua`, `src/ai/nn_trainer.lua`, world generators)**:
+  - Replaced `"raider"` in `Creatures.LIST` with canonical `id = "humanoid"` (`displayName = "Humanoid"`). Player (`PlayerStats.newPlayer`), Security Guards (`EnemySpawner.spawnSingleGuard`), and hostile Humanoids (`EnemySpawner.populatePlanet`) all instantiate from the exact same `Creatures.get("humanoid")` definition, differing only in AI/controller and faction.
+- **Grapple Swing Jump Momentum Audit (`src/player/grappling_hook.lua`, `src/world/physics.lua`)**:
+  - Verified that jumping from a latched, taut grappling hook preserves 100% of horizontal swing velocity (`vx`), preserves upward swing velocity (`vy < 0`) while adding the `0.92 * jumpVel` vault boost, and conserves above-walk-speed slingshot momentum in mid-air.
+
 ## v0.30.6 — Complete Tutorial Redesign: 7-Stage Playable Prologue ("Proving Grounds")
 - **Separated Tutorial from Sandbox (`src/ui/ui_screens.lua`, `src/game/session.lua`)**:
   - Brand-new **`Play Tutorial: Proving Grounds`** button launches a handcrafted, linear, gradual 7-stage prologue (`Session:enterTutorialMission`) with zero dev portals, zero QA zone signs, zero ASCII `[x]` checklist boxes, and zero debug warp buttons.

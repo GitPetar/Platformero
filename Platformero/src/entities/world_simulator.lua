@@ -79,11 +79,13 @@ local function stepSinglePlayer(ctx, gameState, player, dt, input, assets)
     player._jumpHeld = input.jumpHeld and true or false
 
     -- 5. ONE unified physics step: gravity + fields + drag + tether/winch + substepped collision.
+    -- Holding down while airborne (or during dropTimer) lets the player descend through multiple platforms.
+    local dropThrough = ((player.dropTimer or 0) > 0) or (input.down and not player.onGround)
     local contact = Physics.step(world, player, dt, {
-        dropThroughPlatforms = (player.dropTimer or 0) > 0,
+        dropThroughPlatforms = dropThrough,
         jumpHeld = input.jumpHeld and true or false,
     })
-    FloatingPlatforms.resolveBody(world, player, dt, (player.dropTimer or 0) > 0, input.jumpHeld and true or false)
+    FloatingPlatforms.resolveBody(world, player, dt, dropThrough, input.jumpHeld and true or false)
 
     -- Track mid-air wall touch for energy-conserving Wall-Kick
     if contact.hitWall and not player.onGround and (contact.wallDir or 0) ~= 0 then

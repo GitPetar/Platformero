@@ -813,7 +813,7 @@ function CreatureAI.updateAll(ctx, gameState, player, dt, assets)
             end
 
             if not enemy.brain then
-                enemy.brain = AIBrain.new(enemy.kind or "raider")
+                enemy.brain = AIBrain.new(enemy.kind or "humanoid")
             end
             local target, hasLOS, tDx, tDy, tDist = enemy.brain:updatePerception(enemy, ctx, nearestPlayer, dt)
             local goal = enemy.brain:decide(enemy, ctx.world)

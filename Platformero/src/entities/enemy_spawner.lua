@@ -134,7 +134,7 @@ local function spawnFromDefinition(def, x, y, level, stats, rng, opts)
     local baseAttackInterval = Constants.TARGET_HIT_INTERVAL
 
     local weapon, armor = nil, nil
-    local tags = {
+    local tags = def.tags or {
         humanoid = (def.creatureClass == "geared"),
         canWalk = not isFlying,
         canJump = not isFlying,
@@ -142,7 +142,8 @@ local function spawnFromDefinition(def, x, y, level, stats, rng, opts)
         canCrouch = (def.creatureClass == "geared" and not isBoss),
         isBoss = isBoss,
     }
-    local brain = AIBrain.new(def.id)
+    local aiProfile = opts.aiProfile or def.aiProfile or (def.id == "humanoid" and "raider" or def.id)
+    local brain = AIBrain.new(aiProfile)
     local enemy
     if def.creatureClass == "geared" then
         local weaponSub = resolveWeaponSub(def.weaponPref, rng)
@@ -152,6 +153,7 @@ local function spawnFromDefinition(def, x, y, level, stats, rng, opts)
             x = x, y = y, w = def.w or 24, h = def.h or 52,
             faction = def.faction or Factions.ID.HOSTILE,
             tags = tags,
+            components = def.components,
             brain = brain,
             facing = isBoss and -1 or (rng:next() < 0.5 and 1 or -1),
             level = level, stats = stats,
@@ -173,6 +175,7 @@ local function spawnFromDefinition(def, x, y, level, stats, rng, opts)
             x = x, y = y, w = def.w or 30, h = def.h or 28,
             faction = def.faction or Factions.ID.HOSTILE,
             tags = tags,
+            components = def.components,
             brain = brain,
             facing = isBoss and -1 or (rng:next() < 0.5 and 1 or -1),
             level = level, stats = stats,
@@ -200,8 +203,9 @@ local function spawnFromDefinition(def, x, y, level, stats, rng, opts)
     enemy.weaponPref = def.weaponPref or "none"
     enemy.flying = isFlying
     if isFlying then
-        enemy.maxFuel = Constants.FLY_FUEL_MAX
-        enemy.fuel = Constants.FLY_FUEL_MAX
+        local fuelMax = Constants.FLY_FUEL_MAX * (def.fuelMult or 1.0)
+        enemy.maxFuel = fuelMax
+        enemy.fuel = fuelMax
         enemy.refueling = false
         enemy.thrustX = 0
         enemy.thrustY = 0
@@ -318,10 +322,11 @@ function EnemySpawner.spawnTargetDummy(spec)
     return dummy
 end
 
--- Spawns a single friendly Corporate Security Guard (shared by Landing Guards & Playground Guard Console).
+-- Spawns a single friendly Corporate Security Guard (inherits Humanoid bucket + post_regeneration + Guard AI).
 function EnemySpawner.spawnSingleGuard(world, x, y, guardLevel, seed, side)
     local rng = Random.new(seed or 7711)
     side = side or 1
+    local def = Creatures.get("guard")
     local itemSeed = rng:int(1, 9999999)
     local stats = distributeTokens(guardLevel, rng)
     local weaponSub = ItemsData.RANGED_TYPES[rng:int(1, #ItemsData.RANGED_TYPES)].sub
@@ -331,10 +336,11 @@ function EnemySpawner.spawnSingleGuard(world, x, y, guardLevel, seed, side)
     local pack = ItemFactory.makePack(itemSeed + 47, 1, 1.0, false, nil, guardLevel)
 
     local guard = GearedCreature.new({
-        x = x, y = y, w = 24, h = 52,
-        faction = Factions.ID.CORPORATE,
-        tags = { humanoid = true, canWalk = true, canJump = true, canCrouch = true },
-        brain = AIBrain.new("guard"),
+        x = x, y = y, w = def.w or 24, h = def.h or 52,
+        faction = def.faction or Factions.ID.CORPORATE,
+        tags = def.tags or { humanoid = true, canWalk = true, canJump = true, canCrouch = true },
+        components = def.components,
+        brain = AIBrain.new(def.aiProfile or "guard"),
         facing = side,
         level = guardLevel,
         stats = stats,
@@ -342,12 +348,13 @@ function EnemySpawner.spawnSingleGuard(world, x, y, guardLevel, seed, side)
         armor = armor,
         grapple = grapple,
         pack = pack,
-        baseMass = Constants.MASS_BASE,
-        baseHP = Constants.HP_BASE,
-        baseEnergy = Constants.CHARGE_BASE,
-        baseEnergyRegen = Constants.CHARGE_REGEN_BASE,
-        baseWalkSpeed = Constants.WALK_SPEED_BASE,
-        baseJumpSpeed = Constants.JUMP_SPEED_BASE,
+        baseMass = Constants.MASS_BASE * (def.massMult or 1.0),
+        baseHP = Constants.HP_BASE * (def.hpMult or 1.0),
+        baseEnergy = Constants.CHARGE_BASE * (def.chargeMult or 1.0),
+        baseEnergyRegen = Constants.CHARGE_REGEN_BASE * (def.chargeMult or 1.0),
+        baseWalkSpeed = Constants.WALK_SPEED_BASE * (def.walkSpeedMult or 1.0),
+        baseJumpSpeed = Constants.JUMP_SPEED_BASE * (def.jumpSpeedMult or 1.0),
+        groundAccelMult = def.groundAccelMult or 1.0,
         drag = Constants.BODY_QUADRATIC_DRAG,
         linearDrag = Constants.BODY_STOKES_DRAG,
         gravityScale = 1.0,
@@ -362,13 +369,16 @@ function EnemySpawner.spawnSingleGuard(world, x, y, guardLevel, seed, side)
     end
     guard.hp = guard.maxHP
     guard.energy = guard.maxEnergy
+    guard.kind = def.id
+    guard.def = def
+    guard.visualRig = def.visualRig
     guard.isGuard = true
     guard.name = "Security Guard"
     guard.grapple = grapple
     guard.pack = pack
     guard.postX = x
     guard.postY = y
-    guard.leashPost = { x = x, y = y, range = Constants.GUARD_LEASH_RANGE }
+    guard.leashPost = { x = x, y = y, range = Constants.GUARD_LEASH_RANGE * (def.leashRangeMult or 1.0) }
     guard.postFacing = side
     guard.aimAngle = side == 1 and 0 or math.pi
     guard.shootCd = 0.25 + rng:next() * 0.25

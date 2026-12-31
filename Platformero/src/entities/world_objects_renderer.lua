@@ -468,7 +468,7 @@ local function drawSingleEnemy(enemy, assets, sx, sy, time)
     local aim = enemy.aimAngle or (enemy.facing == 1 and 0 or math.pi)
     local rig = enemy.visualRig or enemy.kind
 
-    if rig == "raider" then
+    if rig == "humanoid" or rig == "raider" then
         local wpn = enemy.weapon or { kind = "ranged", sub = "rifle", elemColor = { 1.0, 0.32, 0.24 } }
         local pose = SkeletonRig.solveHumanoid({
             x = sx, y = sy, scale = 1.0, facing = enemy.facing,
@@ -477,7 +477,7 @@ local function drawSingleEnemy(enemy, assets, sx, sy, time)
             aimAngle = aim, animTime = enemy.animTime, idleTime = time or 0,
             windupFrac = windupFrac, recoveryFrac = recovFrac, hasWeapon = true, weapon = wpn,
         })
-        SkeletonRenderer.drawHumanoid(pose, "raider", {
+        SkeletonRenderer.drawHumanoid(pose, "humanoid", {
             tint = statusTint, armorWeightRoll = 2.4, weapon = wpn, muzzleFlash = recovFrac > 0.65 and 0.06 or 0,
         })
     elseif rig == "guardian" then
@@ -758,7 +758,7 @@ local function drawSingleGuard(guard, sx, sy, time, world, cameraX, cameraY, scr
         aimAngle = aim, animTime = guard.animTime or 0, idleTime = time or 0,
         windupFrac = windupFrac, recoveryFrac = recovFrac, hasWeapon = true, weapon = wpn,
     })
-    SkeletonRenderer.drawHumanoid(pose, "raider", {
+    SkeletonRenderer.drawHumanoid(pose, "humanoid", {
         tint = statusTint,
         armorWeightRoll = (guard.armor and guard.armor.weightRoll) or 2.8,
         weapon = wpn,

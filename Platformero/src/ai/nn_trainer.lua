@@ -411,7 +411,7 @@ local function spawnArenaFighter(world, x, y, faction, seed, withGear, morphOver
     local stats = randomStatTokens(level, rng)
 
     if isGuardMorph then
-        def = Creatures.get("raider")
+        def = Creatures.get("humanoid")
         isBomber = false; isFlying = false; isMelee = false; isGeared = true
     elseif isHybrid then
         -- Procedural synthetic creature (simulates future unannounced species & bred hybrids!)

@@ -7,6 +7,7 @@
 -- =============================================================================
 
 local Constants = require("src.config.constants")
+local Creatures = require("src.config.creatures")
 local Factions = require("src.config.factions")
 local AssetLoader = require("src.assets.asset_loader")
 local Effects = require("src.entities.effects")
@@ -53,25 +54,31 @@ function PlayerStats.recalculate(gameState, player)
 end
 
 function PlayerStats.newPlayer(gameState)
+    local def = Creatures.get("humanoid")
     local player = GearedCreature.new({
         isPlayer = true,
         faction = Factions.ID.CORPORATE,
-        tags = { humanoid = true, canWalk = true, canJump = true, canCrouch = true },
+        tags = def.tags or { humanoid = true, canWalk = true, canJump = true, canCrouch = true },
+        components = def.components,
         level = gameState.level or 1,
         stats = gameState.stats,
-        w = 24,
-        h = Constants.HUMANOID_STANDING_HEIGHT,
-        baseMass = Constants.MASS_BASE,
-        baseHP = Constants.HP_BASE,
-        baseEnergy = Constants.CHARGE_BASE,
-        baseEnergyRegen = Constants.CHARGE_REGEN_BASE,
-        baseWalkSpeed = Constants.WALK_SPEED_BASE,
-        baseJumpSpeed = Constants.JUMP_SPEED_BASE,
+        w = def.w or 24,
+        h = def.h or Constants.HUMANOID_STANDING_HEIGHT,
+        baseMass = Constants.MASS_BASE * (def.massMult or 1.0),
+        baseHP = Constants.HP_BASE * (def.hpMult or 1.0),
+        baseEnergy = Constants.CHARGE_BASE * (def.chargeMult or 1.0),
+        baseEnergyRegen = Constants.CHARGE_REGEN_BASE * (def.chargeMult or 1.0),
+        baseWalkSpeed = Constants.WALK_SPEED_BASE * (def.walkSpeedMult or 1.0),
+        baseJumpSpeed = Constants.JUMP_SPEED_BASE * (def.jumpSpeedMult or 1.0),
+        groundAccelMult = def.groundAccelMult or 1.0,
         drag = Constants.BODY_QUADRATIC_DRAG,
         linearDrag = Constants.BODY_STOKES_DRAG,
         gravityScale = 1.0,
         restitution = Constants.BODY_RESTITUTION,
     })
+    player.kind = def.id
+    player.def = def
+    player.visualRig = def.visualRig
 
     player.playerId = gameState.playerId
     player.playerName = gameState.playerName

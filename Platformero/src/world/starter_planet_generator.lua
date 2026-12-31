@@ -144,7 +144,7 @@ function StarterPlanetGenerator.stampBlueprint(world, x0, y0, rows, legend)
                     world.spawnMarkers[#world.spawnMarkers + 1] = {
                         x = (tx + 0.5) * tilePx,
                         y = (ty + 1) * tilePx - 6,
-                        kind = spec.spawn.kind or "raider",
+                        kind = spec.spawn.kind or "humanoid",
                         levelOverride = spec.spawn.levelOverride,
                     }
                 end
@@ -369,7 +369,7 @@ function StarterPlanetGenerator.generate(node, assets)
         ["."] = { tile = TILE_ID.EMPTY, bg = 3 },
         g = { tile = TILE_ID.GRAPPLE_BG, bg = 3 },
         C = { tile = TILE_ID.EMPTY, bg = 3, chest = { id = "st_tower", tier = 1, kind = "supply" } },
-        E = { tile = TILE_ID.EMPTY, bg = 3, spawn = { kind = "raider", levelOverride = -2 } },
+        E = { tile = TILE_ID.EMPTY, bg = 3, spawn = { kind = "humanoid", levelOverride = -2 } },
         L = { tile = TILE_ID.EMPTY, bg = 3, light = { r = 150, col = { 1.0, 0.85, 0.45 } } },
     })
 
@@ -469,7 +469,7 @@ function StarterPlanetGenerator.generate(node, assets)
         ["."] = { tile = TILE_ID.EMPTY, bg = 3 },
         g = { tile = TILE_ID.GRAPPLE_BG, bg = 3 },
         C = { tile = TILE_ID.EMPTY, bg = 3, chest = { id = "st_viaduct", tier = 1, kind = "supply" } },
-        E = { tile = TILE_ID.EMPTY, bg = 3, spawn = { kind = "raider", levelOverride = -2 } },
+        E = { tile = TILE_ID.EMPTY, bg = 3, spawn = { kind = "humanoid", levelOverride = -2 } },
         F = { tile = TILE_ID.EMPTY, bg = 3, spawn = { kind = "drone", levelOverride = -2 } },
         L = { tile = TILE_ID.EMPTY, bg = 3, light = { r = 155, col = { 0.45, 0.92, 1.0 } } },
     })
@@ -485,7 +485,7 @@ function StarterPlanetGenerator.generate(node, assets)
             world.lights[#world.lights + 1] = { x = (tx + 4.5) * tilePx, y = 68.5 * tilePx, r = 140, col = biome.crystal }
         end
     end
-    world.spawnMarkers[#world.spawnMarkers + 1] = { x = 165 * tilePx, y = 69 * tilePx, kind = "raider", levelOverride = -2 }
+    world.spawnMarkers[#world.spawnMarkers + 1] = { x = 165 * tilePx, y = 69 * tilePx, kind = "humanoid", levelOverride = -2 }
     world.spawnMarkers[#world.spawnMarkers + 1] = { x = 198 * tilePx, y = 69 * tilePx, kind = "drone", levelOverride = -2 }
     -- Diagonal cavern ramp descending from aqueduct (240) toward Deep Vault (296)
     StarterPlanetGenerator.carveNaturalTunnel(world, {

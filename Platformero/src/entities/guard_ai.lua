@@ -64,6 +64,9 @@ function GuardAI.updateAll(ctx, dt, assets)
         else
             guard.animTime = (guard.animTime or 0) + dt
             guard:tickTimers(dt)
+            if guard._isPostRegenerating and ctx and math.random() < dt * 4.0 then
+                Effects.spawnParticles(ctx, guard.x + (math.random() - 0.5) * 16, guard.y - 24, { 0.35, 1.0, 0.55 }, 1, 35)
+            end
 
             local brain = ensureGuardBrain(guard)
             local target, hasLOS, dx, dy, dist = brain:updatePerception(guard, ctx, nil, dt)

@@ -3158,7 +3158,7 @@ local function runV256AuditTests(state, player, testHub)
         assert(testP.hp < hpAfterHazard, "hazardCooldown must NEVER block bullet damage")
 
         -- 59d. Justified creature groundAccelMult: Raider = 1.0 (matches Player), 4-legged Stalker > 1.0, heavy Boss < 1.0
-        assert((Creatures.get("raider").groundAccelMult or 0) == 1.0, "Raider groundAccelMult must match Player (1.0)")
+        assert((Creatures.get("humanoid").groundAccelMult or 0) == 1.0, "Raider groundAccelMult must match Player (1.0)")
         assert((Creatures.get("stalker").groundAccelMult or 0) > 1.0, "4-legged Stalker must have justified groundAccelMult > 1.0")
         assert((Creatures.get("boss").groundAccelMult or 1) < 1.0, "Heavy Sovereign Architect must have justified groundAccelMult < 1.0")
 
@@ -3178,7 +3178,7 @@ local function runV256AuditTests(state, player, testHub)
         local AIController = require("src.entities.ai_controller")
 
         -- 60a. Raider is a strict 1:1 humanoid peer to the Player
-        assert(Creatures.get("raider").walkSpeedMult == 1.0, "Raider walkSpeedMult must be 1.0 (1:1 humanoid peer)")
+        assert(Creatures.get("humanoid").walkSpeedMult == 1.0, "Raider walkSpeedMult must be 1.0 (1:1 humanoid peer)")
 
         -- 60b. AI mid-air slingshot momentum conservation matches Player 1:1
         local airBot = CreatureMod.GearedCreature.new({
