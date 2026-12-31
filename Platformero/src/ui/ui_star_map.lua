@@ -127,6 +127,18 @@ function UIStarMap.draw(session, screenWidth, screenHeight, topY, isHubOverlay)
         elseif node.isOmega then
             love.graphics.setColor(1.0, 0.24, 0.92, 1)
             love.graphics.circle("fill", sx, sy, 8)
+        elseif node.isStarter then
+            local guidePulse = 0.65 + 0.35 * math.sin((state.gameTime or 0) * 5.0)
+            if (state.campaignGuideStep or 0) == 2 then
+                love.graphics.setColor(1.0, 0.90, 0.32, 0.92 * guidePulse)
+                love.graphics.circle("line", sx, sy, 15 + 4 * guidePulse)
+                love.graphics.setColor(0.32, 1.0, 0.64, 0.95)
+                love.graphics.printf("START HERE", sx - 44, sy - 30, 88, "center")
+            end
+            love.graphics.setColor(0.32, 0.96, 0.56, 0.9)
+            love.graphics.circle("line", sx, sy, 11)
+            love.graphics.setColor(Biomes.LIST[node.biomeIdx].planetCol)
+            love.graphics.circle("fill", sx, sy, 7)
         else
             love.graphics.setColor(Biomes.LIST[node.biomeIdx].planetCol)
             love.graphics.circle("fill", sx, sy, 5 + node.threat * 0.6)
@@ -135,13 +147,13 @@ function UIStarMap.draw(session, screenWidth, screenHeight, topY, isHubOverlay)
         local priority = 3
         if node.key == currentNode.key or (session.selectedNode and node.key == session.selectedNode.key) then
             priority = 0
-        elseif node.isOmega then
+        elseif node.isOmega or node.isStarter then
             priority = 1
         elseif node.kind == "hub" then
             priority = 2
         end
         labels[#labels + 1] = {
-            text = node.isOmega and "[OMEGA BOSS]" or node.name,
+            text = node.isOmega and "[OMEGA BOSS]" or (node.isStarter and "[STARTER] Verdant Prime" or node.name),
             x = sx + 10,
             y = sy - 6,
             priority = priority,
@@ -171,7 +183,7 @@ function UIStarMap.draw(session, screenWidth, screenHeight, topY, isHubOverlay)
     love.graphics.setColor(selected.isOmega and { 1, 0.3, 0.92 } or (selected.kind == "hub" and { 0.35, 0.9, 1 } or { 0.95, 0.95, 1 }))
     love.graphics.print(selected.name, px + 16, py + 16)
     love.graphics.setColor(0.78, 0.84, 0.92, 1)
-    love.graphics.print(selected.kind == "hub" and "Type: Hospital & Reclamation Hub" or ("Biome: " .. Biomes.LIST[selected.biomeIdx].name), px + 16, py + 40)
+    love.graphics.print(selected.kind == "hub" and "Type: Hospital & Hub Bank Station" or (selected.isStarter and ("Starter Planet — " .. Biomes.LIST[selected.biomeIdx].name) or ("Biome: " .. Biomes.LIST[selected.biomeIdx].name)), px + 16, py + 40)
     love.graphics.print(string.format("Threat Tier: %d / 5", selected.threat), px + 16, py + 60)
     love.graphics.print(string.format("Coords: (%.1f, %.1f)  |  Dist: %.1f LY", selected.x, selected.y, distLY), px + 16, py + 80)
     love.graphics.print(string.format("Nearest Hub: %s (%.1f LY)", nearestHub.name, hubDist), px + 16, py + 100)
@@ -188,6 +200,16 @@ function UIStarMap.draw(session, screenWidth, screenHeight, topY, isHubOverlay)
         UIButtons.draw("hub_back_in", px + 16, py + 206, pw - 32, 38, "Return to Station Interior", function()
             session.hubOverlay = nil
         end, { 0.18, 0.58, 0.38 })
+        if (state.campaignGuideStep or 0) == 2 and currentNode.key == "0,0" then
+            UIButtons.draw("guide_sel_starter", px + 16, py + 254, pw - 32, 38, "Select [STARTER] Verdant Prime ->", function()
+                local starter = GalaxyMap.collapseCell(state.seed, 1, 0)
+                if starter then
+                    session.selectedNode = starter
+                    session.mapCX = starter.x
+                    session.mapCY = starter.y
+                end
+            end, { 0.16, 0.52, 0.62 })
+        end
     elseif currentNode.kind == "planet" then
         love.graphics.setColor(0.45, 0.92, 0.72, 1)
         love.graphics.print("UNLOCKED BEAM PORTALS:", px + 16, py + 160)

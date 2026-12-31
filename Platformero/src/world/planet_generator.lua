@@ -8,6 +8,7 @@ local WorldGrid = require("src.world.world_grid")
 local Physics = require("src.world.physics")
 local FloatingPlatforms = require("src.world.floating_platforms")
 local NavGraph = require("src.world.nav_graph")
+local StarterPlanetGenerator = require("src.world.starter_planet_generator")
 
 local PlanetGenerator = {}
 
@@ -119,8 +120,8 @@ local function buildSurfaceRuins(world, node, rng, portal1X, portal2X)
     local tilePx = world.TILE
     for i = 0, 9 do
         local ruinX = (48 + i * 28 + rng:int(-4, 4)) % world.W
-        local farFromP1 = math.abs(WorldGrid.shortestHorizontalDistance(ruinX * tilePx, portal1X * tilePx)) > 9 * tilePx
-        local farFromP2 = math.abs(WorldGrid.shortestHorizontalDistance(ruinX * tilePx, portal2X * tilePx)) > 9 * tilePx
+        local farFromP1 = math.abs(WorldGrid.shortestHorizontalDistance(ruinX * tilePx, portal1X * tilePx, world)) > 9 * tilePx
+        local farFromP2 = math.abs(WorldGrid.shortestHorizontalDistance(ruinX * tilePx, portal2X * tilePx, world)) > 9 * tilePx
         if farFromP1 and farFromP2 then
             local surfaceY = world.surfaceY[ruinX]
             local ruinWidth = rng:int(6, 10)
@@ -289,7 +290,7 @@ local function populateChestsAndSpawns(world, node, rng, midY, bossFloorY, porta
         end
 
         local deepX = (cavernX + 10) % world.W
-        if math.abs(WorldGrid.shortestHorizontalDistance(deepX * tilePx, world.bossSpawn.x)) > 16 * tilePx then
+        if math.abs(WorldGrid.shortestHorizontalDistance(deepX * tilePx, world.bossSpawn.x, world)) > 16 * tilePx then
             if i % 3 == 0 then
                 world.chests[#world.chests + 1] = {
                     id = "d_" .. i,
@@ -310,7 +311,7 @@ local function populateChestsAndSpawns(world, node, rng, midY, bossFloorY, porta
 
     for i = 0, 11 do
         local enemyX = (36 + i * 25) % world.W
-        if math.abs(WorldGrid.shortestHorizontalDistance(enemyX * tilePx, portal1X * tilePx)) > 7 * tilePx then
+        if math.abs(WorldGrid.shortestHorizontalDistance(enemyX * tilePx, portal1X * tilePx, world)) > 7 * tilePx then
             local surfaceY = world.surfaceY[enemyX]
             world.spawnMarkers[#world.spawnMarkers + 1] = {
                 x = (enemyX + 0.5) * tilePx,
@@ -335,12 +336,12 @@ local function buildSurfaceFlora(world, biome, rng, portal1X, portal2X, shaftPos
 
     for tileX = 0, world.W - 1 do
         local surfaceY = world.surfaceY[tileX]
-        local nearPortal = math.abs(WorldGrid.shortestHorizontalDistance(tileX * tilePx, portal1X * tilePx)) < 7 * tilePx
-            or math.abs(WorldGrid.shortestHorizontalDistance(tileX * tilePx, portal2X * tilePx)) < 7 * tilePx
+        local nearPortal = math.abs(WorldGrid.shortestHorizontalDistance(tileX * tilePx, portal1X * tilePx, world)) < 7 * tilePx
+            or math.abs(WorldGrid.shortestHorizontalDistance(tileX * tilePx, portal2X * tilePx, world)) < 7 * tilePx
 
         local nearShaft = false
         for _, shaftX in ipairs(shaftPositions) do
-            if math.abs(WorldGrid.shortestHorizontalDistance(tileX * tilePx, shaftX * tilePx)) < 4 * tilePx then
+            if math.abs(WorldGrid.shortestHorizontalDistance(tileX * tilePx, shaftX * tilePx, world)) < 4 * tilePx then
                 nearShaft = true
                 break
             end
@@ -389,8 +390,8 @@ local function buildVerticalityAndPhysicsFeatures(world, node, rng, portal1X, po
     -- 1. Giant Trees (5 towering multi-tier canopy landmarks with hookable TREE_TRUNK, boughs & treetop chests)
     for i = 0, 4 do
         local tx = (62 + i * 60 + rng:int(-6, 6)) % W
-        local farFromPortals = math.abs(WorldGrid.shortestHorizontalDistance(tx * tilePx, portal1X * tilePx)) > 10 * tilePx
-            and math.abs(WorldGrid.shortestHorizontalDistance(tx * tilePx, portal2X * tilePx)) > 10 * tilePx
+        local farFromPortals = math.abs(WorldGrid.shortestHorizontalDistance(tx * tilePx, portal1X * tilePx, world)) > 10 * tilePx
+            and math.abs(WorldGrid.shortestHorizontalDistance(tx * tilePx, portal2X * tilePx, world)) > 10 * tilePx
         if farFromPortals then
             local baseY = world.surfaceY[tx]
             local treeH = rng:int(14, 20)
@@ -517,6 +518,9 @@ local function buildVerticalityAndPhysicsFeatures(world, node, rng, portal1X, po
 end
 
 function PlanetGenerator.generate(node, assets)
+    if node and node.isStarter then
+        return StarterPlanetGenerator.generate(node, assets)
+    end
     local rng = Random.new(node.planetSeed)
     local biome = Biomes.LIST[node.biomeIdx] or Biomes.LIST[1]
     local world = createBaseWorld(node, biome)

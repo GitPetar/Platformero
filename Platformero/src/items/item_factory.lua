@@ -30,9 +30,9 @@ function ItemFactory.baseStickerForSlot(slotType)
     return SLOT_BASE_STICKER[slotType or "weapon"] or Constants.GEAR_BASE_VALUE
 end
 
--- Exact 2^(1/10) Gear Level -> Item Power conversion: P_item(L) = 2^((L - 1) / 10).
+-- Exact 2^(1/10) Gear Level -> Item Power conversion: P_item(L) = 2^((L - 1) / 10) (supports negative levels).
 function ItemFactory.powerFromLevel(level)
-    return math.pow(Constants.ATTRIBUTE_STEP, math.max(0, (level or 1) - 1))
+    return math.pow(Constants.ATTRIBUTE_STEP, (level or 1) - 1)
 end
 
 -- Inverse Power -> Gear Level (floored so budget-capped drops never overshoot).
@@ -110,8 +110,8 @@ local function resolveLevelAndPower(rng, basePower, minPowerBonus, isLoaner, for
     if isLoaner then
         return 1, 0.7225
     end
-    if forcedLevel then
-        local lvl = math.max(1, math.floor(forcedLevel))
+    if forcedLevel ~= nil then
+        local lvl = math.floor(forcedLevel)
         return lvl, ItemFactory.powerFromLevel(lvl)
     end
     local bp = math.max(1.0, basePower or 1.0)
@@ -124,7 +124,8 @@ local function rollUniform1To5(rng)
     return Constants.GEAR_RANDOM_ROLL_MIN + rng:next() * (Constants.GEAR_RANDOM_ROLL_MAX - Constants.GEAR_RANDOM_ROLL_MIN)
 end
 
--- Generates a ranged weapon (Gun or Laser Gun). No melee weapons or alt attacks.
+-- Generates a ranged weapon across all 8 physics-native archetypes with tradeoff randomization.
+-- Legacy forcedSub == "laser" maps cleanly to "plasma" (Plasma Blaster).
 function ItemFactory.makeWeapon(seed, basePower, minPowerBonus, isLoaner, forcedKind, forcedSub, forcedLevel, forcedDrawRoll)
     local rng = Random.new(seed)
     local level, itemPower = resolveLevelAndPower(rng, basePower, minPowerBonus, isLoaner, forcedLevel)
@@ -135,37 +136,102 @@ function ItemFactory.makeWeapon(seed, basePower, minPowerBonus, isLoaner, forced
     local projMassRoll = deterministic and meanRoll or rollUniform1To5(rng)
     local massRoll = deterministic and meanRoll or rollUniform1To5(rng)
 
+    local mappedSub = (forcedSub == "laser") and "plasma" or forcedSub
     local element = rng:pick(ItemsData.ELEMENTS)
     local prefix = isLoaner and "Loaner" or rng:pick(ItemsData.PREFIXES)
-    local template = findTemplateByField(ItemsData.RANGED_TYPES, "sub", forcedSub) or rng:pick(ItemsData.RANGED_TYPES)
+    local template = findTemplateByField(ItemsData.RANGED_TYPES, "sub", mappedSub) or rng:pick(ItemsData.RANGED_TYPES)
+    local sub = template.sub
 
     local pellets = math.max(1, template.pellets or 1)
     local rateMult = rateRoll / meanRoll
-    local shotRate = template.rate * rateMult
-    local firingRate = 1.0 / shotRate
+    local isContinuous = (template.continuous == true)
+    local shotRate = isContinuous and 0 or (template.rate * rateMult)
+    local firingRate = isContinuous and 0 or (1.0 / math.max(0.05, shotRate))
 
-    -- Fixed with level: Weapon Penetration = 2^(level/10) * PENETRATION_BASE - PENETRATION_BASE
-    -- Grows with level AND randomized: Charge Cost, Projectile Mass, Weapon Mass
-    -- Randomized (independent of level): Firing Rate
     local levelScale = math.pow(2, level / 10)
-    local energyCost = (Constants.CHARGE_BASE / Constants.AVERAGE_FIGHT_DURATION) * shotRate * levelScale * (drawRoll / meanRoll)
-    local energyPerShot = energyCost * (Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE)
-    local energyPerProj = energyPerShot / pellets
     local weaponPen = levelScale * Constants.PENETRATION_BASE - Constants.PENETRATION_BASE
-    local scaledProjMass = template.projMass * levelScale * (projMassRoll / meanRoll)
-    local itemMass = (template.bulk or 2) * Constants.ITEM_MASS_PER_BULK * levelScale * (massRoll / meanRoll)
+    local baseMassKg = (template.bulk or 2) * Constants.ITEM_MASS_PER_BULK * levelScale * (massRoll / meanRoll)
+    local energyCost, energyPerShot, energyPerProj, scaledProjMass, itemMass
+    local chargePerSec, beamAtten, focusRoll
+    local bounceRoll, maxBounces, restitution
+    local fuseRoll, fuseTime, blastRadiusRoll, blastRadiusScale, blastRadius
+    local propellantRoll, propellantShare, warheadShare, rocketAccel, rocketFuel, turnAccel
+    local triggerRoll, triggerRadius, armDelay
+
+    if isContinuous then
+        focusRoll = deterministic and meanRoll or rollUniform1To5(rng)
+        local focusMult = focusRoll / meanRoll
+        beamAtten = Constants.LASER_BEAM_ATTENUATION / focusMult
+        itemMass = baseMassKg * focusMult -- Heavy precision optics = longer reach!
+        chargePerSec = (Constants.CHARGE_BASE / Constants.AVERAGE_FIGHT_DURATION) * levelScale * (drawRoll / meanRoll)
+        energyCost = chargePerSec
+        energyPerShot = chargePerSec * (Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE) * Constants.LASER_BEAM_EFFICIENCY
+        energyPerProj = energyPerShot
+        scaledProjMass = 0
+    else
+        energyCost = (Constants.CHARGE_BASE / Constants.AVERAGE_FIGHT_DURATION) * shotRate * levelScale * (drawRoll / meanRoll)
+        energyPerShot = energyCost * (Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE)
+        energyPerProj = energyPerShot / pellets
+        scaledProjMass = (template.projMass or Constants.BALLISTIC_MASS) * levelScale * (projMassRoll / meanRoll)
+        itemMass = baseMassKg
+    end
+
+    if sub == "ricochet" then
+        bounceRoll = deterministic and meanRoll or rollUniform1To5(rng)
+        maxBounces = math.max(2, math.min(6, math.floor(bounceRoll + 1.5)))
+        restitution = 0.70 + bounceRoll * 0.03
+        itemMass = itemMass * (0.75 + 0.25 * (bounceRoll / meanRoll))
+    elseif sub == "grenade" then
+        fuseRoll = deterministic and meanRoll or rollUniform1To5(rng)
+        bounceRoll = deterministic and meanRoll or rollUniform1To5(rng)
+        blastRadiusRoll = deterministic and meanRoll or rollUniform1To5(rng)
+        fuseTime = Constants.GRENADE_BASE_FUSE * (fuseRoll / meanRoll)
+        restitution = 0.25 + (bounceRoll - 1) * 0.1375
+        blastRadiusScale = blastRadiusRoll / meanRoll
+        blastRadius = Constants.GRENADE_BASE_RADIUS * blastRadiusScale
+    elseif sub == "rocket" then
+        propellantRoll = deterministic and meanRoll or rollUniform1To5(rng)
+        blastRadiusRoll = deterministic and meanRoll or rollUniform1To5(rng)
+        propellantShare = 0.06 + (propellantRoll - 1) * 0.02
+        warheadShare = 1.0 - propellantShare
+        rocketAccel = Constants.ROCKET_BASE_THRUST_ACCEL * (propellantRoll / meanRoll)
+        rocketFuel = Constants.ROCKET_BASE_FUEL_SEC * (propellantRoll / meanRoll)
+        blastRadiusScale = blastRadiusRoll / meanRoll
+        blastRadius = Constants.ROCKET_BASE_RADIUS * blastRadiusScale
+    elseif sub == "homing" then
+        propellantRoll = deterministic and meanRoll or rollUniform1To5(rng)
+        blastRadiusRoll = deterministic and meanRoll or rollUniform1To5(rng)
+        propellantShare = 0.12 + (propellantRoll - 1) * 0.03
+        warheadShare = 1.0 - propellantShare
+        rocketAccel = Constants.HOMING_BASE_THRUST_ACCEL * (0.75 + 0.25 * (propellantRoll / meanRoll))
+        turnAccel = Constants.HOMING_BASE_TURN_ACCEL * (propellantRoll / meanRoll)
+        rocketFuel = Constants.HOMING_BASE_FUEL_SEC * (propellantRoll / meanRoll)
+        blastRadiusScale = blastRadiusRoll / meanRoll
+        blastRadius = Constants.HOMING_BASE_RADIUS * blastRadiusScale
+    elseif sub == "mine" then
+        triggerRoll = deterministic and meanRoll or rollUniform1To5(rng)
+        blastRadiusRoll = deterministic and meanRoll or rollUniform1To5(rng)
+        triggerRadius = Constants.MINE_BASE_TRIGGER_RADIUS * (triggerRoll / meanRoll)
+        armDelay = Constants.MINE_BASE_ARM_DELAY * (0.60 + 0.40 * (triggerRoll / meanRoll))
+        blastRadiusScale = blastRadiusRoll / meanRoll
+        blastRadius = Constants.MINE_BASE_RADIUS * blastRadiusScale
+    end
 
     return {
         id = ItemIds.next(),
         slotType = "weapon",
         kind = "ranged",
-        sub = template.sub,
+        sub = sub,
         projectileType = template.projectileType,
+        continuous = isContinuous or nil,
+        explosive = template.explosive or nil,
+        bouncesAllSolids = template.bouncesAllSolids or nil,
         name = prefix .. " " .. element.name .. " " .. template.name,
         level = level,
         power = itemPower,
         powerScale = itemPower,
         drawRoll = drawRoll,
+        projMassRoll = projMassRoll,
         threat = math.max(1, math.floor(basePower or 1)),
         element = element.id,
         elemName = element.name,
@@ -173,17 +239,18 @@ function ItemFactory.makeWeapon(seed, basePower, minPowerBonus, isLoaner, forced
         bulk = template.bulk,
         mass = itemMass,
         firingRate = firingRate,
-        shotsPerSec = firingRate,          -- clear alias: shots per second
+        shotsPerSec = firingRate,
         rate = shotRate,
-        shotCooldownSec = shotRate,        -- clear alias: seconds between shots (1 / shotsPerSec)
+        shotCooldownSec = shotRate,
         energy = energyCost,
-        chargeCost = energyCost,           -- clear alias: suit Charge spent per shot
+        chargeCost = energyCost,
+        chargePerSec = chargePerSec,
         energyPerShot = energyPerShot,
-        muzzleDamage = energyPerShot,      -- clear alias: total raw damage at muzzle
+        muzzleDamage = energyPerShot,
         energyPerProj = energyPerProj,
         damage = energyPerProj,
         penetration = weaponPen,
-        bonusPenetration = weaponPen,      -- clear alias: BONUS pen added to PENETRATION_BASE
+        bonusPenetration = weaponPen,
         projMass = scaledProjMass,
         gravityScale = template.gravityScale,
         drag = template.drag,
@@ -191,7 +258,26 @@ function ItemFactory.makeWeapon(seed, basePower, minPowerBonus, isLoaner, forced
         pellets = pellets,
         spread = template.spread,
         pierce = template.pierce,
-        blast = template.blast or 0,
+        blast = blastRadius or template.blast or 0,
+        blastRadius = blastRadius,
+        blastRadiusScale = blastRadiusScale,
+        blastRadiusRoll = blastRadiusRoll,
+        focusRoll = focusRoll,
+        beamAtten = beamAtten,
+        bounceRoll = bounceRoll,
+        maxBounces = maxBounces,
+        restitution = restitution,
+        fuseRoll = fuseRoll,
+        fuseTime = fuseTime,
+        propellantRoll = propellantRoll,
+        propellantShare = propellantShare,
+        warheadShare = warheadShare,
+        rocketAccel = rocketAccel,
+        rocketFuel = rocketFuel,
+        turnAccel = turnAccel,
+        triggerRoll = triggerRoll,
+        triggerRadius = triggerRadius,
+        armDelay = armDelay,
         isLoaner = isLoaner and true or false,
         value = isLoaner and 0 or ItemFactory.stickerValueForLevel(level, ItemFactory.baseStickerForSlot("weapon")),
     }
@@ -224,7 +310,7 @@ function ItemFactory.makeArmor(seed, basePower, minPowerBonus, forcedWeightId, f
     -- Fixed with level: Armor Quality
     -- Grows with level AND randomized: Armor Mass (weightRoll / GEAR_RANDOM_ROLL_MEAN)
     local levelScale = math.pow(2, level / 10)
-    local armorMass = (levelScale * Constants.MASS_BASE - Constants.MASS_BASE) * (weightRoll / Constants.GEAR_RANDOM_ROLL_MEAN)
+    local armorMass = math.max(0, (levelScale * Constants.MASS_BASE - Constants.MASS_BASE) * (weightRoll / Constants.GEAR_RANDOM_ROLL_MEAN))
     local armorQuality = levelScale * Constants.ARMOR_QUALITY_BASE - Constants.ARMOR_QUALITY_BASE
     local value = ItemFactory.stickerValueForLevel(level, ItemFactory.baseStickerForSlot("armor"))
 
@@ -272,6 +358,7 @@ function ItemFactory.makeGrappleHook(seed, basePower, minPowerBonus, isLoaner, f
     local cooldown = math.floor((template.cooldown / math.sqrt(itemPower)) * 100 + 0.5) / 100
     local massMult = isLoaner and 1.0 or (rollUniform1To5(rng) / meanRoll)
     local itemMass = (template.bulk or 2) * Constants.ITEM_MASS_PER_BULK * levelScale * massMult
+    local hookMass = math.max(Constants.GRAPPLE_HOOK_MIN_MASS, itemMass * Constants.GRAPPLE_HOOK_MASS_RATIO)
 
     return {
         id = ItemIds.next(),
@@ -285,6 +372,7 @@ function ItemFactory.makeGrappleHook(seed, basePower, minPowerBonus, isLoaner, f
         threat = math.max(1, math.floor(basePower or 1)),
         bulk = template.bulk,
         mass = itemMass,
+        hookMass = hookMass,
         range = range,
         pullSpeed = pullSpeed,
         pullForce = pullForce,
@@ -364,7 +452,7 @@ end
 
 function ItemFactory.formatName(item)
     if not item then return "NONE" end
-    local level = item.level or ItemFactory.levelFromPower(item.power or 1.0)
+    local level = math.max(0, math.floor(item.level or ItemFactory.levelFromPower(item.power or 1.0)))
     return string.format("[Lv.%d] %s", level, item.name or "Unknown")
 end
 
@@ -372,12 +460,27 @@ function ItemFactory.describeItem(item)
     if not item then
         return ""
     end
-    local level = item.level or ItemFactory.levelFromPower(item.power or 1.0)
+    local level = math.max(0, math.floor(item.level or ItemFactory.levelFromPower(item.power or 1.0)))
     local lvlLabel = "LV " .. level
     local massKg = item.mass or ((item.bulk or 2) * Constants.ITEM_MASS_PER_BULK)
     if item.slotType == "weapon" then
         local totalPen = Constants.PENETRATION_BASE + (item.penetration or 0)
-        local modeTag = (item.projectileType == "energy" or item.sub == "laser") and "LASER (0G)" or "BALLISTIC"
+        local modeTag = "BALLISTIC"
+        if item.sub == "laser_beam" or item.continuous then
+            return string.format("%s | BEAM | DPS %.0f | CHG %.0f/s | PEN %.1f | %.1fkg", lvlLabel, item.damage or 0, item.chargePerSec or item.energy or 0, totalPen, massKg)
+        elseif item.sub == "plasma" or item.sub == "laser" or item.projectileType == "energy" then
+            modeTag = "PLASMA (0G)"
+        elseif item.sub == "ricochet" then
+            return string.format("%s | RICOCHET (%db) | DMG %.0f | %.1f/s | PEN %.1f | %.1fkg", lvlLabel, item.maxBounces or 4, item.damage or 0, item.firingRate or 1, totalPen, massKg)
+        elseif item.sub == "grenade" then
+            return string.format("%s | GRENADE %.1fs | R%.0f | DMG %.0f | %.1f/s | %.1fkg", lvlLabel, item.fuseTime or 2.2, item.blastRadius or 112, item.damage or 0, item.firingRate or 1, massKg)
+        elseif item.sub == "rocket" then
+            return string.format("%s | ROCKET %.0f%% WH | R%.0f | DMG %.0f | %.1f/s | %.1fkg", lvlLabel, (item.warheadShare or 0.85) * 100, item.blastRadius or 120, item.damage or 0, item.firingRate or 1, massKg)
+        elseif item.sub == "homing" then
+            return string.format("%s | HOMING %.0f%% WH | R%.0f | DMG %.0f | %.1f/s | %.1fkg", lvlLabel, (item.warheadShare or 0.70) * 100, item.blastRadius or 96, item.damage or 0, item.firingRate or 1, massKg)
+        elseif item.sub == "mine" then
+            return string.format("%s | MINE R%.0f | TRG %.0f | DMG %.0f | %.1f/s | %.1fkg", lvlLabel, item.blastRadius or 116, item.triggerRadius or 48, item.damage or 0, item.firingRate or 1, massKg)
+        end
         return string.format("%s | %s | DMG %.0f | %.1f/s | CHG %.0f | PEN %.1f | %.1fkg", lvlLabel, modeTag, item.damage or 0, item.firingRate or 1, item.energy or 0, totalPen, massKg)
     elseif item.slotType == "armor" then
         local pieceQuality = item.armorQuality or ItemFactory.armorQualityFromValue(item.value or Constants.GEAR_BASE_VALUE)

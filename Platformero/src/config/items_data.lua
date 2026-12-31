@@ -1,7 +1,7 @@
--- Data tables for elements, weapons (Gun + Laser Gun), weight-classed armor
--- (decoupled ArmorQuality + Mass), force-limited grappling hooks, and loaners.
+-- Data tables for elements, 8 ranged weapon archetypes (gun, plasma, laser_beam,
+-- ricochet, grenade, rocket, homing, mine), weight-classed armor (decoupled
+-- ArmorQuality + Mass), force-limited grappling hooks, packs, and loaners.
 -- NO discrete rarity tiers: gear is ranked strictly by continuous Power Rating.
--- Thrusters/Tech, Melee weapons, and Special/Alt weapon attacks removed for now.
 local Constants = require("src.config.constants")
 
 local ItemsData = {}
@@ -65,9 +65,15 @@ ItemsData.PREFIXES = {
     "Hyper", "Aegis", "Apex", "Solar", "Quantum",
 }
 
--- Two core weapon archetypes (zero melee, zero alt attacks):
---   1. Gun       (ballistic): affected by gravity, lower drag, heavier slug -> long-range energy retention + knockback.
---   2. Laser Gun (energy):    zero gravity, higher drag + linear dissipation, low mass -> flat trajectory + close/mid precision.
+-- Eight ranged physics weapon archetypes (zero melee, zero alt attacks; strict 1:1 Charge -> Joules):
+--   1. Gun          (gun):        ballistic slug under gravity + drag.
+--   2. Plasma       (plasma):     0G energy bolt, higher drag (renamed from legacy "laser").
+--   3. Beam Laser   (laser_beam): continuous instant line, distance attenuation, 0 recoil/knockback.
+--   4. Ricochet     (ricochet):   high-restitution disk bouncing off ALL solid walls.
+--   5. Grenade      (grenade):    bouncing timed/impact explosive shell.
+--   6. Rocket       (rocket):     low-recoil launch + onboard Newtonian thruster (~85% warhead).
+--   7. Homing       (homing):     forward-cone lock + finite lateral thrust steering (~70% warhead).
+--   8. Mine Layer   (mine):       sticky proximity explosive (max 4 active per owner, shootable).
 ItemsData.RANGED_TYPES = {
     {
         sub = "gun",
@@ -86,8 +92,8 @@ ItemsData.RANGED_TYPES = {
         linearDrag = 0,
     },
     {
-        sub = "laser",
-        name = "Laser Gun",
+        sub = "plasma",
+        name = "Plasma Blaster",
         projectileType = "energy",
         bulk = 2,
         pen = Constants.PENETRATION_BASE,
@@ -99,6 +105,109 @@ ItemsData.RANGED_TYPES = {
         blast = 0,
         gravityScale = 0.0,
         drag = Constants.LASER_DRAG_COEFF,
+        linearDrag = 0,
+    },
+    {
+        sub = "laser_beam",
+        name = "Beam Laser",
+        projectileType = "beam",
+        continuous = true,
+        bulk = 2,
+        pen = Constants.PENETRATION_BASE,
+        projMass = 0,
+        rate = 0,
+        pellets = 1,
+        spread = 0,
+        pierce = false,
+        blast = 0,
+        gravityScale = 0.0,
+        drag = 0,
+        linearDrag = 0,
+    },
+    {
+        sub = "ricochet",
+        name = "Ricochet Launcher",
+        projectileType = "ricochet",
+        bouncesAllSolids = true,
+        bulk = 2,
+        pen = Constants.PENETRATION_BASE,
+        projMass = Constants.RICOCHET_MASS,
+        rate = 1.05,
+        pellets = 1,
+        spread = 0.02,
+        pierce = false,
+        blast = 0,
+        gravityScale = 1.0,
+        drag = Constants.RICOCHET_DRAG_COEFF,
+        linearDrag = 0,
+    },
+    {
+        sub = "grenade",
+        name = "Grenade Launcher",
+        projectileType = "grenade",
+        explosive = true,
+        bouncesAllSolids = true,
+        bulk = 3,
+        pen = Constants.PENETRATION_BASE,
+        projMass = Constants.GRENADE_MASS,
+        rate = 1.35,
+        pellets = 1,
+        spread = 0.03,
+        pierce = false,
+        blast = Constants.GRENADE_BASE_RADIUS,
+        gravityScale = 1.0,
+        drag = Constants.GRENADE_DRAG_COEFF,
+        linearDrag = 0,
+    },
+    {
+        sub = "rocket",
+        name = "Rocket Launcher",
+        projectileType = "rocket",
+        explosive = true,
+        bulk = 3,
+        pen = Constants.PENETRATION_BASE,
+        projMass = Constants.ROCKET_MASS,
+        rate = 1.12,
+        pellets = 1,
+        spread = 0.02,
+        pierce = false,
+        blast = Constants.ROCKET_BASE_RADIUS,
+        gravityScale = 1.0,
+        drag = Constants.BALLISTIC_DRAG_COEFF,
+        linearDrag = 0,
+    },
+    {
+        sub = "homing",
+        name = "Homing Launcher",
+        projectileType = "homing",
+        explosive = true,
+        bulk = 3,
+        pen = Constants.PENETRATION_BASE,
+        projMass = Constants.HOMING_MASS,
+        rate = 1.35,
+        pellets = 1,
+        spread = 0.03,
+        pierce = false,
+        blast = Constants.HOMING_BASE_RADIUS,
+        gravityScale = 1.0,
+        drag = Constants.BALLISTIC_DRAG_COEFF,
+        linearDrag = 0,
+    },
+    {
+        sub = "mine",
+        name = "Mine Layer",
+        projectileType = "mine",
+        explosive = true,
+        bulk = 2,
+        pen = Constants.PENETRATION_BASE,
+        projMass = Constants.MINE_MASS,
+        rate = 1.12,
+        pellets = 1,
+        spread = 0.02,
+        pierce = false,
+        blast = Constants.MINE_BASE_RADIUS,
+        gravityScale = 1.0,
+        drag = Constants.GRENADE_DRAG_COEFF,
         linearDrag = 0,
     },
 }
@@ -216,7 +325,7 @@ ItemsData.PACK_TYPES = {
 -- Loaner armory catalog (charged to Pixels or Debt; returned to armory on death)
 ItemsData.LOANER_CATALOG = {
     { slotType = "weapon",  kind = "ranged", sub = "gun",     name = "Loaner Gun",        rent = 20 },
-    { slotType = "weapon",  kind = "ranged", sub = "laser",   name = "Loaner Laser Gun",  rent = 35 },
+    { slotType = "weapon",  kind = "ranged", sub = "plasma",  name = "Loaner Plasma",     rent = 35 },
     { slotType = "grapple", kind = "cable",  sub = "cable",   name = "Loaner Cable Hook", rent = 25 },
     { slotType = "pack",    kind = "pack",   sub = "jetpack", name = "Loaner Jetpack",    rent = 40 },
     { slotType = "pack",    kind = "pack",   sub = "glider",  name = "Loaner Glider",     rent = 30 },

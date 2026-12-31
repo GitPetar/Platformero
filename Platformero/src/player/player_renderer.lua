@@ -13,11 +13,11 @@ local SkeletonRenderer = require("src.entities.skeleton_renderer")
 
 local PlayerRenderer = {}
 
-local function drawMotionTrail(player, screenX, screenY)
+local function drawMotionTrail(player, screenX, screenY, world)
     if not player.trail or #player.trail == 0 then return end
     for _, ghost in ipairs(player.trail) do
         local alpha = (ghost.life / ghost.maxLife) * 0.34
-        local dx = WorldGrid.shortestHorizontalDistance(ghost.x, player.x)
+        local dx = WorldGrid.shortestHorizontalDistance(ghost.x, player.x, world)
         local dy = ghost.y - player.y
         local gx = screenX + dx
         local gy = screenY + dy
@@ -37,8 +37,8 @@ local function drawGroundShadow(player, screenX, screenY)
     end
 end
 
-function PlayerRenderer.draw(player, gameState, assets, screenX, screenY, aimAngle)
-    drawMotionTrail(player, screenX, screenY)
+function PlayerRenderer.draw(player, gameState, assets, screenX, screenY, aimAngle, world)
+    drawMotionTrail(player, screenX, screenY, world)
     drawGroundShadow(player, screenX, screenY)
 
     local weapon = (player.swapTimer <= 0) and PlayerStats.activeWeapon(gameState, player) or nil

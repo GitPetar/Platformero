@@ -226,6 +226,19 @@ function SkeletonRenderer.drawDrone(pose, tint)
     drawCapsuleBone(pose.wingLeft.x1, pose.wingLeft.y1, pose.wingLeft.x2, pose.wingLeft.y2, 3.0, shade(body, 0.85))
     drawCapsuleBone(pose.wingRight.x1, pose.wingRight.y1, pose.wingRight.x2, pose.wingRight.y2, 3.0, shade(body, 0.85))
 
+    -- Thruster exhaust plumes under each pod (scaled by real Newtonian thrust magnitude)
+    local tMag = pose.thrustMag or 0
+    if tMag > 0.05 then
+        local plumeLen = 5 + tMag * 12
+        local sway = -(pose.thrustX or 0) * 14
+        love.graphics.setColor(0.32, 0.90, 1.0, 0.55 + tMag * 0.30)
+        love.graphics.polygon("fill", pose.leftPod.x - 3, pose.leftPod.y + 3, pose.leftPod.x + 3, pose.leftPod.y + 3, pose.leftPod.x + sway, pose.leftPod.y + 3 + plumeLen)
+        love.graphics.polygon("fill", pose.rightPod.x - 3, pose.rightPod.y + 3, pose.rightPod.x + 3, pose.rightPod.y + 3, pose.rightPod.x + sway, pose.rightPod.y + 3 + plumeLen)
+        love.graphics.setColor(1.0, 0.85, 0.35, 0.72)
+        love.graphics.polygon("fill", pose.leftPod.x - 1.5, pose.leftPod.y + 3, pose.leftPod.x + 1.5, pose.leftPod.y + 3, pose.leftPod.x + sway * 0.5, pose.leftPod.y + 3 + plumeLen * 0.55)
+        love.graphics.polygon("fill", pose.rightPod.x - 1.5, pose.rightPod.y + 3, pose.rightPod.x + 1.5, pose.rightPod.y + 3, pose.rightPod.x + sway * 0.5, pose.rightPod.y + 3 + plumeLen * 0.55)
+    end
+
     -- Spinning rotor blades on each thruster pod
     local blade = 5 + math.abs(math.sin(pose.spin)) * 4
     love.graphics.setColor(0.75, 0.95, 1.0, 0.78)

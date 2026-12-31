@@ -12,6 +12,7 @@ local ItemsData = require("src.config.items_data")
 local ItemFactory = require("src.items.item_factory")
 local WorldGrid = require("src.world.world_grid")
 local HubMechanics = require("src.world.hub_mechanics")
+local Creature = require("src.entities.creature").Creature
 
 local UIPlanetHud = {}
 
@@ -124,8 +125,20 @@ local function drawWeaponAndGrappleHotbar(state, player, screenWidth, screenHeig
             love.graphics.setColor(ItemsData.itemColor(weapon))
             love.graphics.print(string.format("[%d] %s", slot, ItemFactory.formatName(weapon)), bx + 8, barY + 6)
             love.graphics.setColor(0.78, 0.86, 0.94, 1)
-            local modeText = (weapon.projectileType == "energy" or weapon.sub == "laser") and "LASER 0G" or "BALLISTIC"
-            love.graphics.print(string.format("%s | DMG %d | EN %d", modeText, weapon.damage or 0, weapon.energy or 0), bx + 8, barY + 28)
+            local modeLabels = {
+                gun = "BALLISTIC",
+                plasma = "PLASMA 0G",
+                laser = "PLASMA 0G",
+                laser_beam = "BEAM LASER",
+                ricochet = "RICOCHET",
+                grenade = "GRENADE",
+                rocket = "ROCKET",
+                homing = "HOMING",
+                mine = "MINE",
+            }
+            local modeText = modeLabels[weapon.sub] or ((weapon.projectileType == "energy") and "PLASMA 0G" or "BALLISTIC")
+            local enLabel = weapon.continuous and string.format("%d/s", weapon.chargePerSec or weapon.energy or 0) or string.format("%d", weapon.energy or 0)
+            love.graphics.print(string.format("%s | DMG %d | EN %s", modeText, weapon.damage or 0, enLabel), bx + 8, barY + 28)
         else
             love.graphics.setColor(0.55, 0.60, 0.68, 1)
             love.graphics.print("[" .. slot .. "] EMPTY", bx + 8, barY + 18)
@@ -148,11 +161,14 @@ local function drawWeaponAndGrappleHotbar(state, player, screenWidth, screenHeig
     if hook then
         love.graphics.setColor(ItemsData.itemColor(hook))
         love.graphics.print("[" .. grappleKey .. "] " .. ItemFactory.formatName(hook), gx + 8, barY + 6)
-        local statusText = "[READY]"
+        local statusText = "[Hold: Bounce | Rel: Bite]"
+        local tether = player.tether
         if grapple and grapple.state == "latched" then
-            statusText = "[SWING - " .. jumpKey .. " Launch]"
+            statusText = "[" .. Keybinds.label(state, "up") .. "/" .. Keybinds.label(state, "down") .. " Reel | " .. jumpKey .. " Vault]"
         elseif grapple and grapple.state == "shooting" then
-            statusText = "[FIRING...]"
+            statusText = (tether and tether.clawOpen) and ("[CLAW OPEN - " .. Keybinds.label(state, "up") .. " Reel]") or "[FLYING - Rel to Bite]"
+        elseif grapple and grapple.state == "retracting" then
+            statusText = "[REELING IN...]"
         elseif grapple and (grapple.cooldown or 0) > 0 then
             statusText = string.format("[CD %.1fs]", grapple.cooldown)
         end
@@ -166,7 +182,7 @@ end
 
 local function drawBossBar(ctx, player, screenWidth)
     for _, enemy in ipairs(ctx.enemies) do
-        if enemy.isBoss and math.abs(WorldGrid.shortestHorizontalDistance(enemy.x, player.x)) < 680 and math.abs(enemy.y - player.y) < 420 then
+        if enemy.isBoss and math.abs(WorldGrid.shortestHorizontalDistance(enemy.x, player.x, ctx.world)) < 680 and math.abs(enemy.y - player.y) < 420 then
             local barW = 480
             local bx = (screenWidth - barW) * 0.5
             love.graphics.setColor(0.06, 0.04, 0.10, 0.88)
@@ -174,7 +190,7 @@ local function drawBossBar(ctx, player, screenWidth)
             love.graphics.setColor(enemy.isOmega and { 0.96, 0.24, 0.88 } or { 0.96, 0.66, 0.18 })
             love.graphics.rectangle("fill", bx + 4, 34, (barW - 8) * ((enemy.maxHP and enemy.maxHP > 0) and math.max(0, math.min(1, enemy.hp / enemy.maxHP)) or 0), 14, 3, 3)
             love.graphics.setColor(1, 1, 1, 1)
-            love.graphics.printf(string.format("%s [Lv.%d]  (%d / %d)", enemy.name, enemy.level or 1, math.max(0, math.ceil(enemy.hp)), enemy.maxHP), bx, 19, barW, "center")
+            love.graphics.printf(string.format("%s [Lv.%d]  (%d / %d)", enemy.name, Creature.displayLevel(enemy.level), math.max(0, math.ceil(enemy.hp)), enemy.maxHP), bx, 19, barW, "center")
             break
         end
     end
@@ -185,7 +201,7 @@ local function drawTelemetryScanner(state, world, player, screenWidth)
 
     local nearestPortal, bestDist = nil, 999999
     for _, portal in ipairs(world.portals or {}) do
-        local dx = WorldGrid.shortestHorizontalDistance(portal.x, player.x)
+        local dx = WorldGrid.shortestHorizontalDistance(portal.x, player.x, world)
         local dy = portal.y - player.y
         local dist = math.sqrt(dx * dx + dy * dy)
         if dist < bestDist then
@@ -202,7 +218,7 @@ local function drawTelemetryScanner(state, world, player, screenWidth)
     end
 
     if world.bossSpawn then
-        local bdx = WorldGrid.shortestHorizontalDistance(world.bossSpawn.x, player.x)
+        local bdx = WorldGrid.shortestHorizontalDistance(world.bossSpawn.x, player.x, world)
         local bdy = world.bossSpawn.y - player.y
         local bDist = math.sqrt(bdx * bdx + bdy * bdy)
         love.graphics.setColor(1.0, 0.42, 0.88, 0.9)
@@ -238,7 +254,7 @@ local function findContextPrompt(state, ctx, world, player)
 
         for _, terminal in ipairs(world.terminals or {}) do
             if math.abs(player.x - terminal.x) < Constants.HUB_TERMINAL_RANGE_X and math.abs(player.y - terminal.y) < Constants.HUB_TERMINAL_RANGE_Y then
-                return terminal.prompt
+                return useKey .. terminal.prompt
             end
         end
         return nil
@@ -247,7 +263,7 @@ local function findContextPrompt(state, ctx, world, player)
     -- Planet interactions: loot -> chests -> portals
     for _, drop in ipairs(ctx.loot) do
         if (drop.payload.kind == "item" or drop.payload.kind == "fuel")
-            and math.abs(WorldGrid.shortestHorizontalDistance(drop.x, player.x)) < 48
+            and math.abs(WorldGrid.shortestHorizontalDistance(drop.x, player.x, world)) < 48
             and math.abs(drop.y - (player.y - 16)) < 56 then
             if drop.payload.kind == "item" then
                 return useKey .. "Loot " .. ItemFactory.formatName(drop.payload.item) .. " (" .. ItemFactory.describeItem(drop.payload.item) .. ")"
@@ -257,14 +273,45 @@ local function findContextPrompt(state, ctx, world, player)
     end
 
     for _, chest in ipairs(world.chests or {}) do
-        if not chest.opened and math.abs(WorldGrid.shortestHorizontalDistance(chest.x, player.x)) < 48 and math.abs(chest.y - player.y) < 52 then
+        if not chest.opened and math.abs(WorldGrid.shortestHorizontalDistance(chest.x, player.x, world)) < 48 and math.abs(chest.y - player.y) < 52 then
             return useKey .. "Open Supply Cache"
         end
     end
 
+    for _, pickup in ipairs(world.tutorialPickups or {}) do
+        if not pickup.claimed
+            and math.abs(WorldGrid.shortestHorizontalDistance(pickup.x, player.x, world)) < 56
+            and math.abs(pickup.y - player.y) < 68 then
+            return useKey .. (pickup.prompt or ("Claim " .. (pickup.label or "Gear")))
+        end
+    end
+
+    for _, rack in ipairs(world.weaponRacks or {}) do
+        if math.abs(WorldGrid.shortestHorizontalDistance(rack.x, player.x, world)) < 52 and math.abs(rack.y - player.y) < 64 then
+            local slot = (player and player.activeSlot) or state.activeWeaponSlot or 2
+            local cur = state.weaponSlots and state.weaponSlots[slot]
+            local curName = cur and cur.name or "Weapon"
+            return string.format("%sCycle Weapon Rack (8)  [%s]", useKey, curName)
+        end
+    end
+
+    for _, console in ipairs(world.arenaConsoles or {}) do
+        if math.abs(WorldGrid.shortestHorizontalDistance(console.x, player.x, world)) < 52 and math.abs(console.y - player.y) < 64 then
+            return useKey .. (console.label or "Playground Console")
+        end
+    end
+
     for _, portal in ipairs(world.portals or {}) do
-        if math.abs(WorldGrid.shortestHorizontalDistance(portal.x, player.x)) < 52 and math.abs(portal.y - player.y) < 76 then
-            if ctx.unlocked[portal.id] then
+        if math.abs(WorldGrid.shortestHorizontalDistance(portal.x, player.x, world)) < 52 and math.abs(portal.y - player.y) < 76 then
+            if portal.isTutorialExtract then
+                return useKey .. (portal.label or "Launch to Aegis Central Hub")
+            elseif portal.isArenaReset then
+                return useKey .. (portal.label or "Reset Playground & Heal")
+            elseif portal.isArenaExit then
+                return useKey .. (portal.label or "Main Menu")
+            elseif portal.warpTo then
+                return useKey .. "Warp -> " .. (portal.label or "Zone")
+            elseif ctx.unlocked[portal.id] then
                 return useKey .. "Beam Up to Ship (" .. portal.label .. ")"
             end
             return useKey .. "Unlock Portal: " .. portal.label
@@ -311,13 +358,13 @@ function UIPlanetHud.draw(session, screenWidth, screenHeight)
     love.graphics.setColor(0.75, 0.82, 0.9, 0.72)
     if world.isHub then
         love.graphics.print(
-            string.format("[%s] Walk  [%s] Jump  [%s] Grapple  [%s/%s] Lift  [%s] Use  [%s] Cargo  [Esc] Pause",
+            string.format("[%s] Walk  [%s] Jump  [%s] Grapple  [%s/%s] Lift  [%s] Use  [%s] Cargo  [F1] Help  [Esc] Pause",
                 moveHint, jumpHint, grappleHint, Keybinds.label(state, "up"), downHint, useHint, invHint),
             14, screenHeight - 20
         )
-    else
+    elseif not world.isTutorialMission then
         love.graphics.print(
-            string.format("[%s] Move  [%s] Jump  [%s/MMB] Grapple  [%s+%s] Drop  [%s] Tech  [LMB/RMB] Attack  [%s] Cargo  [%s] Use",
+            string.format("[%s] Move  [%s] Jump  [%s/MMB] Grapple  [%s+%s] Drop  [%s] Tech  [LMB] Shoot  [Hold RMB] Look  [%s] Cargo  [%s] Use  [F1] Help",
                 moveHint, jumpHint, grappleHint, downHint, jumpHint, dashHint, invHint, useHint),
             14, screenHeight - 20
         )

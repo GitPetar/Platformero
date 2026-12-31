@@ -32,26 +32,35 @@ local function isWalkableSupport(world, tx, ty)
     return true
 end
 
-local function clampHorizontalOnNode(node, refX)
-    local spanW = WorldGrid.shortestHorizontalDistance(node.x2, node.x1)
+local function clampChunkIndex(chunk, numChunks, noWrap)
+    if noWrap then
+        if chunk < 0 then return 0 elseif chunk >= numChunks then return numChunks - 1 else return chunk end
+    end
+    return chunk % numChunks
+end
+
+local function clampHorizontalOnNode(graphOrWorld, node, refX)
+    local w = (graphOrWorld and graphOrWorld.world) or graphOrWorld
+    local spanW = WorldGrid.shortestHorizontalDistance(node.x2, node.x1, w)
     if spanW < 0 then
         spanW = 0
     end
-    local rel = WorldGrid.shortestHorizontalDistance(refX, node.x1)
+    local rel = WorldGrid.shortestHorizontalDistance(refX, node.x1, w)
     if rel < 0 then
         return node.x1
     elseif rel > spanW then
         return node.x2
     end
-    return WorldGrid.wrapPixelX(node.x1 + rel)
+    return WorldGrid.wrapPixelX(node.x1 + rel, w)
 end
 
 -- Finds closest point pair (ax on nodeA, bx on nodeB) and horizontal distance between them.
-local function closestHorizontalPair(nodeA, nodeB)
-    local ax = clampHorizontalOnNode(nodeA, nodeB.cx)
-    local bx = clampHorizontalOnNode(nodeB, ax)
-    ax = clampHorizontalOnNode(nodeA, bx)
-    local hDist = math.abs(WorldGrid.shortestHorizontalDistance(bx, ax))
+local function closestHorizontalPair(graphOrWorld, nodeA, nodeB)
+    local w = (graphOrWorld and graphOrWorld.world) or graphOrWorld
+    local ax = clampHorizontalOnNode(graphOrWorld, nodeA, nodeB.cx)
+    local bx = clampHorizontalOnNode(graphOrWorld, nodeB, ax)
+    ax = clampHorizontalOnNode(graphOrWorld, nodeA, bx)
+    local hDist = math.abs(WorldGrid.shortestHorizontalDistance(bx, ax, w))
     return ax, bx, hDist
 end
 
@@ -59,20 +68,24 @@ end
 -- near the destination platform or along the vertical climb corridor.
 local function findClimbAnchor(world, takeoffX, takeoffY, landX, landY)
     local tilePx = world.TILE or Constants.TILE_SIZE
-    local dx = WorldGrid.shortestHorizontalDistance(landX, takeoffX)
+    local dx = WorldGrid.shortestHorizontalDistance(landX, takeoffX, world)
     local dy = landY - takeoffY
     local samples = 6
     for i = samples, 1, -1 do
         local t = i / samples
-        local px = WorldGrid.wrapPixelX(takeoffX + dx * t)
+        local px = WorldGrid.wrapPixelX(takeoffX + dx * t, world)
         local py = takeoffY + dy * t - tilePx * 0.5
         local tx = math.floor(px / tilePx)
         local ty = math.floor(py / tilePx)
         for oy = -1, 1 do
             for ox = -1, 1 do
-                local mode = WorldGrid.getGrappleMode(world, tx + ox, ty + oy)
-                if mode == "impact" or mode == "retract" then
-                    return WorldGrid.wrapPixelX((tx + ox + 0.5) * tilePx), (ty + oy + 0.5) * tilePx
+                local ntx, nty = tx + ox, ty + oy
+                local mode = WorldGrid.getGrappleMode(world, ntx, nty)
+                if mode == "retract" then
+                    return WorldGrid.wrapPixelX((ntx + 0.5) * tilePx, world), (nty + 0.5) * tilePx
+                elseif WorldGrid.isSolid(world, ntx, nty) and not WorldGrid.isSolid(world, ntx, nty - 1) then
+                    -- Aim just above exposed solid ledge top so weighted hooks arc OVER walls & snag!
+                    return WorldGrid.wrapPixelX((ntx + 0.5) * tilePx, world), (nty - 0.35) * tilePx
                 end
             end
         end
@@ -82,8 +95,8 @@ end
 
 local function addNodeToChunks(graph, node)
     local chunkPx = graph.chunkWidthPx
-    local c1 = math.floor(node.x1 / chunkPx) % graph.numChunks
-    local c2 = math.floor(node.x2 / chunkPx) % graph.numChunks
+    local c1 = clampChunkIndex(math.floor(node.x1 / chunkPx), graph.numChunks, graph.noWrap)
+    local c2 = clampChunkIndex(math.floor(node.x2 / chunkPx), graph.numChunks, graph.noWrap)
     local b1 = graph.byChunk[c1]
     b1[#b1 + 1] = node
     if c2 ~= c1 then
@@ -101,6 +114,8 @@ function NavGraph.build(world)
     local numChunks = math.max(1, math.ceil(W / chunkTiles))
 
     local graph = {
+        world = world,
+        noWrap = (world and world.noWrap) and true or false,
         nodes = {},
         byChunk = {},
         numChunks = numChunks,
@@ -163,14 +178,14 @@ function NavGraph.build(world)
     if world.floatingPlatforms then
         for _, plat in ipairs(world.floatingPlatforms) do
             local halfW = (plat.w or Constants.FLOAT_PLAT_WIDTH) * 0.5
-            local x1 = WorldGrid.wrapPixelX((plat.homeX or plat.x) - halfW + 4)
-            local x2 = WorldGrid.wrapPixelX((plat.homeX or plat.x) + halfW - 4)
+            local x1 = WorldGrid.wrapPixelX((plat.homeX or plat.x) - halfW + 4, world)
+            local x2 = WorldGrid.wrapPixelX((plat.homeX or plat.x) + halfW - 4, world)
             local id = #graph.nodes + 1
             local node = {
                 id = id,
                 x1 = x1,
                 x2 = x2,
-                cx = WorldGrid.wrapPixelX(plat.homeX or plat.x),
+                cx = WorldGrid.wrapPixelX(plat.homeX or plat.x, world),
                 y = plat.homeY or plat.y,
                 ty = math.floor((plat.homeY or plat.y) / tilePx),
                 isCatwalk = true,
@@ -193,52 +208,56 @@ function NavGraph.build(world)
     local seen = {}
 
     for _, nodeA in ipairs(graph.nodes) do
-        local centerChunk = math.floor(nodeA.cx / graph.chunkWidthPx) % numChunks
+        local centerChunk = clampChunkIndex(math.floor(nodeA.cx / graph.chunkWidthPx), numChunks, graph.noWrap)
         -- Clear per-node dedup scratch via nodeA.id stamp
         local stamp = nodeA.id
         for offset = -1, 1 do
-            local c = (centerChunk + offset) % numChunks
-            local bucket = graph.byChunk[c]
-            for _, nodeB in ipairs(bucket) do
-                if nodeB.id ~= nodeA.id and seen[nodeB.id] ~= stamp then
-                    seen[nodeB.id] = stamp
-                    local dy = nodeB.y - nodeA.y -- negative = climb up, positive = drop down
-                    if dy >= -maxGrappleUp and dy <= maxDrop then
-                        local ax, bx, hDist = closestHorizontalPair(nodeA, nodeB)
-                        local edgeKind = nil
-                        local cost = hDist + math.abs(dy)
-                        local anchorX, anchorY = nil, nil
+            local rawC = centerChunk + offset
+            local skip = graph.noWrap and (rawC < 0 or rawC >= numChunks)
+            if not skip then
+                local c = graph.noWrap and rawC or (rawC % numChunks)
+                local bucket = graph.byChunk[c]
+                for _, nodeB in ipairs(bucket) do
+                    if nodeB.id ~= nodeA.id and seen[nodeB.id] ~= stamp then
+                        seen[nodeB.id] = stamp
+                        local dy = nodeB.y - nodeA.y -- negative = climb up, positive = drop down
+                        if dy >= -maxGrappleUp and dy <= maxDrop then
+                            local ax, bx, hDist = closestHorizontalPair(graph, nodeA, nodeB)
+                            local edgeKind = nil
+                            local cost = hDist + math.abs(dy)
+                            local anchorX, anchorY = nil, nil
 
-                        if hDist <= tilePx * 1.25 and math.abs(dy) <= tilePx then
-                            edgeKind = "walk"
-                            cost = math.max(8, hDist + math.abs(dy) * 0.8)
-                        elseif nodeA.isCatwalk and dy >= tilePx * 0.75 and dy <= maxDrop and hDist <= tilePx * 0.75 then
-                            edgeKind = "drop_through"
-                            cost = dy * 0.85 + 16
-                        elseif dy > 0 and dy <= maxDrop and hDist <= maxDropHoriz then
-                            edgeKind = "drop"
-                            cost = hDist + dy * 0.9 + 20
-                        elseif dy >= -maxJumpUp and dy <= maxDrop and hDist <= maxJumpHoriz then
-                            edgeKind = "jump"
-                            cost = hDist + math.abs(dy) * 1.35 + 32
-                        elseif dy < -maxJumpUp and dy >= -maxGrappleUp and hDist <= maxGrappleHoriz then
-                            anchorX, anchorY = findClimbAnchor(world, ax, nodeA.y, bx, nodeB.y)
-                            edgeKind = "grapple"
-                            cost = hDist + math.abs(dy) * 1.6 + 64
-                        end
+                            if hDist <= tilePx * 1.25 and math.abs(dy) <= tilePx then
+                                edgeKind = "walk"
+                                cost = math.max(8, hDist + math.abs(dy) * 0.8)
+                            elseif nodeA.isCatwalk and dy >= tilePx * 0.75 and dy <= maxDrop and hDist <= tilePx * 0.75 then
+                                edgeKind = "drop_through"
+                                cost = dy * 0.85 + 16
+                            elseif dy > 0 and dy <= maxDrop and hDist <= maxDropHoriz then
+                                edgeKind = "drop"
+                                cost = hDist + dy * 0.9 + 20
+                            elseif dy >= -maxJumpUp and dy <= maxDrop and hDist <= maxJumpHoriz then
+                                edgeKind = "jump"
+                                cost = hDist + math.abs(dy) * 1.35 + 32
+                            elseif dy < -maxJumpUp and dy >= -maxGrappleUp and hDist <= maxGrappleHoriz then
+                                anchorX, anchorY = findClimbAnchor(world, ax, nodeA.y, bx, nodeB.y)
+                                edgeKind = "grapple"
+                                cost = hDist + math.abs(dy) * 1.6 + 64
+                            end
 
-                        if edgeKind then
-                            nodeA.edges[#nodeA.edges + 1] = {
-                                to = nodeB.id,
-                                kind = edgeKind,
-                                takeoffX = ax,
-                                landX = bx,
-                                dy = dy,
-                                cost = cost,
-                                anchorX = anchorX,
-                                anchorY = anchorY,
-                            }
-                            graph.edgeCount = graph.edgeCount + 1
+                            if edgeKind then
+                                nodeA.edges[#nodeA.edges + 1] = {
+                                    to = nodeB.id,
+                                    kind = edgeKind,
+                                    takeoffX = ax,
+                                    landX = bx,
+                                    dy = dy,
+                                    cost = cost,
+                                    anchorX = anchorX,
+                                    anchorY = anchorY,
+                                }
+                                graph.edgeCount = graph.edgeCount + 1
+                            end
                         end
                     end
                 end
@@ -263,18 +282,21 @@ function NavGraph.findNearestNode(graph, px, py)
     if not graph or not graph.nodes or #graph.nodes == 0 then
         return nil
     end
-    local wx = WorldGrid.wrapPixelX(px or 0)
-    local chunk = math.floor(wx / graph.chunkWidthPx) % graph.numChunks
+    local w = graph.world
+    local wx = WorldGrid.wrapPixelX(px or 0, w)
+    local chunk = clampChunkIndex(math.floor(wx / graph.chunkWidthPx), graph.numChunks, graph.noWrap)
     local bestNode = nil
     local bestScore = math.huge
 
     for offset = -1, 1 do
-        local bucket = graph.byChunk[(chunk + offset) % graph.numChunks]
+        local rawC = chunk + offset
+        local skip = graph.noWrap and (rawC < 0 or rawC >= graph.numChunks)
+        local bucket = (not skip) and graph.byChunk[graph.noWrap and rawC or (rawC % graph.numChunks)] or nil
         if bucket then
             for _, node in ipairs(bucket) do
                 local ny = (node.isFloating and node.plat) and node.plat.y or node.y
-                local clampedX = clampHorizontalOnNode(node, wx)
-                local hDist = math.abs(WorldGrid.shortestHorizontalDistance(wx, clampedX))
+                local clampedX = clampHorizontalOnNode(graph, node, wx)
+                local hDist = math.abs(WorldGrid.shortestHorizontalDistance(wx, clampedX, w))
                 local vDist = math.abs((py or 0) - ny)
                 -- Prefer platforms directly beneath or at the actor's feet
                 local score = hDist + vDist * 1.4
@@ -322,11 +344,12 @@ function NavGraph.findPath(graph, startX, startY, goalX, goalY, caps)
         return nil
     end
 
+    local w = graph.world
     local open = { startNode.id }
     local inOpen = { [startNode.id] = true }
     local closed = {}
     local gScore = { [startNode.id] = 0 }
-    local fScore = { [startNode.id] = math.abs(WorldGrid.shortestHorizontalDistance(goalNode.cx, startNode.cx)) + math.abs(goalNode.y - startNode.y) }
+    local fScore = { [startNode.id] = math.abs(WorldGrid.shortestHorizontalDistance(goalNode.cx, startNode.cx, w)) + math.abs(goalNode.y - startNode.y) }
     local cameFromNode = {}
     local cameFromEdge = {}
 
@@ -381,7 +404,7 @@ function NavGraph.findPath(graph, startX, startY, goalX, goalY, caps)
                     cameFromEdge[nextId] = edge
                     gScore[nextId] = tentativeG
                     local nextNode = graph.nodes[nextId]
-                    local h = math.abs(WorldGrid.shortestHorizontalDistance(goalNode.cx, nextNode.cx)) + math.abs(goalNode.y - nextNode.y)
+                    local h = math.abs(WorldGrid.shortestHorizontalDistance(goalNode.cx, nextNode.cx, w)) + math.abs(goalNode.y - nextNode.y)
                     fScore[nextId] = tentativeG + h
                     if not inOpen[nextId] then
                         open[#open + 1] = nextId

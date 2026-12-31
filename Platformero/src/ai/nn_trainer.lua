@@ -37,6 +37,7 @@ local FloatingPlatforms = require("src.world.floating_platforms")
 local NavGraph = require("src.world.nav_graph")
 local CreatureMod = require("src.entities.creature")
 local ItemFactory = require("src.items.item_factory")
+local ItemsData = require("src.config.items_data")
 local AIPerception = require("src.entities.ai_perception")
 local AIBrain = require("src.entities.ai_brain")
 local AIController = require("src.entities.ai_controller")
@@ -392,47 +393,55 @@ end
 local function pickMorphology(rng, override)
     if override then return override end
     local r = rng:next()
-    if r < 0.60 then return "raider"
-    elseif r < 0.80 then return "stalker"
-    else return "drone" end
+    if r < 0.42 then return "raider"
+    elseif r < 0.58 then return "stalker"
+    elseif r < 0.72 then return "drone"
+    elseif r < 0.86 then return "bomber_probe"
+    else return "guard" end
 end
 
 local function spawnArenaFighter(world, x, y, faction, seed, withGear, morphOverride)
     local rng = Random.new(seed or 99)
     local level = (world and world.planetLevel) or 1
     local morph = pickMorphology(rng, morphOverride)
+    local isGuardMorph = (morph == "guard")
     local isHybrid = (morph == "hybrid")
     local def
-    local isFlying, isMelee, isGeared
+    local isFlying, isMelee, isBomber, isGeared
     local stats = randomStatTokens(level, rng)
 
-    if isHybrid then
+    if isGuardMorph then
+        def = Creatures.get("raider")
+        isBomber = false; isFlying = false; isMelee = false; isGeared = true
+    elseif isHybrid then
         -- Procedural synthetic creature (simulates future unannounced species & bred hybrids!)
-        isFlying = (rng:next() < 0.22)
+        isFlying = (rng:next() < 0.24)
+        isBomber = isFlying and (rng:next() < 0.25)
         isMelee = (not isFlying) and (rng:next() < 0.28)
-        isGeared = (not isMelee) and (rng:next() < 0.55)
+        isGeared = (not isMelee) and (not isBomber) and (rng:next() < 0.55)
         local bodyW = rng:int(18, 42)
         local bodyH = isFlying and rng:int(18, 34) or rng:int(24, 62)
         def = {
             displayName = "Hybrid",
             creatureClass = isGeared and "geared" or "gearless",
-            aiBehavior = isFlying and "flying_ranged" or (isMelee and "melee_leap" or "ranged_kite"),
+            aiBehavior = isBomber and "flying_bomber" or (isFlying and "flying_ranged" or (isMelee and "melee_leap" or "ranged_kite")),
             hpMult = 0.65 + rng:next() * 0.80,
             massMult = 0.55 + rng:next() * 1.05,
             chargeMult = 0.80 + rng:next() * 0.60,
             attackMult = 0.85 + rng:next() * 0.45,
             walkSpeedMult = 0.75 + rng:next() * 0.60,
-            jumpSpeedMult = 0.80 + rng:next() * 0.50,
+            jumpSpeedMult = isFlying and 0 or (0.80 + rng:next() * 0.50),
             groundAccelMult = 0.75 + rng:next() * 0.60,
             w = bodyW,
             h = bodyH,
             pellets = rng:int(1, 3),
-            shootCd = isMelee and 0 or (0.85 + rng:next() * 0.85),
-            gravityScale = isFlying and 0.0 or (0.70 + rng:next() * 0.55),
+            shootCd = (isMelee or isBomber) and 0 or (0.85 + rng:next() * 0.85),
+            gravityScale = isFlying and 1.0 or (0.70 + rng:next() * 0.55),
         }
     else
         def = Creatures.get(morph)
-        isFlying = (def.aiBehavior == "flying_ranged")
+        isBomber = (def.aiBehavior == "flying_bomber")
+        isFlying = (def.aiBehavior == "flying_ranged" or isBomber)
         isMelee = (def.aiBehavior == "melee_leap")
         isGeared = (def.creatureClass == "geared")
     end
@@ -458,7 +467,7 @@ local function spawnArenaFighter(world, x, y, faction, seed, withGear, morphOver
             restitution = Constants.BODY_RESTITUTION,
             brain = AIBrain.new(morph),
         })
-        local wpnSub = (rng:next() < 0.5) and "gun" or "laser"
+        local wpnSub = ItemsData.RANGED_TYPES[rng:int(1, #ItemsData.RANGED_TYPES)].sub
         fighter.weapon = ItemFactory.makeWeapon(rng:int(1, 999999), 1, 1.0, false, "ranged", wpnSub, level)
         if rng:next() < 0.85 then
             fighter.armor = ItemFactory.makeArmor(rng:int(1, 999999), 1, 1.0, nil, level)
@@ -483,11 +492,11 @@ local function spawnArenaFighter(world, x, y, faction, seed, withGear, morphOver
             baseMass = Constants.MASS_BASE * (def.massMult or 1.0),
             baseEnergy = Constants.CHARGE_BASE * (def.chargeMult or 1.0),
             baseWalkSpeed = Constants.WALK_SPEED_BASE * (def.walkSpeedMult or 1.0),
-            baseJumpSpeed = Constants.JUMP_SPEED_BASE * (def.jumpSpeedMult or 1.0),
+            baseJumpSpeed = Constants.JUMP_SPEED_BASE * ((def.jumpSpeedMult ~= nil) and def.jumpSpeedMult or 1.0),
             groundAccelMult = def.groundAccelMult or 1.0,
             baseAttackEnergy = Constants.WEAPON_CHARGE_PER_SEC * (def.attackMult or 1.0),
             baseAttackInterval = Constants.TARGET_HIT_INTERVAL,
-            gravityScale = isFlying and 0.0 or 1.0,
+            gravityScale = 1.0,
             restitution = Constants.BODY_RESTITUTION,
             brain = AIBrain.new(morph),
         })
@@ -497,11 +506,18 @@ local function spawnArenaFighter(world, x, y, faction, seed, withGear, morphOver
     fighter.name = def.displayName or morph
     fighter.aiBehavior = def.aiBehavior or "ranged_kite"
     fighter.flying = isFlying
+    if isFlying then
+        fighter.maxFuel = Constants.FLY_FUEL_MAX
+        fighter.fuel = Constants.FLY_FUEL_MAX
+        fighter.refueling = false
+        fighter.thrustX = 0
+        fighter.thrustY = 0
+    end
     fighter.pellets = math.max(1, def.pellets or 1)
     fighter.baseShootCd = def.shootCd or (isMelee and 0 or Constants.TARGET_HIT_INTERVAL)
     fighter:recalculateStats()
     -- Ensure geared fighters always equip a weapon their suit Charge pool can actually fire
-    if fighter.weapon and (fighter.weapon.energy or 0) > fighter.maxEnergy * 0.85 then
+    if fighter.weapon and not fighter.weapon.continuous and (fighter.weapon.energy or 0) > fighter.maxEnergy * 0.85 then
         local wpnSub = fighter.weapon.sub or "gun"
         for attempt = 1, 16 do
             local cand = ItemFactory.makeWeapon(rng:int(1, 999999) + attempt * 31, 1, 1.0, false, "ranged", wpnSub, level)
@@ -524,29 +540,379 @@ local function spawnArenaFighter(world, x, y, faction, seed, withGear, morphOver
     fighter.shootCd = 0
     fighter.windupTimer = 0
     fighter.windupTotal = 0
+    fighter.detonateTimer = nil
+    fighter._detonated = false
+    fighter.activeBeam = nil
     fighter.pounceWindup = 0
     fighter.pounceCd = 0
     fighter.damageDealt = 0
     fighter.damageTaken = 0
+    fighter.allyDamageDealt = 0
+    fighter.allyKills = 0
+    fighter.enemyKills = 0
+    if isGuardMorph then
+        fighter.isGuard = true
+        fighter.name = "Guard"
+        fighter.leashPost = { x = x, y = spawnY, range = Constants.GUARD_LEASH_RANGE }
+        fighter.drives = { hunt = 0.65, survive = 0.70, forage = 0.0, social = 1.0 }
+    elseif isBomber then
+        fighter.drives = { hunt = 1.0, survive = 0.0, forage = 0.0, social = 0.85 }
+    end
     fighter.baseY = spawnY
     fighter.animTime = 0
     return fighter
 end
 
+local function registerArenaFighter(ctx, f)
+    if not ctx or not f then return end
+    if Factions.get(f) == Factions.ID.CORPORATE then
+        ctx.guards[#ctx.guards + 1] = f
+    else
+        ctx.enemies[#ctx.enemies + 1] = f
+    end
+end
+
+-- Spawns a role-appropriate arena scenario with real ctx.enemies / ctx.guards visibility:
+--   - Guard:         1 Guard + 1 Allied humanoid + 1-2 Hostile attackers (Allies > Self > Kills)
+--   - Bomber Probe:  1 Kamikaze Probe + 1 nearby Ally + 2 Clustered Hostiles (Max Enemy Dmg, Min Ally Dmg)
+--   - Standard:      1v1 Duel (zero change to existing #52d/#52f behavior)
+local function buildArenaScenario(world, ctx, seed, agentMorph, oppMorph, allowSquads)
+    local rng = Random.new((seed or 1) + 551)
+    local isGuardAgent = (agentMorph == "guard")
+    local agentFaction = isGuardAgent and Factions.ID.CORPORATE or Factions.ID.HOSTILE
+    local oppFaction = isGuardAgent and Factions.ID.HOSTILE or Factions.ID.CORPORATE
+    local agent = spawnArenaFighter(world, world.spawnA.x, world.spawnA.y, agentFaction, seed + 101, true, agentMorph)
+    local opponent = spawnArenaFighter(world, world.spawnB.x, world.spawnB.y, oppFaction, seed + 207, true, oppMorph)
+    local fighters = { agent, opponent }
+    local sideDir = (world.spawnB.x >= world.spawnA.x) and 1 or -1
+    local isBomberAgent = (agent.aiBehavior == "flying_bomber" or agent.kind == "bomber_probe")
+    local tilePx = world.TILE or Constants.TILE_SIZE
+    local minX, maxX = tilePx * 3, (world.W - 3) * tilePx
+
+    if isGuardAgent then
+        local allyX = math.max(minX, math.min(maxX, world.spawnA.x - sideDir * 56))
+        local ally = spawnArenaFighter(world, allyX, world.spawnA.y, agentFaction, seed + 313, false, "raider")
+        ally.name = "Ally"
+        ally.hp = math.floor(ally.maxHP * 0.75)
+        fighters[#fighters + 1] = ally
+        local trackedEnemies = { opponent }
+        if (seed % 2) == 1 then
+            local e2X = math.max(minX, math.min(maxX, world.spawnB.x - sideDir * 52))
+            local e2Morph = (rng:next() < 0.5) and "stalker" or "bomber_probe"
+            local enemy2 = spawnArenaFighter(world, e2X, world.spawnB.y, oppFaction, seed + 419, true, e2Morph)
+            fighters[#fighters + 1] = enemy2
+            trackedEnemies[#trackedEnemies + 1] = enemy2
+        end
+        agent._trackedAlly = ally
+        agent._trackedEnemies = trackedEnemies
+    elseif isBomberAgent then
+        -- Place 1 same-faction ally near the mid-arena flank + 2 clustered enemies near spawnB
+        local allyX = math.max(minX, math.min(maxX, (world.spawnA.x + world.spawnB.x) * 0.5 + sideDir * 44))
+        local ally = spawnArenaFighter(world, allyX, world.spawnB.y, agentFaction, seed + 313, false, "raider")
+        ally.name = "Ally"
+        fighters[#fighters + 1] = ally
+        local e2X = math.max(minX, math.min(maxX, world.spawnB.x + sideDir * 56))
+        local enemy2 = spawnArenaFighter(world, e2X, world.spawnB.y, oppFaction, seed + 419, false, "raider")
+        fighters[#fighters + 1] = enemy2
+        agent._trackedAlly = ally
+        agent._trackedEnemies = { opponent, enemy2 }
+    elseif allowSquads and (seed % 3 == 0) then
+        -- 3v3 chaotic squad battlefield (~33% of standard training episodes)
+        local squadMorphs = { "raider", "stalker", "drone" }
+        local offs = { -46, 46 }
+        local trackedEnemies = { opponent }
+        for k = 1, 2 do
+            local ax = math.max(minX, math.min(maxX, world.spawnA.x + offs[k]))
+            local bx = math.max(minX, math.min(maxX, world.spawnB.x + offs[k]))
+            local aM = squadMorphs[((seed + k) % #squadMorphs) + 1]
+            local bM = squadMorphs[((seed + k + 1) % #squadMorphs) + 1]
+            fighters[#fighters + 1] = spawnArenaFighter(world, ax, world.spawnA.y, agentFaction, seed + 300 + k * 37, true, aM)
+            local eExtra = spawnArenaFighter(world, bx, world.spawnB.y, oppFaction, seed + 400 + k * 41, true, bM)
+            fighters[#fighters + 1] = eExtra
+            trackedEnemies[#trackedEnemies + 1] = eExtra
+        end
+        agent._trackedEnemies = trackedEnemies
+    end
+
+    for i = 1, #fighters do
+        registerArenaFighter(ctx, fighters[i])
+    end
+    return agent, opponent, fighters
+end
+
+-- Exact arena physical blast wave matching src/entities/explosions.lua 1:1.
+-- IMPORTANT: Self-damage applies to target.damageTaken + upward impulse, NEVER owner.damageDealt!
+local function detonateArenaBlast(world, ctx, fighters, bx, by, totalEnergy, radius, radiusScale, pen, owner, damageAll, sourceEntity, sourceProj)
+    local effRadius = math.max(16, radius or Constants.BLAST_BASE_RADIUS)
+    local effScale = math.max(0.3, radiusScale or 1.0)
+    local intensity = math.min(1.35, 1.0 / math.sqrt(effScale))
+    local dmgShare = Constants.BLAST_DAMAGE_SHARE
+    local impShare = 1.0 - dmgShare
+    local filterObj = { owner = owner, faction = owner and Factions.get(owner) or nil }
+
+    for i = 1, #fighters do
+        local f = fighters[i]
+        if f and (f.hp or 0) > 0 and f ~= sourceEntity then
+            local isSelf = (owner ~= nil and f == owner)
+            if damageAll or isSelf or Factions.canDamage(filterObj, f) then
+                local tx = f.x or 0
+                local ty = (f.y or 0) - (f.h or 32) * 0.5
+                local dx = WorldGrid.shortestHorizontalDistance(tx, bx, world)
+                local dy = ty - by
+                local dist = math.sqrt(dx * dx + dy * dy)
+                if dist <= effRadius and (dist <= 8 or AIPerception.hasLineOfSight(world, bx, by, tx, ty)) then
+                    local falloff = math.max(0, 1.0 - math.pow(dist / effRadius, 1.5))
+                    if falloff > 0 then
+                        local effE = math.max(0, totalEnergy or 0) * intensity * falloff
+                        local blastDmg = effE * dmgShare
+                        local impE = effE * impShare
+                        local nx, ny = 0, -1
+                        if dist >= 6 then nx, ny = dx / dist, dy / dist end
+                        local mass = Physics.getMass(f)
+                        local impSpd = Physics.knockbackSpeedFromEnergy(impE, mass)
+                        if impSpd > 0 then
+                            Physics.applyImpulse(f, nx * impSpd * mass, ny * impSpd * mass)
+                            if ny < -0.1 then f.onGround = false end
+                        end
+                        local wasAlive = (f.hp or 0) > 0
+                        local applied = f:takeDamage(blastDmg, pen or Constants.PENETRATION_BASE, 0, 0, 0)
+                        f.damageTaken = (f.damageTaken or 0) + applied
+                        if owner and not isSelf and applied > 0 then
+                            if Factions.isSameFaction(owner, f) then
+                                owner.allyDamageDealt = (owner.allyDamageDealt or 0) + applied
+                                if wasAlive and (f.hp or 0) <= 0 then
+                                    owner.allyKills = (owner.allyKills or 0) + 1
+                                end
+                            else
+                                owner.damageDealt = (owner.damageDealt or 0) + applied
+                                if wasAlive and (f.hp or 0) <= 0 then
+                                    owner.enemyKills = (owner.enemyKills or 0) + 1
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if world then
+        local tilePx = world.TILE or Constants.TILE_SIZE
+        local baseTx = math.floor(bx / tilePx)
+        local baseTy = math.floor(by / tilePx)
+        local tileRad = math.ceil(effRadius / tilePx)
+        local baseTileKE = ((totalEnergy or 0) / Constants.DAMAGE_PER_JOULE) * Constants.BLAST_SHATTER_MULT
+        for ty = math.max(0, baseTy - tileRad), math.min((world.H or 28) - 1, baseTy + tileRad) do
+            for tx = baseTx - tileRad, baseTx + tileRad do
+                if WorldGrid.getTile(world, tx, ty) == Tiles.ID.BRITTLE_ROCK then
+                    local tcx = (tx + 0.5) * tilePx
+                    local tcy = (ty + 0.5) * tilePx
+                    local dtx = WorldGrid.shortestHorizontalDistance(tcx, bx, world)
+                    local dty = tcy - by
+                    local tdist = math.sqrt(dtx * dtx + dty * dty)
+                    if tdist <= effRadius then
+                        local falloff = math.max(0, 1.0 - math.pow(tdist / effRadius, 1.5))
+                        Physics.tryShatterTile(world, tx, ty, baseTileKE * falloff, nil)
+                    end
+                end
+            end
+        end
+        if world.floatingPlatforms then
+            for _, plat in ipairs(world.floatingPlatforms) do
+                local pdx = WorldGrid.shortestHorizontalDistance(plat.x, bx, world)
+                local pdy = (plat.y + plat.h * 0.5) - by
+                local pdist = math.sqrt(pdx * pdx + pdy * pdy)
+                if pdist <= effRadius then
+                    local falloff = math.max(0, 1.0 - math.pow(pdist / effRadius, 1.5))
+                    local pMass = math.max(1, plat.mass or Constants.FLOAT_PLAT_DEFAULT_MASS)
+                    local spd = Physics.knockbackSpeedFromEnergy((totalEnergy or 0) * impShare * falloff, pMass)
+                    local nx = pdist >= 6 and (pdx / pdist) or 0
+                    local ny = pdist >= 6 and (pdy / pdist) or -1
+                    plat.vx = (plat.vx or 0) + nx * spd
+                    plat.vy = (plat.vy or 0) + ny * spd
+                end
+            end
+        end
+    end
+
+    if ctx and ctx.projectiles then
+        for _, other in ipairs(ctx.projectiles) do
+            if other ~= sourceProj and other.shootable and not other.forceDetonate then
+                local odx = WorldGrid.shortestHorizontalDistance(other.x, bx, world)
+                local ody = other.y - by
+                local odist = math.sqrt(odx * odx + ody * ody)
+                if odist <= effRadius and (odist <= 8 or AIPerception.hasLineOfSight(world, bx, by, other.x, other.y)) then
+                    other.forceDetonate = true
+                end
+            end
+        end
+    end
+end
+
+-- Exact arena continuous Beam Laser matching PlayerCombat.updateContinuousBeam (0 recoil, 0 knockback).
+local function stepArenaBeam(world, ctx, fighters, shooter, weapon, aimAngle, dt)
+    local stepDt = math.max(0, dt or 0)
+    local maxEnergy = shooter.maxEnergy or Constants.CHARGE_BASE
+    if shooter._beamOverheated then
+        if (shooter.energy or 0) >= maxEnergy * Constants.LASER_BEAM_RESTART_CHARGE_RATIO then
+            shooter._beamOverheated = false
+        else
+            shooter.activeBeam = nil
+            shooter._beamSpool = 0
+            return false
+        end
+    end
+    local ratePerSec = weapon.chargePerSec or weapon.energy or (Constants.CHARGE_BASE / Constants.AVERAGE_FIGHT_DURATION)
+    local wantCharge = math.max(0, ratePerSec * stepDt)
+    local avail = shooter.energy or 0
+    if wantCharge <= 0 or avail <= 0.5 or avail < wantCharge * 0.5 then
+        shooter._beamOverheated = true
+        shooter.activeBeam = nil
+        shooter._beamSpool = 0
+        return false
+    end
+    local spent = math.min(avail, wantCharge)
+    if not shooter:spendEnergy(spent, 0) then
+        shooter._beamOverheated = true
+        shooter.activeBeam = nil
+        shooter._beamSpool = 0
+        return false
+    end
+    local spoolTime = math.max(0.01, Constants.LASER_BEAM_SPOOL_TIME)
+    shooter._beamSpool = math.min(spoolTime, (shooter._beamSpool or 0) + stepDt)
+    local spoolMult = Constants.LASER_BEAM_SPOOL_MIN + (1.0 - Constants.LASER_BEAM_SPOOL_MIN) * (shooter._beamSpool / spoolTime)
+
+    local shoulderY = shooter.flying and -12 or AIController.shoulderOffsetY(shooter)
+    local muzzleX = WorldGrid.wrapPixelX(shooter.x + math.cos(aimAngle) * 24, world)
+    local muzzleY = shooter.y + shoulderY + math.sin(aimAngle) * 24
+    local dirX, dirY = math.cos(aimAngle), math.sin(aimAngle)
+    local maxRange = Constants.LASER_BEAM_MAX_RANGE
+    local stepPx = Constants.LASER_BEAM_STEP_PX
+    local steps = math.max(1, math.floor(maxRange / stepPx))
+    local endX, endY = WorldGrid.wrapPixelX(muzzleX + dirX * maxRange, world), muzzleY + dirY * maxRange
+    local hitDist = maxRange
+    local hitTarget, hitProj = nil, nil
+    local tilePx = (world and world.TILE) or Constants.TILE_SIZE
+
+    for i = 1, steps do
+        local dist = i * stepPx
+        local px = WorldGrid.wrapPixelX(muzzleX + dirX * dist, world)
+        local py = muzzleY + dirY * dist
+        if world and WorldGrid.isSolid(world, math.floor(px / tilePx), math.floor(py / tilePx)) then
+            endX, endY, hitDist = px, py, dist
+            break
+        end
+        if ctx.projectiles then
+            for pi = 1, #ctx.projectiles do
+                local pr = ctx.projectiles[pi]
+                if pr and pr.shootable and not pr.forceDetonate then
+                    local isHostileWarhead = Factions.canDamage(shooter, pr)
+                    local isOwnArmedMine = (pr.owner == shooter) and pr.isMine and ((pr.armTimer or 0) <= 0)
+                    if isHostileWarhead or isOwnArmedMine then
+                        local pdx = WorldGrid.shortestHorizontalDistance(px, pr.x, world)
+                        local pdy = py - pr.y
+                        local prR = (pr.r or 5) + 6
+                        if pdx * pdx + pdy * pdy <= prR * prR then
+                            endX, endY, hitDist, hitProj = px, py, dist, pr
+                            break
+                        end
+                    end
+                end
+            end
+            if hitProj then break end
+        end
+        for fi = 1, #fighters do
+            local f = fighters[fi]
+            if f and f ~= shooter and (f.hp or 0) > 0 and Factions.canDamage(shooter, f) then
+                local fdx = WorldGrid.shortestHorizontalDistance(px, f.x, world)
+                local fdy = py - (f.y - (f.h or 32) * 0.5)
+                if math.abs(fdx) <= (f.w or 24) * 0.5 and math.abs(fdy) <= (f.h or 32) * 0.5 then
+                    endX, endY, hitDist, hitTarget = px, py, dist, f
+                    break
+                end
+            end
+        end
+        if hitTarget then break end
+    end
+
+    local atten = 1.0 / (1.0 + (weapon.beamAtten or Constants.LASER_BEAM_ATTENUATION) * hitDist)
+    local rawDmg = spent * (Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE) * Constants.LASER_BEAM_EFFICIENCY * spoolMult * atten
+    if hitProj then
+        hitProj.forceDetonate = true
+    elseif hitTarget then
+        local finalDmg = CreatureMod.Creature.rollCrit(rawDmg, shooter.critRating)
+        local applied = hitTarget:takeDamage(finalDmg, shooter.penetration or Constants.PENETRATION_BASE, 0, 0, 0, { forcedRoll = 1.0 })
+        shooter.damageDealt = (shooter.damageDealt or 0) + applied
+        hitTarget.damageTaken = (hitTarget.damageTaken or 0) + applied
+    end
+    shooter.activeBeam = {
+        x1 = muzzleX, y1 = muzzleY, x2 = endX, y2 = endY,
+        color = weapon.elemColor or { 1.0, 0.35, 0.35 },
+        width = (1.6 + atten * 2.4) * (0.65 + 0.35 * spoolMult),
+        hit = (hitTarget ~= nil or hitProj ~= nil),
+    }
+    return true
+end
+
+local function findArenaHomingTarget(world, fighters, proj)
+    local speed = math.sqrt(proj.vx * proj.vx + proj.vy * proj.vy)
+    if speed < 1e-3 then return nil end
+    local fx, fy = proj.vx / speed, proj.vy / speed
+    local maxRangeSq = Constants.HOMING_LOCK_RANGE * Constants.HOMING_LOCK_RANGE
+    local cosMin = Constants.HOMING_LOCK_COS_MIN
+    local best, bestD2 = nil, maxRangeSq
+    for i = 1, #fighters do
+        local f = fighters[i]
+        if f and (f.hp or 0) > 0 and Factions.canDamage(proj, f) then
+            local dx = WorldGrid.shortestHorizontalDistance(f.x or 0, proj.x, world)
+            local dy = ((f.y or 0) - (f.h or 32) * 0.5) - proj.y
+            local d2 = dx * dx + dy * dy
+            if d2 >= 1 and d2 <= bestD2 then
+                local d = math.sqrt(d2)
+                if ((dx * fx + dy * fy) / d) >= cosMin and AIPerception.hasLineOfSight(world, proj.x, proj.y, f.x or 0, (f.y or 0) - (f.h or 32) * 0.5) then
+                    bestD2 = d2; best = f
+                end
+            end
+        end
+    end
+    return best
+end
+
 local function fireArenaShot(world, ctx, shooter, aimAngle)
     local wpn = shooter.weapon
-    local isEnergy = (wpn and (wpn.sub == "laser" or wpn.projectileType == "energy")) or (not shooter.hasGear and shooter.flying)
+    if wpn and wpn.continuous then
+        return false
+    end
+    local sub = wpn and wpn.sub or nil
+    local isEnergy = (wpn and (wpn.sub == "plasma" or wpn.sub == "laser" or wpn.projectileType == "energy")) or (not shooter.hasGear and shooter.flying)
+    local isRocket = (sub == "rocket" or sub == "homing")
+    local isGrenade = (sub == "grenade")
+    local isRicochet = (sub == "ricochet")
+    local isMine = (sub == "mine")
     local cost = (wpn and wpn.energy) or shooter.attackEnergyCost or Constants.WEAPON_CHARGE_PER_SEC
     if not shooter:spendEnergy(cost, 0) then
         return false
+    end
+    if isMine and ctx and ctx.projectiles then
+        local owned = {}
+        for pi = 1, #ctx.projectiles do
+            local pr = ctx.projectiles[pi]
+            if pr and pr.isMine and pr.owner == shooter and not pr.forceDetonate then
+                owned[#owned + 1] = pr
+            end
+        end
+        if #owned >= Constants.MINE_MAX_ACTIVE_PER_OWNER then
+            owned[1].forceDetonate = true
+        end
     end
     local pellets = math.max(1, (wpn and wpn.pellets) or shooter.pellets or 1)
     local projMass = (wpn and wpn.projMass) or ((isEnergy and Constants.LASER_MASS or Constants.BALLISTIC_MASS) * (shooter.batteryMult or 1.0))
     local shotDmg = (wpn and wpn.energyPerShot) or shooter.shotEnergy or (cost * Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE)
     local totalShotKE = shotDmg / Constants.DAMAGE_PER_JOULE
+    local launchKE = isRocket and (totalShotKE * Constants.ROCKET_LAUNCH_ENERGY_SHARE) or totalShotKE
     local braceImpulse = shooter:computeGroundBraceImpulse()
     local launchSpeed, recoilJx, recoilJy = Formulas.solveShotRecoilAndSpeed(
-        totalShotKE, pellets * projMass, Physics.getMass(shooter), aimAngle, shooter.onGround and not shooter.flying, braceImpulse
+        launchKE, pellets * projMass, Physics.getMass(shooter), aimAngle, shooter.onGround and not shooter.flying, braceImpulse
     )
     local dirX, dirY = math.cos(aimAngle), math.sin(aimAngle)
     local shoulderY = shooter.flying and -12 or AIController.shoulderOffsetY(shooter)
@@ -554,22 +920,26 @@ local function fireArenaShot(world, ctx, shooter, aimAngle)
     local muzzleY = shooter.y + shoulderY + dirY * 18
     local inherit = Constants.PROJECTILE_INHERIT_VELOCITY
     local spread = (wpn and wpn.spread) or 0
-    local effGrav = isEnergy and 0 or ((world and world.gravity) or Constants.GRAVITY)
+    local worldGrav = (world and world.gravity) or Constants.GRAVITY
+    local gravScale = (wpn and wpn.gravityScale ~= nil) and wpn.gravityScale or (isEnergy and 0.0 or 1.0)
+    local effGrav = worldGrav * gravScale
     local drag = (wpn and wpn.drag) or (isEnergy and Constants.LASER_DRAG_COEFF or Constants.BALLISTIC_DRAG_COEFF)
+    local baseCol = (wpn and wpn.elemColor) or ((Factions.get(shooter) == Factions.ID.HOSTILE) and { 1.0, 0.35, 0.25 } or { 0.35, 0.96, 1.0 })
     for k = 1, pellets do
         local ang = aimAngle + (pellets > 1 and ((k - (pellets + 1) * 0.5) * math.max(0.04, spread)) or 0)
         local cDirX, cDirY = math.cos(ang), math.sin(ang)
         local critDmg, isCrit, critMult = CreatureMod.Creature.rollCrit(shotDmg / pellets, shooter.critRating)
-        ctx.projectiles[#ctx.projectiles + 1] = {
+        local proj = {
             x = muzzleX, y = muzzleY,
             vx = (shooter.vx or 0) * inherit + cDirX * launchSpeed,
             vy = (shooter.vy or 0) * inherit + cDirY * launchSpeed,
             owner = shooter,
             faction = Factions.get(shooter),
-            projectileType = isEnergy and "energy" or "ballistic",
+            projectileType = (wpn and wpn.projectileType) or (isEnergy and "energy" or "ballistic"),
             dmg = critDmg,
             isCrit = isCrit,
             critMult = critMult,
+            kineticSpeedDamage = not (isRocket or isGrenade or isMine),
             pen = shooter.penetration or Constants.PENETRATION_BASE,
             projMass = projMass,
             grav = effGrav,
@@ -578,11 +948,60 @@ local function fireArenaShot(world, ctx, shooter, aimAngle)
             hitIds = (wpn and wpn.pierce) and {} or nil,
             r = isCrit and 5.0 or (isEnergy and 3.5 or 4.0),
             bounces = 0,
-            life = Constants.PROJECTILE_MAX_LIFE,
+            life = isMine and Constants.MINE_LIFETIME or Constants.PROJECTILE_MAX_LIFE,
             pelletCount = pellets,
             minOppDist = math.huge,
-            color = isCrit and { 1.0, 0.94, 0.30 } or ((Factions.get(shooter) == Factions.ID.HOSTILE) and { 1.0, 0.35, 0.25 } or { 0.35, 0.96, 1.0 }),
+            color = isCrit and { 1.0, 0.94, 0.30 } or baseCol,
         }
+        if isRocket then
+            proj.explosive = true
+            proj.detonateOnSolid = true
+            proj.shootable = true
+            proj.warheadEnergy = critDmg * (wpn.warheadShare or 0.85)
+            proj.blastRadius = wpn.blastRadius or Constants.ROCKET_BASE_RADIUS
+            proj.blastRadiusScale = wpn.blastRadiusScale or 1.0
+            proj.rocketThrust = wpn.rocketAccel or Constants.ROCKET_BASE_THRUST_ACCEL
+            proj.rocketFuel = wpn.rocketFuel or Constants.ROCKET_BASE_FUEL_SEC
+            proj.stabilized = true
+            proj.thrustDirX = cDirX
+            proj.thrustDirY = cDirY
+            proj.r = 5.5
+            if sub == "homing" then
+                proj.homing = true
+                proj.turnAccel = wpn.turnAccel or Constants.HOMING_BASE_TURN_ACCEL
+                proj.armTimer = Constants.HOMING_ARM_DELAY
+                proj.r = 5.0
+            end
+        elseif isGrenade then
+            proj.explosive = true
+            proj.bouncesAllSolids = true
+            proj.restitution = wpn.restitution or Constants.GRENADE_BASE_RESTITUTION
+            proj.fuse = wpn.fuseTime or Constants.GRENADE_BASE_FUSE
+            proj.detonateOnCreature = true
+            proj.shootable = true
+            proj.warheadEnergy = critDmg
+            proj.blastRadius = wpn.blastRadius or Constants.GRENADE_BASE_RADIUS
+            proj.blastRadiusScale = wpn.blastRadiusScale or 1.0
+            proj.r = 5.5
+        elseif isRicochet then
+            proj.bouncesAllSolids = true
+            proj.maxBounces = wpn.maxBounces or Constants.RICOCHET_BASE_BOUNCES
+            proj.restitution = wpn.restitution or Constants.RICOCHET_RESTITUTION
+            proj.r = 5.0
+        elseif isMine then
+            proj.isMine = true
+            proj.sticksToSolid = true
+            proj.detonateOnCreature = true
+            proj.explosive = true
+            proj.shootable = true
+            proj.armTimer = wpn.armDelay or Constants.MINE_BASE_ARM_DELAY
+            proj.triggerRadius = wpn.triggerRadius or Constants.MINE_BASE_TRIGGER_RADIUS
+            proj.warheadEnergy = critDmg
+            proj.blastRadius = wpn.blastRadius or Constants.MINE_BASE_RADIUS
+            proj.blastRadiusScale = wpn.blastRadiusScale or 1.0
+            proj.r = 6.0
+        end
+        ctx.projectiles[#ctx.projectiles + 1] = proj
     end
     if recoilJx ~= 0 or recoilJy ~= 0 then
         shooter:applyRecoilImpulse(recoilJx, recoilJy)
@@ -591,117 +1010,258 @@ local function fireArenaShot(world, ctx, shooter, aimAngle)
 end
 
 -- Exact real-game projectile step: gravity override, gravity anomaly curvature,
--- mass-aware quadratic drag, swept anti-tunneling, BOUNCY_WALL ricochets,
--- BRITTLE_ROCK shattering, FloatingPlatform momentum transfer, crits & pierce.
+-- mass-aware quadratic drag, swept anti-tunneling, BOUNCY_WALL + all-solid ricochets,
+-- grenade fuses, rocket thrust, finite-turn homing, sticky mines, shootable warhead
+-- interception, physical blast waves, BRITTLE_ROCK shattering, FloatingPlatform momentum.
 local function stepArenaProjectiles(world, ctx, fighters, dt)
     local tilePx = world.TILE or Constants.TILE_SIZE
     local minSpeed = Constants.PROJECTILE_MIN_SPEED
     local plats = world.floatingPlatforms
     for i = #ctx.projectiles, 1, -1 do
         local p = ctx.projectiles[i]
-        p.life = p.life - dt
-        p.vy = p.vy + (p.grav or 0) * dt
-        if (p.grav or 0) > 0 then
-            local gax, gay = Physics.sampleGravityFieldAccel(world, p.x, p.y)
-            if gax ~= 0 or gay ~= 0 then
-                p.vx = p.vx + gax * dt
-                p.vy = p.vy + gay * dt
-            end
-        end
-        local quadDrag = p.drag or 0
-        local speed = math.sqrt(p.vx * p.vx + p.vy * p.vy)
-        if quadDrag > 0 and speed > 0 then
-            local baseProjMass = (p.projectileType == "energy") and Constants.LASER_MASS or Constants.BALLISTIC_MASS
-            local dragMassScale = baseProjMass / math.max(0.1, p.projMass or baseProjMass)
-            local damping = 1 / (1 + (quadDrag * speed * dragMassScale) * dt)
-            p.vx = p.vx * damping
-            p.vy = p.vy * damping
-            speed = speed * damping
-        end
-
-        local hit = (p.life <= 0 or speed ~= speed or speed <= minSpeed)
+        p.life = (p.life or Constants.PROJECTILE_MAX_LIFE) - dt
+        local hit = false
         local hitTarget = false
-        if not hit then
-            local dist = speed * dt
-            local steps = math.min(10, math.max(1, math.ceil(dist / 12)))
-            local subDx = (p.vx * dt) / steps
-            local subDy = (p.vy * dt) / steps
-            for _ = 1, steps do
-                local prevX, prevY = p.x, p.y
-                p.x = WorldGrid.wrapPixelX(p.x + subDx, world)
-                p.y = p.y + subDy
+        local skipMove = false
 
-                local tx = math.floor(p.x / tilePx)
-                local ty = math.floor(p.y / tilePx)
-                if WorldGrid.isSolid(world, tx, ty) then
-                    local tid = WorldGrid.getTile(world, tx, ty)
-                    local projKE = 0.5 * (p.projMass or Constants.BALLISTIC_MASS) * (p.vx * p.vx + p.vy * p.vy)
-                    if Physics.tryShatterTile(world, tx, ty, projKE, nil) then
-                        hit = true
-                        break
-                    elseif tid == Tiles.ID.BOUNCY_WALL and (p.bounces or 0) < Constants.PROJECTILE_MAX_BOUNCES then
-                        local prevTx = math.floor(prevX / tilePx)
-                        local prevTy = math.floor(prevY / tilePx)
-                        p.x, p.y = prevX, prevY
-                        if prevTx ~= tx then p.vx = -p.vx end
-                        if prevTy ~= ty then p.vy = -p.vy end
-                        if prevTx == tx and prevTy == ty then p.vx = -p.vx; p.vy = -p.vy end
-                        p.bounces = (p.bounces or 0) + 1
-                        break
-                    end
-                    hit = true
-                    break
-                end
-
-                -- Floating platform momentum transfer
-                if plats and #plats > 0 then
-                    for pIdx = 1, #plats do
-                        local plat = plats[pIdx]
-                        local pdx = WorldGrid.shortestHorizontalDistance(p.x, plat.x, world)
-                        if math.abs(pdx) <= plat.w * 0.5 and p.y >= plat.y and p.y <= plat.y + plat.h then
-                            local pm = p.projMass or Constants.BALLISTIC_MASS
-                            local invM = 1 / math.max(1, plat.mass or Constants.FLOAT_PLAT_DEFAULT_MASS)
-                            plat.vx = (plat.vx or 0) + p.vx * pm * invM
-                            plat.vy = (plat.vy or 0) + p.vy * pm * invM
+        if p.forceDetonate then
+            detonateArenaBlast(world, ctx, fighters, p.x, p.y, p.warheadEnergy or p.dmg or 0, p.blastRadius or Constants.BLAST_BASE_RADIUS, p.blastRadiusScale or 1.0, p.pen, p.owner, false, nil, p)
+            hit = true
+            skipMove = true
+        elseif p.isMine and p.planted then
+            p.vx, p.vy = 0, 0
+            skipMove = true
+            if (p.armTimer or 0) > 0 then
+                p.armTimer = math.max(0, p.armTimer - dt)
+            else
+                local trigR = p.triggerRadius or Constants.MINE_BASE_TRIGGER_RADIUS
+                local trigSq = trigR * trigR
+                for fi = 1, #fighters do
+                    local f = fighters[fi]
+                    if f and (f.hp or 0) > 0 and Factions.canDamage(p, f) then
+                        local dx = WorldGrid.shortestHorizontalDistance(f.x or 0, p.x, world)
+                        local dy = ((f.y or 0) - (f.h or 32) * 0.5) - p.y
+                        if dx * dx + dy * dy <= trigSq then
+                            detonateArenaBlast(world, ctx, fighters, p.x, p.y, p.warheadEnergy or p.dmg or 0, p.blastRadius or Constants.MINE_BASE_RADIUS, p.blastRadiusScale or 1.0, p.pen, p.owner, false, nil, p)
                             hit = true
                             break
                         end
                     end
-                    if hit then break end
                 end
+            end
+            if p.life <= 0 then hit = true end
+        elseif p.fuse then
+            p.fuse = p.fuse - dt
+            if p.fuse <= 0 then
+                detonateArenaBlast(world, ctx, fighters, p.x, p.y, p.warheadEnergy or p.dmg or 0, p.blastRadius or Constants.GRENADE_BASE_RADIUS, p.blastRadiusScale or 1.0, p.pen, p.owner, false, nil, p)
+                hit = true
+                skipMove = true
+            end
+        end
 
-                for fIdx = 1, #fighters do
-                    local f = fighters[fIdx]
-                    if (f.hp or 0) > 0 and Factions.canDamage(p, f) and not (p.hitIds and p.hitIds[f]) then
-                        local fDx = WorldGrid.shortestHorizontalDistance(p.x, f.x, world)
-                        local fDy = p.y - (f.y - (f.h or 52) * 0.5)
-                        local fDist = math.sqrt(fDx * fDx + fDy * fDy)
-                        if fDist < (p.minOppDist or math.huge) then
-                            p.minOppDist = fDist
-                        end
-                        local halfW = (f.w or 24) * 0.5 + (p.r or 4)
-                        if math.abs(fDx) <= halfW
-                            and p.y >= (f.y - f.h - 4) and p.y <= (f.y + 4) then
-                            if p.pierce then
-                                p.hitIds = p.hitIds or {}
-                                p.hitIds[f] = true
-                            end
-                            local relVx = p.vx - (f.vx or 0)
-                            local relVy = p.vy - (f.vy or 0)
-                            local relSpeed = math.sqrt(relVx * relVx + relVy * relVy)
-                            local impactDmg = Physics.projectileEnergyFromSpeed(relSpeed, p.projMass) * (p.critMult or 1.0)
-                            local applied = f:takeDamage(impactDmg, p.pen, relVx, relVy, p.projMass)
-                            if p.owner then p.owner.damageDealt = (p.owner.damageDealt or 0) + applied end
-                            f.damageTaken = (f.damageTaken or 0) + applied
-                            hitTarget = true
-                            if not p.pierce then
-                                hit = true
-                                break
+        if not skipMove and not hit then
+            if (p.rocketFuel or 0) > 0 and (p.rocketThrust or 0) > 0 then
+                p.rocketFuel = math.max(0, p.rocketFuel - dt)
+                local spdNow = math.sqrt(p.vx * p.vx + p.vy * p.vy)
+                local dirX = spdNow > 1e-3 and (p.vx / spdNow) or 1
+                local dirY = spdNow > 1e-3 and (p.vy / spdNow) or 0
+                if p.stabilized then
+                    p.vy = p.vy - (p.grav or 0) * Constants.ROCKET_GYRO_LIFT_RATIO * dt
+                end
+                local tDirX = (not p.homing and p.stabilized and p.thrustDirX) or dirX
+                local tDirY = (not p.homing and p.stabilized and p.thrustDirY) or dirY
+                p.vx = p.vx + tDirX * p.rocketThrust * dt
+                p.vy = p.vy + tDirY * p.rocketThrust * dt
+                if p.homing then
+                    if (p.armTimer or 0) > 0 then
+                        p.armTimer = math.max(0, p.armTimer - dt)
+                    else
+                        local tgt = findArenaHomingTarget(world, fighters, p)
+                        if tgt then
+                            local tdx = WorldGrid.shortestHorizontalDistance(tgt.x or 0, p.x, world)
+                            local tdy = ((tgt.y or 0) - (tgt.h or 32) * 0.5) - p.y
+                            local tDist = math.sqrt(tdx * tdx + tdy * tdy)
+                            if tDist > 1 then
+                                local latX, latY = -dirY, dirX
+                                local latDot = (tdx / tDist) * latX + (tdy / tDist) * latY
+                                local maxTurnDV = (p.turnAccel or Constants.HOMING_BASE_TURN_ACCEL) * dt
+                                local turnDV = math.max(-maxTurnDV, math.min(maxTurnDV, spdNow * latDot))
+                                p.vx = p.vx + latX * turnDV
+                                p.vy = p.vy + latY * turnDV
                             end
                         end
                     end
                 end
-                if hit then break end
+            end
+
+            p.vy = p.vy + (p.grav or 0) * dt
+            if (p.grav or 0) > 0 then
+                local gax, gay = Physics.sampleGravityFieldAccel(world, p.x, p.y)
+                if gax ~= 0 or gay ~= 0 then
+                    p.vx = p.vx + gax * dt
+                    p.vy = p.vy + gay * dt
+                end
+            end
+            local quadDrag = p.drag or 0
+            local speed = math.sqrt(p.vx * p.vx + p.vy * p.vy)
+            if quadDrag > 0 and speed > 0 then
+                local baseProjMass = (p.projectileType == "energy") and Constants.LASER_MASS or Constants.BALLISTIC_MASS
+                local dragMassScale = baseProjMass / math.max(0.1, p.projMass or baseProjMass)
+                local damping = 1 / (1 + (quadDrag * speed * dragMassScale) * dt)
+                p.vx = p.vx * damping
+                p.vy = p.vy * damping
+                speed = speed * damping
+            end
+
+            local hasPersistentLife = p.isMine or p.fuse ~= nil or (p.rocketFuel or 0) > 0
+            local despawnSlow = (not hasPersistentLife) and ((p.grav or 0) == 0) and (speed <= minSpeed)
+            hit = (p.life <= 0 or speed ~= speed or despawnSlow)
+            if not hit then
+                local dist = speed * dt
+                local steps = math.min(10, math.max(1, math.ceil(dist / 12)))
+                local subDx = (p.vx * dt) / steps
+                local subDy = (p.vy * dt) / steps
+                for _ = 1, steps do
+                    local prevX, prevY = p.x, p.y
+                    p.x = WorldGrid.wrapPixelX(p.x + subDx, world)
+                    p.y = p.y + subDy
+
+                    -- Mid-air shootable warhead/mine interception
+                    if (not p.isMine) or p.detonateOnCreature then
+                        for oi = 1, #ctx.projectiles do
+                            local other = ctx.projectiles[oi]
+                            if other and other ~= p and other.shootable and not other.forceDetonate then
+                                local isHostileWarhead = Factions.canDamage(p, other)
+                                local isOwnArmedMine = (other.owner == p.owner) and other.isMine and ((other.armTimer or 0) <= 0)
+                                if isHostileWarhead or isOwnArmedMine then
+                                    local odx = WorldGrid.shortestHorizontalDistance(p.x, other.x, world)
+                                    local ody = p.y - other.y
+                                    local rSum = (p.r or 4) + (other.r or 5) + 4
+                                    if odx * odx + ody * ody <= rSum * rSum then
+                                        other.forceDetonate = true
+                                        if not p.pierce then hit = true; break end
+                                    end
+                                end
+                            end
+                        end
+                        if hit then break end
+                    end
+
+                    local tx = math.floor(p.x / tilePx)
+                    local ty = math.floor(p.y / tilePx)
+                    if WorldGrid.isSolid(world, tx, ty) then
+                        local tid = WorldGrid.getTile(world, tx, ty)
+                        local projKE = 0.5 * (p.projMass or Constants.BALLISTIC_MASS) * (p.vx * p.vx + p.vy * p.vy)
+                        if Physics.tryShatterTile(world, tx, ty, projKE, nil) then
+                            if p.explosive and p.detonateOnSolid then
+                                detonateArenaBlast(world, ctx, fighters, p.x, p.y, p.warheadEnergy or p.dmg or 0, p.blastRadius or Constants.BLAST_BASE_RADIUS, p.blastRadiusScale or 1.0, p.pen, p.owner, false, nil, p)
+                            end
+                            hit = true
+                            break
+                        elseif p.sticksToSolid and tid ~= Tiles.ID.BOUNCY_WALL then
+                            p.x, p.y = prevX, prevY
+                            p.vx, p.vy, p.grav = 0, 0, 0
+                            p.planted = true
+                            break
+                        elseif p.explosive and p.detonateOnSolid and not p.bouncesAllSolids then
+                            detonateArenaBlast(world, ctx, fighters, p.x, p.y, p.warheadEnergy or p.dmg or 0, p.blastRadius or Constants.BLAST_BASE_RADIUS, p.blastRadiusScale or 1.0, p.pen, p.owner, false, nil, p)
+                            hit = true
+                            break
+                        elseif p.bouncesAllSolids then
+                            if p.maxBounces and (p.bounces or 0) >= p.maxBounces then
+                                hit = true
+                                break
+                            end
+                            local prevTx = math.floor(prevX / tilePx)
+                            local prevTy = math.floor(prevY / tilePx)
+                            local effE = (tid == Tiles.ID.BOUNCY_WALL) and 1.0 or (p.restitution or Constants.RICOCHET_RESTITUTION)
+                            p.x, p.y = prevX, prevY
+                            if prevTx ~= tx then p.vx = -p.vx * effE end
+                            if prevTy ~= ty then
+                                p.vy = -p.vy * effE
+                                if p.fuse and math.abs(p.vy) < 35 then p.vy = 0; p.vx = p.vx * 0.90 end
+                            end
+                            if prevTx == tx and prevTy == ty then p.vx = -p.vx * effE; p.vy = -p.vy * effE end
+                            p.bounces = (p.bounces or 0) + 1
+                            break
+                        elseif tid == Tiles.ID.BOUNCY_WALL and (p.bounces or 0) < Constants.PROJECTILE_MAX_BOUNCES then
+                            local prevTx = math.floor(prevX / tilePx)
+                            local prevTy = math.floor(prevY / tilePx)
+                            p.x, p.y = prevX, prevY
+                            if prevTx ~= tx then p.vx = -p.vx end
+                            if prevTy ~= ty then p.vy = -p.vy end
+                            if prevTx == tx and prevTy == ty then p.vx = -p.vx; p.vy = -p.vy end
+                            p.bounces = (p.bounces or 0) + 1
+                            break
+                        end
+                        hit = true
+                        break
+                    end
+
+                    -- Floating platform momentum transfer
+                    if plats and #plats > 0 then
+                        for pIdx = 1, #plats do
+                            local plat = plats[pIdx]
+                            local pdx = WorldGrid.shortestHorizontalDistance(p.x, plat.x, world)
+                            if math.abs(pdx) <= plat.w * 0.5 and p.y >= plat.y and p.y <= plat.y + plat.h then
+                                local pm = p.projMass or Constants.BALLISTIC_MASS
+                                local invM = 1 / math.max(1, plat.mass or Constants.FLOAT_PLAT_DEFAULT_MASS)
+                                plat.vx = (plat.vx or 0) + p.vx * pm * invM
+                                plat.vy = (plat.vy or 0) + p.vy * pm * invM
+                                if p.explosive and p.detonateOnSolid and not p.bouncesAllSolids then
+                                    detonateArenaBlast(world, ctx, fighters, p.x, p.y, p.warheadEnergy or p.dmg or 0, p.blastRadius or Constants.BLAST_BASE_RADIUS, p.blastRadiusScale or 1.0, p.pen, p.owner, false, nil, p)
+                                end
+                                hit = true
+                                break
+                            end
+                        end
+                        if hit then break end
+                    end
+
+                    if (not p.isMine) or p.detonateOnCreature then
+                        for fIdx = 1, #fighters do
+                            local f = fighters[fIdx]
+                            if (f.hp or 0) > 0 and Factions.canDamage(p, f) and not (p.hitIds and p.hitIds[f]) then
+                                local fDx = WorldGrid.shortestHorizontalDistance(p.x, f.x, world)
+                                local fDy = p.y - (f.y - (f.h or 52) * 0.5)
+                                local fDist = math.sqrt(fDx * fDx + fDy * fDy)
+                                if fDist < (p.minOppDist or math.huge) then
+                                    p.minOppDist = fDist
+                                end
+                                local halfW = (f.w or 24) * 0.5 + (p.r or 4)
+                                if math.abs(fDx) <= halfW
+                                    and p.y >= (f.y - f.h - 4) and p.y <= (f.y + 4) then
+                                    if p.explosive and (p.detonateOnCreature or p.detonateOnSolid) then
+                                        detonateArenaBlast(world, ctx, fighters, p.x, p.y, p.warheadEnergy or p.dmg or 0, p.blastRadius or Constants.BLAST_BASE_RADIUS, p.blastRadiusScale or 1.0, p.pen, p.owner, false, nil, p)
+                                        hitTarget = true
+                                        hit = true
+                                        break
+                                    end
+                                    if p.pierce then
+                                        p.hitIds = p.hitIds or {}
+                                        p.hitIds[f] = true
+                                    end
+                                    local relVx = p.vx - (f.vx or 0)
+                                    local relVy = p.vy - (f.vy or 0)
+                                    local impactDmg = p.dmg or 0
+                                    if p.kineticSpeedDamage ~= false and (p.projMass or 0) > 0 then
+                                        local relSpeed = math.sqrt(relVx * relVx + relVy * relVy)
+                                        impactDmg = Physics.projectileEnergyFromSpeed(relSpeed, p.projMass) * (p.critMult or 1.0)
+                                    end
+                                    local applied = f:takeDamage(impactDmg, p.pen, relVx, relVy, p.projMass)
+                                    if p.owner then p.owner.damageDealt = (p.owner.damageDealt or 0) + applied end
+                                    f.damageTaken = (f.damageTaken or 0) + applied
+                                    hitTarget = true
+                                    if not p.pierce then
+                                        hit = true
+                                        break
+                                    end
+                                end
+                            end
+                        end
+                        if hit then break end
+                    end
+                end
             end
         end
         if hit then
@@ -713,6 +1273,57 @@ local function stepArenaProjectiles(world, ctx, fighters, dt)
             table.remove(ctx.projectiles, i)
         end
     end
+end
+
+-- Unified arena weapon/bomber execution shared by stepBoutTick, DAgger & Anchor Replay.
+local function stepArenaActorWeapons(world, ctx, fighters, actor, target, hasLOS, dist, fireFlag, dt, countShots)
+    local isBomber = (actor.aiBehavior == "flying_bomber" or actor.kind == "bomber_probe")
+    if isBomber then
+        if (actor.hp or 0) <= 0 and not actor._detonated then
+            actor._detonated = true
+            local payload = (actor.shotEnergy or actor.dmg or Constants.WEAPON_RAW_DPS_BASE) * Constants.BOMBER_PROBE_BLAST_MULT
+            detonateArenaBlast(world, ctx, fighters, actor.x, actor.y - (actor.h or 24) * 0.5, payload, Constants.BOMBER_PROBE_BLAST_RADIUS, 1.0, actor.penetration, actor, true, actor, nil)
+        elseif (actor.hp or 0) > 0 and not actor._detonated then
+            local shouldArm = (actor.detonateTimer ~= nil)
+            if not shouldArm and target and (target.hp or 0) > 0 and hasLOS and (dist or math.huge) <= Constants.BOMBER_PROBE_TRIGGER_DIST then
+                local _, _, allyTooClose, enemiesInBlast = AIController.computeBomberDiveGoal(world, actor, ctx, target)
+                if not (allyTooClose and enemiesInBlast < 2 and (actor.hp or 0) >= (actor.maxHP or 100) * 0.35) then
+                    shouldArm = true
+                end
+            end
+            if shouldArm then
+                actor.detonateTimer = (actor.detonateTimer or Constants.BOMBER_PROBE_FUSE) - dt
+                if actor.detonateTimer <= 0 then
+                    actor._detonated = true
+                    actor.hp = 0
+                    actor.detonateTimer = nil
+                    local payload = (actor.shotEnergy or actor.dmg or Constants.WEAPON_RAW_DPS_BASE) * Constants.BOMBER_PROBE_BLAST_MULT
+                    detonateArenaBlast(world, ctx, fighters, actor.x, actor.y - (actor.h or 24) * 0.5, payload, Constants.BOMBER_PROBE_BLAST_RADIUS, 1.0, actor.penetration, actor, true, actor, nil)
+                end
+            end
+        end
+        return
+    end
+    if actor.aiBehavior == "melee_leap" or actor.kind == "stalker" then return end
+    if actor.weapon and actor.weapon.continuous then
+        actor.windupTimer = 0
+        if fireFlag then
+            local fired = stepArenaBeam(world, ctx, fighters, actor, actor.weapon, actor.aimAngle or 0, dt)
+            if fired and countShots then actor.shotsFiredCount = (actor.shotsFiredCount or 0) + 1 end
+        else
+            actor.activeBeam = nil
+            actor._beamSpool = 0
+        end
+        return
+    end
+    actor.activeBeam = nil
+    actor._beamSpool = 0
+    local rate = (actor.weapon and actor.weapon.rate) or actor.baseShootCd or Constants.TARGET_HIT_INTERVAL
+    AIController.updateWeaponWindup(actor, fireFlag, dt, rate, function()
+        local fired = fireArenaShot(world, ctx, actor, actor.aimAngle or 0)
+        if fired and countShots then actor.shotsFiredCount = (actor.shotsFiredCount or 0) + 1 end
+        return fired
+    end)
 end
 
 local function applyArenaTileDamage(world, actor, contact)
@@ -856,20 +1467,74 @@ function NNTrainer.stepActorWithNN(world, actor, ctx, target, hasLOS, dx, dy, di
     return cmd, contact
 end
 
--- Realistic campaign-parity sparring bot for Stages 1 & 2 (uses AIBrain + NavGraph + crouch + pounce + flying dodge!).
+-- Shared campaign [F8] neural brain runner (used by both CreatureAI and GuardAI — zero duplication).
+function NNTrainer.resolveCampaignStep(ctx, actor, player, target, hasLOS, dx, dy, dist, dt)
+    if not actor.nnBrain or actor.nnBrain.weights ~= NNTrainer.campaignWeights then
+        actor.nnBrain = NNEngine.newBrain(NNTrainer.campaignWeights)
+        NNEngine.resetBrain(actor.nnBrain)
+    end
+    local nnTarget, nnHasLOS, nnDx, nnDy, nnDist = target, hasLOS, dx, dy, dist
+    if not nnTarget then
+        local cand = nil
+        local brain = actor.brain
+        local centerOffY = (actor.h or (actor.flying and 24 or 52)) * 0.5
+        if brain and (brain.attackerTimer or 0) > 0 and brain.lastAttacker and (brain.lastAttacker.hp or 0) > 0 then
+            cand = brain.lastAttacker
+        elseif player and (player.hp or 0) > 0 and Factions.canDamage(actor, player) then
+            local pDx = WorldGrid.shortestHorizontalDistance(player.x, actor.x, ctx.world)
+            local pDy = (player.y - (player.h or 52) * 0.5) - (actor.y - centerOffY)
+            if math.abs(pDx) <= Constants.NN_SIGHT_HALF_W and math.abs(pDy) <= Constants.NN_SIGHT_HALF_H then
+                cand = player
+            end
+        elseif ctx.enemies then
+            for ei = 1, #ctx.enemies do
+                local en = ctx.enemies[ei]
+                if en and en ~= actor and (en.hp or 0) > 0 and Factions.isHostile(actor, en) then
+                    local eDx = WorldGrid.shortestHorizontalDistance(en.x, actor.x, ctx.world)
+                    local eDy = (en.y - (en.h or 52) * 0.5) - (actor.y - centerOffY)
+                    if math.abs(eDx) <= Constants.NN_SIGHT_HALF_W and math.abs(eDy) <= Constants.NN_SIGHT_HALF_H then
+                        cand = en
+                        break
+                    end
+                end
+            end
+        end
+        if cand then
+            local cDx = WorldGrid.shortestHorizontalDistance(cand.x, actor.x, ctx.world)
+            local cDy = (cand.y - (cand.h or 52) * 0.5) - (actor.y - centerOffY)
+            nnTarget = cand
+            nnDx, nnDy = cDx, cDy
+            nnDist = math.sqrt(cDx * cDx + cDy * cDy)
+            nnHasLOS = AIPerception.hasLineOfSight(ctx.world, actor.x, actor.y - centerOffY, cand.x, cand.y - (cand.h or 52) * 0.5)
+        end
+    end
+    local cmd, contact = NNTrainer.stepActorWithNN(ctx.world, actor, ctx, nnTarget, nnHasLOS, nnDx, nnDy, nnDist, actor.nnBrain, dt, { skipTimers = true, skipDamage = true })
+    return cmd, contact, nnTarget, nnHasLOS, nnDx, nnDy, nnDist
+end
+
+-- Realistic campaign-parity sparring bot for Stages 1 & 2 (uses AIBrain + NavGraph + crouch + pounce + flying fuel/bomber + 8 weapons!).
 local function stepSparringBot(world, bot, ctx, target, hasLOS, dx, dy, dist, dt, fireRateMult, moveSpeedScale, aimJitterRad)
     bot:tickTimers(dt)
     local oppCmd = AIController.newCommand()
     local isMelee = (bot.aiBehavior == "melee_leap" or bot.kind == "stalker")
+    local isBomber = (bot.aiBehavior == "flying_bomber" or bot.kind == "bomber_probe")
+    local targetIsBomber = (target and (target.aiBehavior == "flying_bomber" or target.kind == "bomber_probe"))
     local brain = bot.brain or AIBrain.new(bot.kind or "raider")
     bot.brain = brain
     oppCmd.speedScale = moveSpeedScale or 1.0
     local contact
 
     if bot.flying then
+        bot.maxFuel = bot.maxFuel or Constants.FLY_FUEL_MAX
+        if bot.fuel == nil then bot.fuel = bot.maxFuel end
+        if bot.fuel <= bot.maxFuel * Constants.FLY_FUEL_LAND_RATIO then bot.refueling = true end
         local targetDirX = 0
-        if dist > 220 then targetDirX = dx > 0 and 1 or -1
-        elseif dist < 120 then targetDirX = dx > 0 and -1 or 1
+        if isBomber then
+            targetDirX = dx >= 0 and 1 or -1
+        elseif dist > (targetIsBomber and 320 or 220) then
+            targetDirX = dx > 0 and 1 or -1
+        elseif dist < (targetIsBomber and 240 or 120) then
+            targetDirX = dx > 0 and -1 or 1
         else
             brain.strafeTimer = (brain.strafeTimer or 0) - dt
             if brain.strafeTimer <= 0 then
@@ -879,8 +1544,8 @@ local function stepSparringBot(world, bot, ctx, target, hasLOS, dx, dy, dist, dt
             targetDirX = (brain.strafeDir or 1) * 0.55
         end
         local avoidX, avoidY, blockedAhead, climbDirY = AIPerception.senseFlyingAvoidance(world, bot, targetDirX)
-        local dodgeDirY = AIController.senseFlyingThreatDodge(bot, ctx)
-        local desiredY = (target.y - 105) + avoidY * 70
+        local dodgeDirY = isBomber and 0 or AIController.senseFlyingThreatDodge(bot, ctx)
+        local desiredY = isBomber and (target.y - (target.h or 48) * 0.5 + avoidY * 50) or ((target.y - 105) + avoidY * 70)
         oppCmd.moveDir = (targetDirX + avoidX * 0.75) >= 0 and 1 or -1
         if math.abs(targetDirX + avoidX * 0.75) < 0.1 then oppCmd.moveDir = 0 end
         if dodgeDirY ~= 0 then
@@ -890,14 +1555,17 @@ local function stepSparringBot(world, bot, ctx, target, hasLOS, dx, dy, dist, dt
         else
             oppCmd.moveY = math.max(-1, math.min(1, (desiredY - bot.y) / 60))
         end
+        oppCmd.refuelResumeRatio = Constants.FLY_FUEL_RESUME_RATIO
         contact = AIController.executeFlying(world, bot, oppCmd, dt, moveSpeedScale or 1.0)
     else
+        local unsafeClose = AIController.isWeaponUnsafeClose(bot, dist, world, bot.x, bot.y + AIController.shoulderOffsetY(bot), bot.aimAngle)
+        local minPref = targetIsBomber and 240 or Constants.NN_BOT_MIN_RANGE
         if isMelee then
             oppCmd.moveDir = dx >= 0 and 1 or -1
+        elseif unsafeClose or math.abs(dx) < minPref then
+            oppCmd.moveDir = dx > 0 and -1 or 1
         elseif math.abs(dx) > Constants.NN_BOT_MAX_RANGE then
             oppCmd.moveDir = dx > 0 and 1 or -1
-        elseif math.abs(dx) < Constants.NN_BOT_MIN_RANGE then
-            oppCmd.moveDir = dx > 0 and -1 or 1
         end
         local navActive, navKind = AIController.followNavPath(world, bot, brain, target.x, target.y, dt, oppCmd)
         local terrain = AIPerception.senseGroundTerrain(world, bot, oppCmd.moveDir)
@@ -936,20 +1604,19 @@ local function stepSparringBot(world, bot, ctx, target, hasLOS, dx, dy, dist, dt
             oppCmd.climbTargetX = target.x
             oppCmd.climbTargetY = target.y - (target.h or 32)
         end
-        AIController.updateStuckRecovery(bot, brain, oppCmd, dt)
+        AIController.updateStuckRecovery(bot, brain, oppCmd, dt, world)
         oppCmd.crouch = oppCmd.crouch or AIController.shouldCrouch(bot, ctx, oppCmd, false)
         contact = AIController.executeGround(world, bot, oppCmd, dt, moveSpeedScale or 1.0, Constants.CREATURE_GROUND_ACCEL)
     end
     applyArenaTileDamage(world, bot, contact)
 
     if isMelee then return end
-    local wpn = bot.weapon
-    local isLaser = (wpn and (wpn.sub == "laser" or wpn.projectileType == "energy")) or (not bot.hasGear and bot.flying)
-    local projMass = (wpn and wpn.projMass) or ((isLaser and Constants.LASER_MASS or Constants.BALLISTIC_MASS) * (bot.batteryMult or 1.0))
-    local shotDmg = (wpn and wpn.energyPerShot) or bot.shotEnergy or Constants.WEAPON_RAW_DPS_BASE
-    local launchSpeed = Physics.projectileSpeedFromEnergy(shotDmg / math.max(1, (wpn and wpn.pellets) or bot.pellets or 1), projMass)
-    local grav = isLaser and 0 or ((world and world.gravity) or Constants.GRAVITY)
-    local baseAim = AIPerception.solveAimAngle(bot.x, bot.y + (bot.flying and -12 or AIController.shoulderOffsetY(bot)), target, launchSpeed, grav)
+    if isBomber then
+        stepArenaActorWeapons(world, ctx, { bot, target }, bot, target, hasLOS, dist, false, dt, false)
+        return
+    end
+    local muzzleY = bot.y + (bot.flying and -12 or AIController.shoulderOffsetY(bot))
+    local baseAim = AIController.solveWeaponAim(bot, target, bot.x, muzzleY, dx, dy, world)
     local jitter = aimJitterRad or 0
     if jitter > 0 then
         bot._shotIdx = (bot._shotIdx or 0)
@@ -959,11 +1626,17 @@ local function stepSparringBot(world, bot, ctx, target, hasLOS, dx, dy, dist, dt
         bot.aimAngle = baseAim
     end
     local onScreen = math.abs(dx) <= Constants.NN_SIGHT_HALF_W and math.abs(dy) <= Constants.NN_SIGHT_HALF_H
-    local fireRate = ((wpn and wpn.rate) or Constants.TARGET_HIT_INTERVAL) * (fireRateMult or 1.0)
-    AIController.updateWeaponWindup(bot, onScreen and hasLOS, dt, fireRate, function()
-        bot._shotIdx = (bot._shotIdx or 0) + 1
-        return fireArenaShot(world, ctx, bot, bot.aimAngle)
-    end)
+    local wantFire = onScreen and hasLOS and not AIController.isWeaponUnsafeClose(bot, dist, world, bot.x, muzzleY, bot.aimAngle)
+    if bot.weapon and bot.weapon.continuous then
+        stepArenaActorWeapons(world, ctx, { bot, target }, bot, target, hasLOS, dist, wantFire, dt, false)
+    else
+        local wpn = bot.weapon
+        local fireRate = ((wpn and wpn.rate) or Constants.TARGET_HIT_INTERVAL) * (fireRateMult or 1.0)
+        AIController.updateWeaponWindup(bot, wantFire, dt, fireRate, function()
+            bot._shotIdx = (bot._shotIdx or 0) + 1
+            return fireArenaShot(world, ctx, bot, bot.aimAngle)
+        end)
+    end
 end
 
 -- =============================================================================
@@ -1051,14 +1724,80 @@ function NNTrainer.stepEpisodeTracking(world, agent, opponent, visitedTiles, dt)
 end
 
 function NNTrainer.computeEpisodeReward(agent, opponent, elapsedSec, rewardOpts)
+    local shapingScale = (rewardOpts and rewardOpts.shapingScale ~= nil) and rewardOpts.shapingScale or 1.0
+    local timeCost = (elapsedSec or 0) * Constants.NN_REWARD_TIME_PER_SEC
+    local tileBonus = math.min(Constants.NN_REWARD_NEW_TILE_CAP, (agent.tilesVisitedCount or 0) * Constants.NN_REWARD_NEW_TILE)
+    local huntBonus = 0
+    if agent.huntStartDist ~= nil and agent.huntEndDist ~= nil then
+        local rangePx = Constants.NN_HUNT_RANGE_PX or 500
+        local phiStart = -math.max(0, agent.huntStartDist - rangePx) / 100.0
+        local phiEnd = -math.max(0, agent.huntEndDist - rangePx) / 100.0
+        huntBonus = (phiEnd - phiStart) * (Constants.NN_REWARD_HUNT_PER_100PX or 4.0)
+        local hCap = Constants.NN_REWARD_HUNT_CAP or 20.0
+        if huntBonus > hCap then huntBonus = hCap elseif huntBonus < -hCap then huntBonus = -hCap end
+    end
+
+    -- Role 1: Guards — strictly lexicographic: Allies Alive > Stay Alive > Kill Enemies
+    if agent.isGuard then
+        local ally = agent._trackedAlly
+        local allyDmgFrac, allyDead = 0, false
+        if ally then
+            allyDmgFrac = (ally.damageTaken or 0) / math.max(1, ally.maxHP or Constants.HP_BASE)
+            allyDead = (ally.hp or 0) <= 0
+        end
+        local selfDmgFrac = (agent.damageTaken or 0) / math.max(1, agent.maxHP or Constants.HP_BASE)
+        local selfDead = (agent.hp or 0) <= 0
+        local refMaxHP = math.max(1, (opponent and opponent.maxHP) or Constants.HP_BASE)
+        local enemyDmgFrac = (agent.damageDealt or 0) / refMaxHP
+        local enemiesKilled = agent.enemyKills or 0
+        if enemiesKilled == 0 and opponent and (opponent.hp or 0) <= 0 and enemyDmgFrac >= Constants.NN_MIN_KILL_DMG_FRAC then
+            enemiesKilled = 1
+        end
+        local reward = allyDmgFrac * Constants.NN_GUARD_REWARD_ALLY_DMG_PER_HP
+            + (allyDead and Constants.NN_GUARD_REWARD_ALLY_DEATH or Constants.NN_GUARD_REWARD_ALLY_ALIVE)
+            + selfDmgFrac * Constants.NN_GUARD_REWARD_SELF_DMG_PER_HP
+            + (selfDead and Constants.NN_GUARD_REWARD_SELF_DEATH or 0)
+            + enemyDmgFrac * Constants.NN_GUARD_REWARD_ENEMY_DMG_PER_HP
+            + enemiesKilled * Constants.NN_GUARD_REWARD_ENEMY_KILL
+            + timeCost
+        if shapingScale > 0 then
+            local closeMissBonus = math.min(Constants.NN_REWARD_CLOSE_MISS_CAP, agent.closeMissRaw or 0)
+            local aimTrackBonus = math.min(Constants.NN_REWARD_AIM_TRACK_CAP or 12.0, agent.aimTrackRaw or 0)
+            reward = reward + shapingScale * (tileBonus + closeMissBonus + aimTrackBonus + huntBonus)
+        end
+        return reward
+    end
+
+    -- Role 2: Kamikaze Probes — Max Enemy Damage, Min Ally Damage (ZERO death penalty on productive detonation!)
+    if agent.aiBehavior == "flying_bomber" or agent.kind == "bomber_probe" then
+        local refMaxHP = math.max(1, (opponent and opponent.maxHP) or Constants.HP_BASE)
+        local enemyDmgFrac = (agent.damageDealt or 0) / refMaxHP
+        local enemiesKilled = agent.enemyKills or 0
+        local allyRefHP = math.max(1, (agent._trackedAlly and agent._trackedAlly.maxHP) or Constants.HP_BASE)
+        local allyDmgFrac = (agent.allyDamageDealt or 0) / allyRefHP
+        local allyKills = agent.allyKills or 0
+        local wastedDeath = ((agent.hp or 0) <= 0 and enemyDmgFrac < Constants.NN_MIN_KILL_DMG_FRAC)
+            and Constants.NN_BOMBER_REWARD_WASTED_DEATH or 0
+        local reward = enemyDmgFrac * Constants.NN_BOMBER_REWARD_ENEMY_DMG_PER_HP
+            + enemiesKilled * Constants.NN_BOMBER_REWARD_ENEMY_KILL
+            + allyDmgFrac * Constants.NN_BOMBER_REWARD_ALLY_DMG_PER_HP
+            + allyKills * Constants.NN_BOMBER_REWARD_ALLY_KILL
+            + wastedDeath
+            + timeCost
+        if shapingScale > 0 then
+            reward = reward + shapingScale * (huntBonus + tileBonus)
+        end
+        return reward
+    end
+
+    -- Standard Fighters (100% preserved exact #52d math!)
     local dmgTakenFrac = (agent.damageTaken or 0) / math.max(1, agent.maxHP or Constants.HP_BASE)
     local dmgDealtFrac = (agent.damageDealt or 0) / math.max(1, opponent.maxHP or Constants.HP_BASE)
-    local shapingScale = (rewardOpts and rewardOpts.shapingScale ~= nil) and rewardOpts.shapingScale or 1.0
     local deathPenalty = (rewardOpts and rewardOpts.deathPenalty ~= nil) and rewardOpts.deathPenalty or Constants.NN_REWARD_DEATH_EARLY
 
     local reward = dmgTakenFrac * Constants.NN_REWARD_DAMAGE_TAKEN_PER_MAX_HP
         + dmgDealtFrac * Constants.NN_REWARD_DAMAGE_DEALT_PER_MAX_HP
-        + (elapsedSec or 0) * Constants.NN_REWARD_TIME_PER_SEC
+        + timeCost
     if (opponent.hp or 0) <= 0 and dmgDealtFrac >= Constants.NN_MIN_KILL_DMG_FRAC then
         reward = reward + Constants.NN_REWARD_KILL
     end
@@ -1067,21 +1806,9 @@ function NNTrainer.computeEpisodeReward(agent, opponent, elapsedSec, rewardOpts)
     end
 
     if shapingScale > 0 then
-        local tileBonus = math.min(Constants.NN_REWARD_NEW_TILE_CAP, (agent.tilesVisitedCount or 0) * Constants.NN_REWARD_NEW_TILE)
         local grappleBonus = math.min(Constants.NN_REWARD_GRAPPLE_CAP, (agent.effectiveGrapples or 0) * Constants.NN_REWARD_GRAPPLE_SWING)
         local closeMissBonus = math.min(Constants.NN_REWARD_CLOSE_MISS_CAP, agent.closeMissRaw or 0)
         local aimTrackBonus = math.min(Constants.NN_REWARD_AIM_TRACK_CAP or 12.0, agent.aimTrackRaw or 0)
-
-        local huntBonus = 0
-        if agent.huntStartDist ~= nil and agent.huntEndDist ~= nil then
-            local rangePx = Constants.NN_HUNT_RANGE_PX or 500
-            local phiStart = -math.max(0, agent.huntStartDist - rangePx) / 100.0
-            local phiEnd = -math.max(0, agent.huntEndDist - rangePx) / 100.0
-            huntBonus = (phiEnd - phiStart) * (Constants.NN_REWARD_HUNT_PER_100PX or 4.0)
-            local hCap = Constants.NN_REWARD_HUNT_CAP or 20.0
-            if huntBonus > hCap then huntBonus = hCap elseif huntBonus < -hCap then huntBonus = -hCap end
-        end
-
         reward = reward + shapingScale * (tileBonus + grappleBonus + closeMissBonus + aimTrackBonus + huntBonus)
     end
 
@@ -1095,44 +1822,94 @@ end
 local _evalAgentBrain = nil
 local _evalOppBrain = nil
 
--- Steps 1 fixed physics tick of an arena duel (shared bit-for-bit by headless training & Watch Lab).
+local function stepArenaExtraUnits(world, ctx, fighters, dt)
+    if #fighters <= 2 then return end
+    for fi = 3, #fighters do
+        local unit = fighters[fi]
+        if unit and (unit.hp or 0) > 0 then
+            local bestFoe, bestD2 = nil, math.huge
+            for fj = 1, #fighters do
+                local cand = fighters[fj]
+                if cand and cand ~= unit and (cand.hp or 0) > 0 and Factions.isHostile(unit, cand) then
+                    local udx = WorldGrid.shortestHorizontalDistance(cand.x, unit.x, world)
+                    local udy = cand.y - unit.y
+                    local d2 = udx * udx + udy * udy
+                    if d2 < bestD2 then bestD2 = d2; bestFoe = cand end
+                end
+            end
+            if bestFoe then
+                local udx = WorldGrid.shortestHorizontalDistance(bestFoe.x, unit.x, world)
+                local udy = (bestFoe.y - bestFoe.h * 0.5) - (unit.y - unit.h * 0.5)
+                local udist = math.sqrt(udx * udx + udy * udy)
+                local uLOS = AIPerception.hasLineOfSight(world, unit.x, unit.y - unit.h * 0.5, bestFoe.x, bestFoe.y - bestFoe.h * 0.5)
+                stepSparringBot(world, unit, ctx, bestFoe, uLOS, udx, udy, udist, dt, 1.35, 0.65, 0.08)
+            end
+        end
+    end
+end
+
+-- Steps 1 fixed physics tick of an arena duel or multi-unit Guard/Bomber squad bout
+-- (shared bit-for-bit by headless training & Watch Lab).
 function NNTrainer.stepBoutTick(world, ctx, fighters, agent, opponent, agentNN, oppNN, stage, visitedTiles, dt)
     FloatingPlatforms.updateAll(world, dt)
 
-    local dx = WorldGrid.shortestHorizontalDistance(opponent.x, agent.x, world)
-    local dy = (opponent.y - opponent.h * 0.5) - (agent.y - agent.h * 0.5)
-    local dist = math.sqrt(dx * dx + dy * dy)
-    local hasLOS = AIPerception.hasLineOfSight(world, agent.x, agent.y - agent.h * 0.5, opponent.x, opponent.y - opponent.h * 0.5)
-
-    local cmd = NNTrainer.stepActorWithNN(world, agent, ctx, opponent, hasLOS, dx, dy, dist, agentNN, dt)
-    if not (agent.aiBehavior == "melee_leap" or agent.kind == "stalker") then
-        local rate = (agent.weapon and agent.weapon.rate) or agent.baseShootCd or Constants.TARGET_HIT_INTERVAL
-        AIController.updateWeaponWindup(agent, cmd.fire, dt, rate, function()
-            local fired = fireArenaShot(world, ctx, agent, agent.aimAngle)
-            if fired then agent.shotsFiredCount = (agent.shotsFiredCount or 0) + 1 end
-            return fired
-        end)
-    end
-
-    if stage == 1 then
-        stepSparringBot(world, opponent, ctx, agent, hasLOS, -dx, -dy, dist, dt,
-            Constants.NN_STAGE1_BOT_FIRE_MULT, Constants.NN_STAGE1_BOT_SPEED, Constants.NN_STAGE1_BOT_JITTER)
-    elseif stage == 2 or not oppNN then
-        stepSparringBot(world, opponent, ctx, agent, hasLOS, -dx, -dy, dist, dt,
-            Constants.NN_STAGE2_BOT_FIRE_MULT, Constants.NN_STAGE2_BOT_SPEED, Constants.NN_STAGE2_BOT_JITTER)
-    else
-        local oCmd = NNTrainer.stepActorWithNN(world, opponent, ctx, agent, hasLOS, -dx, -dy, dist, oppNN, dt)
-        if not (opponent.aiBehavior == "melee_leap" or opponent.kind == "stalker") then
-            local oRate = (opponent.weapon and opponent.weapon.rate) or opponent.baseShootCd or Constants.TARGET_HIT_INTERVAL
-            AIController.updateWeaponWindup(opponent, oCmd.fire, dt, oRate, function()
-                return fireArenaShot(world, ctx, opponent, opponent.aimAngle)
-            end)
+    -- Pick nearest live hostile as primary focus if primary opponent died in multi-enemy bout
+    local focusOpp = opponent
+    if (not focusOpp or (focusOpp.hp or 0) <= 0) and #fighters > 2 then
+        local bestD2 = math.huge
+        for fi = 1, #fighters do
+            local f = fighters[fi]
+            if f and f ~= agent and (f.hp or 0) > 0 and Factions.isHostile(agent, f) then
+                local fdx = WorldGrid.shortestHorizontalDistance(f.x, agent.x, world)
+                local fdy = f.y - agent.y
+                local d2 = fdx * fdx + fdy * fdy
+                if d2 < bestD2 then bestD2 = d2; focusOpp = f end
+            end
         end
     end
 
+    local dx = WorldGrid.shortestHorizontalDistance(focusOpp.x, agent.x, world)
+    local dy = (focusOpp.y - focusOpp.h * 0.5) - (agent.y - agent.h * 0.5)
+    local dist = math.sqrt(dx * dx + dy * dy)
+    local hasLOS = AIPerception.hasLineOfSight(world, agent.x, agent.y - agent.h * 0.5, focusOpp.x, focusOpp.y - focusOpp.h * 0.5)
+
+    local cmd = NNTrainer.stepActorWithNN(world, agent, ctx, focusOpp, hasLOS, dx, dy, dist, agentNN, dt)
+    stepArenaActorWeapons(world, ctx, fighters, agent, focusOpp, hasLOS, dist, cmd.fire, dt, true)
+
+    -- Step primary opponent
+    if (opponent.hp or 0) > 0 then
+        local odx = WorldGrid.shortestHorizontalDistance(agent.x, opponent.x, world)
+        local ody = (agent.y - agent.h * 0.5) - (opponent.y - opponent.h * 0.5)
+        local odist = math.sqrt(odx * odx + ody * ody)
+        if stage == 1 then
+            stepSparringBot(world, opponent, ctx, agent, hasLOS, odx, ody, odist, dt,
+                Constants.NN_STAGE1_BOT_FIRE_MULT, Constants.NN_STAGE1_BOT_SPEED, Constants.NN_STAGE1_BOT_JITTER)
+        elseif stage == 2 or not oppNN then
+            stepSparringBot(world, opponent, ctx, agent, hasLOS, odx, ody, odist, dt,
+                Constants.NN_STAGE2_BOT_FIRE_MULT, Constants.NN_STAGE2_BOT_SPEED, Constants.NN_STAGE2_BOT_JITTER)
+        else
+            local oCmd = NNTrainer.stepActorWithNN(world, opponent, ctx, agent, hasLOS, odx, ody, odist, oppNN, dt)
+            stepArenaActorWeapons(world, ctx, fighters, opponent, agent, hasLOS, odist, oCmd.fire, dt, false)
+        end
+    end
+
+    -- Step any extra squad units (tracked Ally, 2nd Hostile) cleanly against their nearest live foe
+    stepArenaExtraUnits(world, ctx, fighters, dt)
+
     stepArenaProjectiles(world, ctx, fighters, dt)
-    resolveArenaBodyContact(world, agent, opponent)
-    NNTrainer.stepEpisodeTracking(world, agent, opponent, visitedTiles, dt)
+    for fi = 1, #fighters - 1 do
+        for fj = fi + 1, #fighters do
+            resolveArenaBodyContact(world, fighters[fi], fighters[fj])
+        end
+    end
+    -- Trigger living-bomb death detonation immediately for any fallen Bomber Probe
+    for fi = 1, #fighters do
+        local f = fighters[fi]
+        if f and (f.hp or 0) <= 0 and not f._detonated and (f.aiBehavior == "flying_bomber" or f.kind == "bomber_probe") then
+            stepArenaActorWeapons(world, ctx, fighters, f, focusOpp, hasLOS, dist, false, dt, false)
+        end
+    end
+    NNTrainer.stepEpisodeTracking(world, agent, focusOpp, visitedTiles, dt)
 end
 
 -- Fast zero-rebuild arena clone for CRN rollouts: copies the FFI tile grid and
@@ -1168,19 +1945,18 @@ local function cloneArenaWorld(base)
 end
 
 -- Runs one deterministic domain-randomized episode and returns (scalarFitness, metrics).
-function NNTrainer.evaluateCandidate(weights, stage, episodeSeed, opponentWeights, rewardOpts, forceSide, archetypeOverride, agentMorph, oppMorph, forceLevel, forceGravMult, prebuiltWorld)
+function NNTrainer.evaluateCandidate(weights, stage, episodeSeed, opponentWeights, rewardOpts, forceSide, archetypeOverride, agentMorph, oppMorph, forceLevel, forceGravMult, prebuiltWorld, allowSquads)
     -- Seed math.random deterministically per episode so rollCrit & 50%..150% damage rolls obey true CRN!
     math.randomseed(math.max(1, math.floor(math.abs(episodeSeed or 1))))
     local world = prebuiltWorld and cloneArenaWorld(prebuiltWorld) or NNTrainer.buildArenaWorld(episodeSeed, forceSide, archetypeOverride, forceLevel, forceGravMult)
     local ctx = { world = world, projectiles = {}, enemies = {}, guards = {} }
 
-    local agent = spawnArenaFighter(world, world.spawnA.x, world.spawnA.y, Factions.ID.HOSTILE, episodeSeed + 101, true, agentMorph)
+    local agent, opponent, fighters = buildArenaScenario(world, ctx, episodeSeed, agentMorph, oppMorph, allowSquads)
     if not _evalAgentBrain then _evalAgentBrain = NNEngine.newBrain(weights) end
     _evalAgentBrain.weights = weights
     NNEngine.resetBrain(_evalAgentBrain)
     local agentNN = _evalAgentBrain
 
-    local opponent = spawnArenaFighter(world, world.spawnB.x, world.spawnB.y, Factions.ID.CORPORATE, episodeSeed + 207, true, oppMorph)
     local oppNN = nil
     if stage >= 3 and opponentWeights then
         if not _evalOppBrain then _evalOppBrain = NNEngine.newBrain(opponentWeights) end
@@ -1189,14 +1965,23 @@ function NNTrainer.evaluateCandidate(weights, stage, episodeSeed, opponentWeight
         oppNN = _evalOppBrain
     end
 
-    local fighters = { agent, opponent }
     local dt = Constants.NN_SIM_DT
     local maxSteps = math.floor(Constants.NN_EPISODE_SECONDS / dt)
     local elapsedSec = 0
     local visitedTiles = NNTrainer.initEpisodeTracking(agent, opponent)
 
+    local function allHostilesDead()
+        if agent._trackedEnemies then
+            for ei = 1, #agent._trackedEnemies do
+                if (agent._trackedEnemies[ei].hp or 0) > 0 then return false end
+            end
+            return true
+        end
+        return (opponent.hp or 0) <= 0
+    end
+
     for _ = 1, maxSteps do
-        if agent.hp <= 0 or opponent.hp <= 0 then
+        if agent.hp <= 0 or allHostilesDead() then
             break
         end
         elapsedSec = elapsedSec + dt
@@ -1239,11 +2024,11 @@ local VAL_SUITE = {
     { arch = "frontier_hills",      side =  1, aM = "raider",  oM = "raider",  lvl =  1, g = 1.00 },
     { arch = "subterranean_cavern", side = -1, aM = "raider",  oM = "stalker", lvl =  6, g = 1.00 },
     { arch = "canopy_forest",       side =  1, aM = "raider",  oM = "drone",   lvl = 10, g = 0.85 },
-    { arch = "sky_archipelago",     side = -1, aM = "drone",   oM = "raider",  lvl = 12, g = 0.60 },
-    { arch = "cryo_mag_rink",       side =  1, aM = "stalker", oM = "raider",  lvl =  8, g = 1.00 },
-    { arch = "ricochet_pinball",    side = -1, aM = "raider",  oM = "raider",  lvl = 15, g = 1.40 },
-    { arch = "gravity_anomaly",     side =  1, aM = "raider",  oM = "raider",  lvl = 18, g = 1.00 },
-    { arch = "vertical_shaft",      side = -1, aM = "stalker", oM = "drone",   lvl = 22, g = 0.70 },
+    { arch = "sky_archipelago",     side = -1, aM = "drone",        oM = "bomber_probe", lvl = 12, g = 0.60 },
+    { arch = "cryo_mag_rink",       side =  1, aM = "guard",        oM = "raider",       lvl =  8, g = 1.00 },
+    { arch = "ricochet_pinball",    side = -1, aM = "raider",       oM = "raider",       lvl = 15, g = 1.40 },
+    { arch = "gravity_anomaly",     side =  1, aM = "raider",       oM = "raider",       lvl = 18, g = 1.00 },
+    { arch = "vertical_shaft",      side = -1, aM = "bomber_probe", oM = "raider",       lvl = 22, g = 0.70 },
 }
 
 function NNTrainer.evaluateValidation(opt)
@@ -1339,7 +2124,7 @@ function NNTrainer.runGeneration(opt)
         local sumPos = 0
         for a = 0, evalArenas - 1 do
             local side = (a % 2 == 0) and 1 or -1
-            local fit, m = NNTrainer.evaluateCandidate(wPos, arenaStage[a], baseArenaSeed + a * 10007, arenaOpp[a], rewardOpts, side, nil, arenaAM[a], arenaOM[a], nil, nil, arenaWorlds[a])
+            local fit, m = NNTrainer.evaluateCandidate(wPos, arenaStage[a], baseArenaSeed + a * 10007, arenaOpp[a], rewardOpts, side, nil, arenaAM[a], arenaOM[a], nil, nil, arenaWorlds[a], true)
             sumPos = sumPos + fit
             sumDmgFrac = sumDmgFrac + m.dmgDealtFrac
             sumWins = sumWins + m.won
@@ -1350,7 +2135,7 @@ function NNTrainer.runGeneration(opt)
         local sumNeg = 0
         for a = 0, evalArenas - 1 do
             local side = (a % 2 == 0) and 1 or -1
-            local fit, m = NNTrainer.evaluateCandidate(wNeg, arenaStage[a], baseArenaSeed + a * 10007, arenaOpp[a], rewardOpts, side, nil, arenaAM[a], arenaOM[a], nil, nil, arenaWorlds[a])
+            local fit, m = NNTrainer.evaluateCandidate(wNeg, arenaStage[a], baseArenaSeed + a * 10007, arenaOpp[a], rewardOpts, side, nil, arenaAM[a], arenaOM[a], nil, nil, arenaWorlds[a], true)
             sumNeg = sumNeg + fit
             sumDmgFrac = sumDmgFrac + m.dmgDealtFrac
             sumWins = sumWins + m.won
@@ -1442,13 +2227,17 @@ local function findBestGrappleAnchor(world, actor, targetX, targetY)
         for dist = 48, maxR, 24 do
             local px = WorldGrid.wrapPixelX(sx + dx * dist, world)
             local py = sy + dy * dist
-            local mode = WorldGrid.getGrappleMode(world, math.floor(px / Constants.TILE_SIZE), math.floor(py / Constants.TILE_SIZE))
-            if mode == "impact" or mode == "retract" then
+            local tx = math.floor(px / Constants.TILE_SIZE)
+            local ty = math.floor(py / Constants.TILE_SIZE)
+            local mode = WorldGrid.getGrappleMode(world, tx, ty)
+            local isLedgeTop = WorldGrid.isSolid(world, tx, ty) and not WorldGrid.isSolid(world, tx, ty - 1)
+            if mode == "retract" or isLedgeTop then
+                local aimY = isLedgeTop and ((ty - 0.35) * Constants.TILE_SIZE) or py
                 local align = math.cos(ang - aimPref)
-                local score = align * 2.0 + (mode == "retract" and 0.4 or 0.0) - (py - sy) * 0.002
+                local score = align * 2.0 + (mode == "retract" and 0.4 or 0.25) - (aimY - sy) * 0.002
                 if score > bestScore then
                     bestScore = score
-                    bestX, bestY = px, py
+                    bestX, bestY = px, aimY
                 end
                 break
             end
@@ -1542,52 +2331,87 @@ function NNTrainer.queryTeacherAction(world, actor, ctx, target, hasLOS, dx, dy,
         return targetOut
     end
 
-    -- 1. Aim: exact ballistic gravity-arc + velocity lead + gravity-anomaly field compensation!
+    -- 1. Aim: exact ballistic gravity-arc + velocity lead + gravity-anomaly field compensation across all 8 weapons!
+    local isBomber = (actor.aiBehavior == "flying_bomber" or actor.kind == "bomber_probe")
+    local targetIsBomber = (target.aiBehavior == "flying_bomber" or target.kind == "bomber_probe")
     local shoulderY = actor.flying and -12 or AIController.shoulderOffsetY(actor)
     local muzzleX = actor.x or 0
     local muzzleY = (actor.y or 0) + shoulderY
     local aimAngle
-    if isMelee then
+    if isMelee or isBomber then
         aimAngle = math.atan2(dy - 24, dx)
     else
         local wpn = actor.weapon
-        local isLaser = (wpn and (wpn.sub == "laser" or wpn.projectileType == "energy")) or (not actor.hasGear and actor.flying)
-        local projMass = (wpn and wpn.projMass) or ((isLaser and Constants.LASER_MASS or Constants.BALLISTIC_MASS) * (actor.batteryMult or 1.0))
-        local shotDmg = (wpn and wpn.energyPerShot) or actor.shotEnergy or Constants.WEAPON_RAW_DPS_BASE
-        local pellets = math.max(1, (wpn and wpn.pellets) or actor.pellets or 1)
-        local launchSpeed = Physics.projectileSpeedFromEnergy(shotDmg / pellets, projMass)
-        local grav = isLaser and 0 or ((world and world.gravity) or Constants.GRAVITY)
-        -- Include midpoint gravity anomaly well acceleration for ballistic bullets
-        local midX = (muzzleX + (target.x or muzzleX)) * 0.5
-        local midY = (muzzleY + (target.y or muzzleY) - (target.h or 52) * 0.5) * 0.5
-        local gax, gay = 0, 0
-        if not isLaser and world then
-            gax, gay = Physics.sampleGravityFieldAccel(world, midX, midY)
+        if wpn and wpn.continuous then
+            aimAngle = math.atan2(dy, dx)
+        else
+            local isEnergy = (wpn and (wpn.sub == "plasma" or wpn.sub == "laser" or wpn.projectileType == "energy")) or (not actor.hasGear and actor.flying)
+            local projMass = (wpn and wpn.projMass) or ((isEnergy and Constants.LASER_MASS or Constants.BALLISTIC_MASS) * (actor.batteryMult or 1.0))
+            local shotDmg = (wpn and wpn.energyPerShot) or actor.shotEnergy or Constants.WEAPON_RAW_DPS_BASE
+            local pellets = math.max(1, (wpn and wpn.pellets) or actor.pellets or 1)
+            local launchSpeed
+            local grav
+            if wpn and (wpn.sub == "rocket" or wpn.sub == "homing") then
+                launchSpeed = Physics.projectileSpeedFromEnergy((shotDmg * Constants.ROCKET_LAUNCH_ENERGY_SHARE) / pellets, projMass)
+                    + 0.5 * (wpn.rocketAccel or Constants.ROCKET_BASE_THRUST_ACCEL) * 0.35
+                grav = ((world and world.gravity) or Constants.GRAVITY) * 0.35
+            else
+                launchSpeed = Physics.projectileSpeedFromEnergy(shotDmg / pellets, projMass)
+                grav = isEnergy and 0 or ((world and world.gravity) or Constants.GRAVITY)
+            end
+            local midX = (muzzleX + (target.x or muzzleX)) * 0.5
+            local midY = (muzzleY + (target.y or muzzleY) - (target.h or 52) * 0.5) * 0.5
+            local gax, gay = 0, 0
+            if not isEnergy and world then
+                gax, gay = Physics.sampleGravityFieldAccel(world, midX, midY)
+            end
+            local effTarget = {
+                x = target.x, y = target.y, h = target.h,
+                vx = (target.vx or 0) - gax * 0.25,
+                vy = (target.vy or 0),
+            }
+            aimAngle = AIPerception.solveAimAngle(muzzleX, muzzleY, effTarget, launchSpeed, grav + gay * 0.5, world)
         end
-        local effTarget = {
-            x = target.x, y = target.y, h = target.h,
-            vx = (target.vx or 0) - gax * 0.25,
-            vy = (target.vy or 0),
-        }
-        aimAngle = AIPerception.solveAimAngle(muzzleX, muzzleY, effTarget, launchSpeed, grav + gay * 0.5)
     end
     targetOut[5] = math.cos(aimAngle) * 0.90
     targetOut[6] = math.sin(aimAngle) * 0.90
 
-    -- 2. Movement & Morphology-Specific Control
+    -- 2. Movement & Morphology-Specific Control (incl. Newtonian Probe fuel/refueling & Bomber diving)
     if actor.flying then
+        local maxFuel = actor.maxFuel or Constants.FLY_FUEL_MAX
+        local curFuel = (actor.fuel ~= nil) and actor.fuel or maxFuel
+        if curFuel <= maxFuel * Constants.FLY_FUEL_LAND_RATIO then
+            actor.refueling = true
+        elseif actor.refueling and curFuel >= maxFuel * Constants.FLY_FUEL_RESUME_RATIO then
+            actor.refueling = false
+        end
+        if actor.refueling and not actor.onGround then
+            targetOut[0] = (dx >= 0 and -0.45 or 0.45)
+            targetOut[1] = 0.85 -- descend gently to land and refuel
+            targetOut[7] = (not isBomber and hasLOS) and 0.80 or -0.75
+            return targetOut
+        end
         local targetDirX = 0
-        if dist > 260 then targetDirX = dx > 0 and 0.85 or -0.85
-        elseif dist < 120 then targetDirX = dx > 0 and -0.85 or 0.85
+        local bomberGoalX, bomberGoalY = nil, nil
+        if isBomber then
+            bomberGoalX, bomberGoalY = AIController.computeBomberDiveGoal(world, actor, ctx, target)
+            local bdx = WorldGrid.shortestHorizontalDistance(bomberGoalX, actor.x, world)
+            targetDirX = bdx >= 0 and 0.92 or -0.92
+        elseif dist > (targetIsBomber and 320 or 260) then
+            targetDirX = dx > 0 and 0.85 or -0.85
+        elseif dist < (targetIsBomber and 240 or 120) then
+            targetDirX = dx > 0 and -0.85 or 0.85
         else
             targetDirX = ((brain.strafeDir or 1) >= 0) and 0.55 or -0.55
         end
         local avoidX, avoidY, blockedAhead, climbDirY = AIPerception.senseFlyingAvoidance(world, actor, targetDirX)
-        local dodgeDirY = AIController.senseFlyingThreatDodge(actor, ctx)
+        local dodgeDirY = isBomber and 0 or AIController.senseFlyingThreatDodge(actor, ctx)
         local mvX = math.max(-0.92, math.min(0.92, targetDirX + avoidX * 0.7))
         local minSafeY = 96
         local maxSafeY = ((world and world.H or 28) - 4) * ((world and world.TILE) or Constants.TILE_SIZE)
-        local desiredY = math.max(minSafeY, math.min(maxSafeY, (target.y - 100) + avoidY * 70))
+        local desiredY = (bomberGoalY ~= nil)
+            and math.max(minSafeY, math.min(maxSafeY, bomberGoalY + avoidY * 50))
+            or math.max(minSafeY, math.min(maxSafeY, (target.y - 100) + avoidY * 70))
         if not hasLOS then
             local losY = AIPerception.findFlyingLOSAltitude(world, actor, target)
             if losY then desiredY = math.max(minSafeY, math.min(maxSafeY, losY)) end
@@ -1604,22 +2428,50 @@ function NNTrainer.queryTeacherAction(world, actor, ctx, target, hasLOS, dx, dy,
         end
         targetOut[0] = mvX
         targetOut[1] = mvY
-        targetOut[7] = hasLOS and 0.88 or -0.75
+        local tMuzzleY = actor.y + (actor.flying and -12 or AIController.shoulderOffsetY(actor))
+        local tUnsafe = AIController.isWeaponUnsafeClose(actor, dist, world, actor.x, tMuzzleY, math.atan2(dy, dx))
+        targetOut[7] = (not isBomber and hasLOS and not tUnsafe) and 0.88 or -0.75
         return targetOut
     end
 
     -- Grounded humanoid (Raider/Guard) or Melee Stalker
     local cmd = AIController.newCommand()
+    local tMuzzleY = actor.y + AIController.shoulderOffsetY(actor)
+    local unsafeClose = AIController.isWeaponUnsafeClose(actor, dist, world, actor.x, tMuzzleY, math.atan2(dy, dx))
     local preferredMax = isMelee and 20 or 320
-    local preferredMin = isMelee and 0 or 160
-    if not hasLOS or isMelee then
-        cmd.moveDir = dx >= 0 and 1 or -1
-    elseif math.abs(dx) > preferredMax then
-        cmd.moveDir = dx > 0 and 1 or -1
-    elseif math.abs(dx) < preferredMin then
-        cmd.moveDir = dx > 0 and -1 or 1
-    else
-        cmd.moveDir = 0
+    local preferredMin = isMelee and 0 or (targetIsBomber and 240 or 160)
+    -- Guard Bodyguard Priority: intercept threat to endangered ally > self-preserve > chase kill
+    local guardHandled = false
+    if actor.isGuard then
+        local ally, allyHpR, _, allyThreat, allyThreatDist = AIController.findEndangeredAlly(actor, ctx, world)
+        if ally and allyThreat and (allyThreatDist < Constants.GUARD_ALLY_PROTECT_RANGE or allyHpR < 0.85) then
+            local atdx = WorldGrid.shortestHorizontalDistance(allyThreat.x or 0, ally.x or 0, world)
+            local guardPostX = WorldGrid.wrapPixelX((ally.x or 0) + atdx * 0.45, world)
+            local toPost = WorldGrid.shortestHorizontalDistance(guardPostX, actor.x or 0, world)
+            if unsafeClose then
+                cmd.moveDir = dx > 0 and -1 or 1
+            elseif math.abs(toPost) > 18 then
+                cmd.moveDir = toPost > 0 and 1 or -1
+            else
+                cmd.moveDir = 0
+            end
+            guardHandled = true
+        elseif ((actor.hp or 0) / math.max(1, actor.maxHP or 1)) <= Constants.GUARD_SELF_PRESERVE_HP_RATIO then
+            cmd.moveDir = dx > 0 and -1 or 1
+            cmd.crouch = true
+            guardHandled = true
+        end
+    end
+    if not guardHandled then
+        if not hasLOS or isMelee then
+            cmd.moveDir = dx >= 0 and 1 or -1
+        elseif unsafeClose or math.abs(dx) < preferredMin then
+            cmd.moveDir = dx > 0 and -1 or 1
+        elseif math.abs(dx) > preferredMax then
+            cmd.moveDir = dx > 0 and 1 or -1
+        else
+            cmd.moveDir = 0
+        end
     end
     local navActive, navKind = AIController.followNavPath(world, actor, brain, target.x, target.y, Constants.NN_SIM_DT, cmd)
     local terrain = AIPerception.senseGroundTerrain(world, actor, cmd.moveDir)
@@ -1638,7 +2490,7 @@ function NNTrainer.queryTeacherAction(world, actor, ctx, target, hasLOS, dx, dy,
     if terrain.onCatwalk and dy > 42 then cmd.dropThrough = true end
     if actor._lastContact and actor._lastContact.touchedHazard then cmd.jump = true end
     if (actor.wallCoyote or 0) > 0 and dy < -32 then cmd.jump = true end
-    AIController.updateStuckRecovery(actor, brain, cmd, Constants.NN_SIM_DT * 2.0)
+    AIController.updateStuckRecovery(actor, brain, cmd, Constants.NN_SIM_DT * 2.0, world)
 
     local wantCrouch = cmd.crouch or AIController.shouldCrouch(actor, ctx, cmd, false)
     if isMelee then
@@ -1652,10 +2504,11 @@ function NNTrainer.queryTeacherAction(world, actor, ctx, target, hasLOS, dx, dy,
         end
     else
         local wpn = actor.weapon
-        local shotCost = (wpn and wpn.energy) or actor.attackEnergyCost or Constants.WEAPON_CHARGE_PER_SEC
-        local canFire = hasLOS and (actor.energy or 0) >= shotCost
+        local isBeam = (wpn and wpn.continuous == true)
+        local shotCost = isBeam and 1.0 or ((wpn and wpn.energy) or actor.attackEnergyCost or Constants.WEAPON_CHARGE_PER_SEC)
+        local canFire = (not unsafeClose) and hasLOS and (actor.energy or 0) >= shotCost
         -- Also shoot through BRITTLE_ROCK blocking sightline along aimAngle OR horizontal target direction
-        if not canFire and not hasLOS and (actor.energy or 0) >= shotCost then
+        if not canFire and not unsafeClose and not hasLOS and (actor.energy or 0) >= shotCost then
             local hDir = (dx >= 0) and 1 or -1
             for stepR = 24, 96, 24 do
                 local cxA = WorldGrid.wrapPixelX(muzzleX + math.cos(aimAngle) * stepR, world)
@@ -1733,7 +2586,7 @@ local function fillEventBoostedWeights(targetOut, dstLW)
     if targetOut[11] > 0.35 then dstLW[11] = dstLW[11] * 2.0 end -- utility / forage / interact
 end
 
-local DISTILL_MORPHS = { "raider", "raider", "stalker", "drone", "guardian", "hybrid" }
+local DISTILL_MORPHS = { "raider", "guard", "stalker", "drone", "bomber_probe", "guard", "bomber_probe", "guardian", "hybrid" }
 
 -- Fast 2-episode online anchor replay step used during continual ES fine-tuning
 -- so tactical evolution never forgets ballistic aim, pit-jumping, or ecosystem drives.
@@ -1755,21 +2608,30 @@ function NNTrainer.runAnchorReplayStep(opt, seedBase, lr, anchorPull)
         local aMorph = DISTILL_MORPHS[((seed + ep) % #DISTILL_MORPHS) + 1]
         local oMorph = DISTILL_MORPHS[((seed + ep * 3) % #DISTILL_MORPHS) + 1]
         local ctx = { world = world, projectiles = {}, enemies = {}, guards = {} }
-        local agent = spawnArenaFighter(world, world.spawnA.x, world.spawnA.y, Factions.ID.HOSTILE, seed + 101, true, aMorph)
-        local opponent = spawnArenaFighter(world, world.spawnB.x, world.spawnB.y, Factions.ID.CORPORATE, seed + 207, true, oMorph)
-        local fighters = { agent, opponent }
+        local agent, opponent, fighters = buildArenaScenario(world, ctx, seed, aMorph, oMorph)
         NNEngine.resetBrain(studentNN)
         for step = 1, epSteps do
             if agent.hp <= 0 or opponent.hp <= 0 then break end
             FloatingPlatforms.updateAll(world, dt)
-            local dx = WorldGrid.shortestHorizontalDistance(opponent.x, agent.x, world)
-            local dy = (opponent.y - opponent.h * 0.5) - (agent.y - agent.h * 0.5)
+            local focusTarget = opponent
+            local dx = WorldGrid.shortestHorizontalDistance(focusTarget.x, agent.x, world)
+            local dy = (focusTarget.y - focusTarget.h * 0.5) - (agent.y - agent.h * 0.5)
             local dist = math.sqrt(dx * dx + dy * dy)
-            local hasLOS = AIPerception.hasLineOfSight(world, agent.x, agent.y - agent.h * 0.5, opponent.x, opponent.y - opponent.h * 0.5)
+            local hasLOS = AIPerception.hasLineOfSight(world, agent.x, agent.y - agent.h * 0.5, focusTarget.x, focusTarget.y - focusTarget.h * 0.5)
+            if agent.isGuard then
+                local ally, allyHpR, _, allyThreat, allyThreatDist = AIController.findEndangeredAlly(agent, ctx, world)
+                if ally and allyThreat and (allyThreatDist < Constants.GUARD_ALLY_PROTECT_RANGE or allyHpR < 0.85) then
+                    focusTarget = allyThreat
+                    dx = WorldGrid.shortestHorizontalDistance(focusTarget.x, agent.x, world)
+                    dy = (focusTarget.y - focusTarget.h * 0.5) - (agent.y - agent.h * 0.5)
+                    dist = math.sqrt(dx * dx + dy * dy)
+                    hasLOS = AIPerception.hasLineOfSight(world, agent.x, agent.y - agent.h * 0.5, focusTarget.x, focusTarget.y - focusTarget.h * 0.5)
+                end
+            end
             if step % 2 == 1 then
-                NNSensors.encode(world, agent, ctx, opponent, hasLOS, dx, dy, dist, studentNN)
+                NNSensors.encode(world, agent, ctx, focusTarget, hasLOS, dx, dy, dist, studentNN)
                 local out = NNEngine.forward(studentNN)
-                NNTrainer.queryTeacherAction(world, agent, ctx, opponent, hasLOS, dx, dy, dist, DISTILL_TARGET_BUF)
+                NNTrainer.queryTeacherAction(world, agent, ctx, focusTarget, hasLOS, dx, dy, dist, DISTILL_TARGET_BUF)
                 fillEventBoostedWeights(DISTILL_TARGET_BUF, DISTILL_SAMPLE_LW)
                 totalLoss = totalLoss + NNEngine.backwardStep(studentNN, DISTILL_TARGET_BUF, DISTILL_SAMPLE_LW, grad)
                 totalSamples = totalSamples + 1
@@ -1780,19 +2642,23 @@ function NNTrainer.runAnchorReplayStep(opt, seedBase, lr, anchorPull)
             local cmd = agent._lastNNCmd or AIController.newCommand()
             agent:tickTimers(dt)
             agent.aimAngle = cmd.aimAngle
-            if not (agent.aiBehavior == "melee_leap" or agent.kind == "stalker") then
-                local rate = (agent.weapon and agent.weapon.rate) or agent.baseShootCd or Constants.TARGET_HIT_INTERVAL
-                AIController.updateWeaponWindup(agent, cmd.fire, dt, rate, function()
-                    return fireArenaShot(world, ctx, agent, agent.aimAngle)
-                end)
-            end
+            stepArenaActorWeapons(world, ctx, fighters, agent, focusTarget, hasLOS, dist, cmd.fire, dt, false)
             local contact = agent.flying
                 and AIController.executeFlying(world, agent, cmd, dt, 1.0)
                 or AIController.executeGround(world, agent, cmd, dt, 1.0, Constants.CREATURE_GROUND_ACCEL)
             applyArenaTileDamage(world, agent, contact)
-            stepSparringBot(world, opponent, ctx, agent, hasLOS, -dx, -dy, dist, dt, 1.4, 0.65, 0.10)
+            local odx = WorldGrid.shortestHorizontalDistance(agent.x, opponent.x, world)
+            local ody = (agent.y - agent.h * 0.5) - (opponent.y - opponent.h * 0.5)
+            local odist = math.sqrt(odx * odx + ody * ody)
+            local oLOS = AIPerception.hasLineOfSight(world, opponent.x, opponent.y - opponent.h * 0.5, agent.x, agent.y - agent.h * 0.5)
+            stepSparringBot(world, opponent, ctx, agent, oLOS, odx, ody, odist, dt, 1.4, 0.65, 0.10)
+            stepArenaExtraUnits(world, ctx, fighters, dt)
             stepArenaProjectiles(world, ctx, fighters, dt)
-            resolveArenaBodyContact(world, agent, opponent)
+            for fi = 1, #fighters - 1 do
+                for fj = fi + 1, #fighters do
+                    resolveArenaBodyContact(world, fighters[fi], fighters[fj])
+                end
+            end
         end
     end
     if totalSamples > 0 then
@@ -1824,7 +2690,7 @@ function NNTrainer.runDistillation(numEpochs, opts)
     local nArch = #NNTrainer.ARENA_ARCHETYPES
     local miniBatchEps = opts.miniBatchEps or 4
 
-    print(string.format("[DAGGER DISTILL] Starting %d epochs x %d episodes (batch=%d ep) | 8 Biomes | 6 Morphs incl. Hybrid | 3 Eco Drives | %d params",
+    print(string.format("[DAGGER DISTILL] Starting %d epochs x %d episodes (batch=%d ep) | 8 Biomes | 8 Morphs incl. Guard, Bomber & Hybrid | 3 Eco Drives | %d params",
         epochs, episodesPerEpoch, miniBatchEps, layout.totalParams))
     local bestValDmg = 0
     local bestValWin = 0
@@ -1853,37 +2719,49 @@ function NNTrainer.runDistillation(numEpochs, opts)
             local aMorph = DISTILL_MORPHS[((e * 3 + ep) % #DISTILL_MORPHS) + 1]
             local oMorph = DISTILL_MORPHS[((e + ep * 2) % #DISTILL_MORPHS) + 1]
             local ctx = { world = world, projectiles = {}, enemies = {}, guards = {} }
-            local agent = spawnArenaFighter(world, world.spawnA.x, world.spawnA.y, Factions.ID.HOSTILE, seed + 101, true, aMorph)
-            local opponent = spawnArenaFighter(world, world.spawnB.x, world.spawnB.y, Factions.ID.CORPORATE, seed + 207, true, oMorph)
+            local agent, opponent, fighters = buildArenaScenario(world, ctx, seed, aMorph, oMorph, true)
 
-            -- Ecological drive mix: 75% HUNT (ep 1..12), 12.5% SURVIVE/FLEE (13..14), 12.5% FORAGE/SOCIAL (15..16)
-            local modeSlot = (ep - 1) % 8
-            if modeSlot == 6 then
-                agent.drives = { hunt = 0.0, survive = 1.0, forage = 0.2, social = 0.0 }
-                agent.weapon = nil -- Unarmed prey fleeing armed predator
-            elseif modeSlot == 7 then
-                agent.drives = { hunt = 0.0, survive = 0.4, forage = 1.0, social = 0.8 }
-                agent.ecoWaypoint = { x = world.spawnB.x, y = world.spawnB.y, kind = (ep % 2 == 0) and "forage" or "social" }
-            else
-                agent.drives = { hunt = 1.0, survive = 0.35, forage = 0.0, social = 0.0 }
+            -- Ecological drive mix: Guard/Bomber keep role drives; others mix HUNT/FLEE/FORAGE
+            if not agent.isGuard and agent.aiBehavior ~= "flying_bomber" and agent.kind ~= "bomber_probe" then
+                local modeSlot = (ep - 1) % 8
+                if modeSlot == 6 then
+                    agent.drives = { hunt = 0.0, survive = 1.0, forage = 0.2, social = 0.0 }
+                    agent.weapon = nil -- Unarmed prey fleeing armed predator
+                elseif modeSlot == 7 then
+                    agent.drives = { hunt = 0.0, survive = 0.4, forage = 1.0, social = 0.8 }
+                    agent.ecoWaypoint = { x = world.spawnB.x, y = world.spawnB.y, kind = (ep % 2 == 0) and "forage" or "social" }
+                else
+                    agent.drives = { hunt = 1.0, survive = 0.35, forage = 0.0, social = 0.0 }
+                end
             end
-            local fighters = { agent, opponent }
             NNEngine.resetBrain(studentNN)
             studentNN.weights = opt.mean
 
             for step = 1, epSteps do
                 if agent.hp <= 0 or opponent.hp <= 0 then break end
                 FloatingPlatforms.updateAll(world, dt)
-                local dx = WorldGrid.shortestHorizontalDistance(opponent.x, agent.x, world)
-                local dy = (opponent.y - opponent.h * 0.5) - (agent.y - agent.h * 0.5)
+                local focusTarget = opponent
+                local dx = WorldGrid.shortestHorizontalDistance(focusTarget.x, agent.x, world)
+                local dy = (focusTarget.y - focusTarget.h * 0.5) - (agent.y - agent.h * 0.5)
                 local dist = math.sqrt(dx * dx + dy * dy)
-                local hasLOS = AIPerception.hasLineOfSight(world, agent.x, agent.y - agent.h * 0.5, opponent.x, opponent.y - opponent.h * 0.5)
+                local hasLOS = AIPerception.hasLineOfSight(world, agent.x, agent.y - agent.h * 0.5, focusTarget.x, focusTarget.y - focusTarget.h * 0.5)
+                -- Also pick endangered ally's attacker as primary focus for Guard DAgger supervision
+                if agent.isGuard then
+                    local ally, allyHpR, _, allyThreat, allyThreatDist = AIController.findEndangeredAlly(agent, ctx, world)
+                    if ally and allyThreat and (allyThreatDist < Constants.GUARD_ALLY_PROTECT_RANGE or allyHpR < 0.85) then
+                        focusTarget = allyThreat
+                        dx = WorldGrid.shortestHorizontalDistance(focusTarget.x, agent.x, world)
+                        dy = (focusTarget.y - focusTarget.h * 0.5) - (agent.y - agent.h * 0.5)
+                        dist = math.sqrt(dx * dx + dy * dy)
+                        hasLOS = AIPerception.hasLineOfSight(world, agent.x, agent.y - agent.h * 0.5, focusTarget.x, focusTarget.y - focusTarget.h * 0.5)
+                    end
+                end
 
                 local doQuery = (step % 2 == 1)
                 if doQuery then
-                    NNSensors.encode(world, agent, ctx, opponent, hasLOS, dx, dy, dist, studentNN)
+                    NNSensors.encode(world, agent, ctx, focusTarget, hasLOS, dx, dy, dist, studentNN)
                     local out = NNEngine.forward(studentNN)
-                    NNTrainer.queryTeacherAction(world, agent, ctx, opponent, hasLOS, dx, dy, dist, DISTILL_TARGET_BUF)
+                    NNTrainer.queryTeacherAction(world, agent, ctx, focusTarget, hasLOS, dx, dy, dist, DISTILL_TARGET_BUF)
                     fillEventBoostedWeights(DISTILL_TARGET_BUF, DISTILL_SAMPLE_LW)
                     totalLoss = totalLoss + NNEngine.backwardStep(studentNN, DISTILL_TARGET_BUF, DISTILL_SAMPLE_LW, grad)
                     for j = 0, 11 do
@@ -1919,19 +2797,25 @@ function NNTrainer.runDistillation(numEpochs, opts)
                         agent.pounceWindup = Constants.AI_POUNCE_WINDUP
                     end
                 else
-                    local rate = (agent.weapon and agent.weapon.rate) or agent.baseShootCd or Constants.TARGET_HIT_INTERVAL
-                    AIController.updateWeaponWindup(agent, cmd.fire, dt, rate, function()
-                        return fireArenaShot(world, ctx, agent, agent.aimAngle)
-                    end)
+                    stepArenaActorWeapons(world, ctx, fighters, agent, focusTarget, hasLOS, dist, cmd.fire, dt, false)
                 end
                 local contact = agent.flying
                     and AIController.executeFlying(world, agent, cmd, dt, 1.0)
                     or AIController.executeGround(world, agent, cmd, dt, 1.0, Constants.CREATURE_GROUND_ACCEL)
                 applyArenaTileDamage(world, agent, contact)
 
-                stepSparringBot(world, opponent, ctx, agent, hasLOS, -dx, -dy, dist, dt, 1.4, 0.65, 0.10)
+                local odx = WorldGrid.shortestHorizontalDistance(agent.x, opponent.x, world)
+                local ody = (agent.y - agent.h * 0.5) - (opponent.y - opponent.h * 0.5)
+                local odist = math.sqrt(odx * odx + ody * ody)
+                local oLOS = AIPerception.hasLineOfSight(world, opponent.x, opponent.y - opponent.h * 0.5, agent.x, agent.y - agent.h * 0.5)
+                stepSparringBot(world, opponent, ctx, agent, oLOS, odx, ody, odist, dt, 1.4, 0.65, 0.10)
+                stepArenaExtraUnits(world, ctx, fighters, dt)
                 stepArenaProjectiles(world, ctx, fighters, dt)
-                resolveArenaBodyContact(world, agent, opponent)
+                for fi = 1, #fighters - 1 do
+                    for fj = fi + 1, #fighters do
+                        resolveArenaBodyContact(world, fighters[fi], fighters[fj])
+                    end
+                end
             end
 
             -- Mini-batch AdamW update every `miniBatchEps` episodes (~200 samples -> 8x more updates/epoch!)
@@ -2334,13 +3218,42 @@ function NNTrainer.drawWatchLab(lab)
 
     local function drawFighter(f, col, label)
         if f.tether then
+            local t = f.tether
+            local sy = f.y + (t.offsetY or -30)
+            local pts = { f.x, sy }
+            if t.pivots and #t.pivots > 0 then
+                for pi = #t.pivots, 1, -1 do
+                    pts[#pts + 1] = t.pivots[pi].x
+                    pts[#pts + 1] = t.pivots[pi].y
+                end
+            end
+            local hx = (t.hookBody and t.hookBody.x) or t.anchorX
+            local hy = (t.hookBody and t.hookBody.y) or t.anchorY
+            pts[#pts + 1] = hx
+            pts[#pts + 1] = hy
             lg.setColor(1.0, 0.92, 0.45, 0.9)
             lg.setLineWidth(2)
-            lg.line(f.x, f.y + (f.tether.offsetY or -30), f.tether.anchorX, f.tether.anchorY)
+            lg.line(pts)
+            lg.circle("fill", hx, hy, 4)
         end
         if f.gliding then
             lg.setColor(0.35, 0.95, 1.0, 0.8)
             lg.polygon("fill", f.x - 18, f.y - f.h, f.x + 18, f.y - f.h, f.x, f.y - f.h - 10)
+        end
+        if f.activeBeam then
+            local b = f.activeBeam
+            local bc = b.color or { 1.0, 0.35, 0.35 }
+            lg.setLineWidth(b.width or 3)
+            lg.setColor(bc[1], bc[2], bc[3], 0.9)
+            lg.line(b.x1, b.y1, b.x2, b.y2)
+            lg.setLineWidth(1)
+        end
+        if f.detonateTimer and f.detonateTimer > 0 then
+            local armFrac = math.max(0, math.min(1, 1.0 - (f.detonateTimer / math.max(0.05, Constants.BOMBER_PROBE_FUSE))))
+            lg.setColor(1.0, 0.25, 0.16, 0.75)
+            lg.setLineWidth(2)
+            lg.circle("line", f.x, f.y - f.h * 0.5, Constants.BOMBER_PROBE_BLAST_RADIUS * armFrac)
+            lg.setLineWidth(1)
         end
         lg.setColor(col[1], col[2], col[3], 1)
         if f.flying then
@@ -2392,9 +3305,10 @@ function NNTrainer.drawWatchLab(lab)
     end
 
     local function morphTag(f)
+        if f.aiBehavior == "flying_bomber" or f.kind == "bomber_probe" then return "BOMBER" end
         if f.flying then return "PROBE" end
         if f.aiBehavior == "melee_leap" then return "STALKER" end
-        return (f.weapon and f.weapon.sub == "laser") and "LASER" or "GUN"
+        return string.upper((f.weapon and f.weapon.sub) or "GUN")
     end
     local oBase = lab.opt.stage == 1 and "BOT1" or ((lab.opt.stage == 2 or not lab.oppNN) and "BOT2" or "PFSP")
     drawFighter(lab.agent, { 1.0, 0.36, 0.28 }, "NN [" .. morphTag(lab.agent) .. "]")

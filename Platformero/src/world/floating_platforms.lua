@@ -68,7 +68,9 @@ function FloatingPlatforms.resolveBody(world, body, dt, dropThroughPlatforms, ju
         local plat = plats[i]
         local dx = math.abs(WorldGrid.shortestHorizontalDistance(body.x, plat.x, world))
         if dx <= (plat.w * 0.5 + halfW - 4) then
-            if (body.vy or 0) >= (plat.vy or 0) - Constants.FLOAT_PLAT_LAND_TOLERANCE_VY and prevBottom <= plat.y + Constants.FLOAT_PLAT_SNAP_ABOVE and body.y >= plat.y - 2 and body.y <= plat.y + plat.h + Constants.FLOAT_PLAT_SNAP_BELOW then
+            local liftingOff = (body.tether and (body.tether.reelSpeed or 0) > 0) or (body.jetpacking == true)
+            local landTol = liftingOff and 0 or Constants.FLOAT_PLAT_LAND_TOLERANCE_VY
+            if (body.vy or 0) >= (plat.vy or 0) - landTol and prevBottom <= plat.y + Constants.FLOAT_PLAT_SNAP_ABOVE and body.y >= plat.y - 2 and body.y <= plat.y + plat.h + Constants.FLOAT_PLAT_SNAP_BELOW then
                 local pMass = math.max(1, plat.mass)
                 local relVy = (body.vy or 0) - (plat.vy or 0)
                 local jv = body.jumpVel or 0
@@ -114,7 +116,7 @@ function FloatingPlatforms.drawAll(world, cameraX, cameraY, screenWidth, screenH
     local plats = world.floatingPlatforms
     for i = 1, #plats do
         local plat = plats[i]
-        local sx = WorldGrid.shortestHorizontalDistance(plat.x, centerX) + halfW
+        local sx = WorldGrid.shortestHorizontalDistance(plat.x, centerX, world) + halfW
         local sy = plat.y - cameraY
         if sx > -plat.w and sx < screenWidth + plat.w and sy > -64 and sy < screenHeight + 64 then
             local left = sx - plat.w * 0.5

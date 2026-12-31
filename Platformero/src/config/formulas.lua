@@ -1,8 +1,8 @@
 -- =============================================================================
 -- CANONICAL PURE PHYSICS & BALANCE FORMULAS (src/config/formulas.lua)
 -- Single source of truth for all pure mathematical equations in Platformero.
--- All constants come from src/config/constants.lua (generated at build time
--- from Platformero_Constants.xlsx via tools/import_constants.py).
+-- All constants come from src/config/constants.lua (pure-Lua single source of
+-- truth; zero build step).
 -- Stateful simulation loops remain in src/world/ and src/entities/.
 -- =============================================================================
 
@@ -18,9 +18,9 @@ local MIN_MASS = 0.1
 -- -----------------------------------------------------------------------------
 
 -- Exponential attribute multiplier from invested stat points:
---   M(p) = ATTRIBUTE_STEP^p = 2^(p / 10)  (doubles every 10 points).
+--   M(p) = ATTRIBUTE_STEP^p = 2^(p / 10)  (doubles every 10 points; negative points scale smoothly < 1).
 function Formulas.attributeMultiplier(points)
-    return math.pow(Constants.ATTRIBUTE_STEP, math.max(0, points or 0))
+    return math.pow(Constants.ATTRIBUTE_STEP, points or 0)
 end
 
 -- Effective Vitality attribute from invested Vitality points:
@@ -108,7 +108,7 @@ end
 --   projMass = baseProjMass * 2^(level / 10)  [kg].
 --   Because both shot KE and projMass scale by 2^(level/10), muzzle speed v0 = sqrt(2*KE/m) stays constant across all levels.
 function Formulas.weaponProjectileMass(baseProjMass, level)
-    return math.max(MIN_MASS, baseProjMass or Constants.BALLISTIC_MASS) * math.pow(2, math.max(0, level or 0) / 10)
+    return math.max(MIN_MASS, baseProjMass or Constants.BALLISTIC_MASS) * math.pow(2, (level or 0) / 10)
 end
 
 function Formulas.muzzleSpeed(muzzleKE, projMass)
@@ -297,10 +297,10 @@ end
 -- 5. Progression, Gear Rating & Pareto Loot
 -- -----------------------------------------------------------------------------
 
--- Continuous Gear Rating from integer Gear Level L:
+-- Continuous Gear Rating from integer Gear Level L (supports negative levels for weak enemies):
 --   P_item(L) = ATTRIBUTE_STEP^(L - 1) = 2^((L - 1) / 10).
 function Formulas.gearRatingFromLevel(level)
-    return math.pow(Constants.ATTRIBUTE_STEP, math.max(0, (level or 1) - 1))
+    return math.pow(Constants.ATTRIBUTE_STEP, (level or 1) - 1)
 end
 
 -- Inverse conversion from Gear Rating to highest integer Gear Level (floored so drops never exceed budget):

@@ -21,8 +21,9 @@ end
 local function isTwoHandedWeapon(weapon)
     if not weapon then return false end
     local sub = weapon.sub
-    return sub == "gun" or sub == "laser" or sub == "rifle" or sub == "scatter" or sub == "railgun"
-        or sub == "launcher"
+    return sub == "gun" or sub == "plasma" or sub == "laser" or sub == "laser_beam"
+        or sub == "ricochet" or sub == "grenade" or sub == "rocket" or sub == "homing" or sub == "mine"
+        or sub == "rifle" or sub == "scatter" or sub == "railgun" or sub == "launcher"
 end
 
 -- Analytical 2-bone IK solver (law of cosines).
@@ -220,9 +221,12 @@ function SkeletonRig.solveWeaponBones(weapon, socket, scale)
     local elemCol = (weapon and weapon.elemColor) or { 0.35, 0.90, 1.0 }
 
     if kind == "ranged" then
-        local barrelLen = (sub == "laser" and 26 or (sub == "railgun" and 28 or (sub == "pistol" and 13 or 20))) * s
-        local stockLen = (sub == "pistol") and 0 or (8 * s)
-        local thick = (sub == "laser" and 3.4 or (sub == "launcher" and 5.5 or 3.8)) * s
+        local barrelLen = ((sub == "laser_beam" or sub == "rocket" or sub == "homing") and 27
+            or ((sub == "laser" or sub == "plasma") and 24
+            or (sub == "railgun" and 28 or (sub == "pistol" and 13 or 20)))) * s
+        local stockLen = (sub == "pistol" or sub == "mine") and 0 or (8 * s)
+        local thick = ((sub == "grenade" or sub == "rocket" or sub == "homing" or sub == "launcher") and 5.6
+            or ((sub == "laser" or sub == "plasma" or sub == "laser_beam") and 3.4 or 3.8)) * s
         return {
             kind = "ranged",
             sub = sub,
@@ -295,13 +299,16 @@ function SkeletonRig.solveQuadruped(enemy)
     }
 end
 
--- Articulated Flying Drone gyro-rig.
+-- Articulated Flying Drone gyro-rig (tilts with real thruster vector and dims rotors when unpowered).
 function SkeletonRig.solveDrone(enemy)
     local x, y = enemy.x or 0, enemy.y or 0
     local facing = (enemy.facing == -1) and -1 or 1
     local t = enemy.animTime or 0
-    local tilt = clamp((enemy.vx or 0) / 300, -0.35, 0.35)
-    local cx, cy = x, y - 12 + math.sin(t * 2.2) * 2.5
+    local tx = enemy.thrustX or 0
+    local ty = enemy.thrustY or 0
+    local thrustMag = math.sqrt(tx * tx + ty * ty)
+    local tilt = (thrustMag > 0.01) and clamp(tx * 1.4, -0.42, 0.42) or clamp((enemy.vx or 0) / 300, -0.35, 0.35)
+    local cx, cy = x, y - 12 + (thrustMag > 0.05 and (math.sin(t * 2.2) * 2.0) or 0)
     local aim = enemy.aimAngle or (facing == 1 and 0 or math.pi)
 
     local cosT, sinT = math.cos(tilt), math.sin(tilt)
@@ -316,7 +323,9 @@ function SkeletonRig.solveDrone(enemy)
         wingLeft = { x1 = cx - cosT * 8, y1 = cy - sinT * 8, x2 = leftPodX, y2 = leftPodY },
         wingRight = { x1 = cx + cosT * 8, y1 = cy + sinT * 8, x2 = rightPodX, y2 = rightPodY },
         antenna = { x1 = cx, y1 = cy - 8, x2 = cx - facing * 4, y2 = cy - 17 },
-        spin = t * 14,
+        spin = t * (thrustMag > 0.05 and 14 or 3),
+        thrustMag = thrustMag,
+        thrustX = tx,
     }
 end
 

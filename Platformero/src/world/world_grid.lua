@@ -48,6 +48,9 @@ function WorldGrid.getTile(world, tileX, tileY)
     if tileY >= world.H then
         return Tiles.ID.ROCK
     end
+    if world.noWrap and (tileX < 0 or tileX >= world.W) then
+        return Tiles.ID.ROCK
+    end
     local wrappedX = tileX % world.W
     return world.tiles[tileY * world.W + wrappedX]
 end
@@ -56,12 +59,24 @@ function WorldGrid.setTile(world, tileX, tileY, tileId)
     if tileY < 0 or tileY >= world.H then
         return
     end
+    if world.noWrap and (tileX < 0 or tileX >= world.W) then
+        return
+    end
     local wrappedX = tileX % world.W
-    world.tiles[tileY * world.W + wrappedX] = tileId
+    local idx = tileY * world.W + wrappedX
+    local oldId = world.tiles[idx]
+    world.tiles[idx] = tileId
+    if oldId == Tiles.ID.GRAV_PULL_WALL or oldId == Tiles.ID.GRAV_PUSH_WALL
+        or tileId == Tiles.ID.GRAV_PULL_WALL or tileId == Tiles.ID.GRAV_PUSH_WALL then
+        world._gravWallGroups = nil
+    end
 end
 
 function WorldGrid.getBackground(world, tileX, tileY)
     if tileY < 0 or tileY >= world.H then
+        return 0
+    end
+    if world.noWrap and (tileX < 0 or tileX >= world.W) then
         return 0
     end
     local wrappedX = tileX % world.W
@@ -70,6 +85,9 @@ end
 
 function WorldGrid.setBackground(world, tileX, tileY, bgValue)
     if tileY < 0 or tileY >= world.H then
+        return
+    end
+    if world.noWrap and (tileX < 0 or tileX >= world.W) then
         return
     end
     local wrappedX = tileX % world.W

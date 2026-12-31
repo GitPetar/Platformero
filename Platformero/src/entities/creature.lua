@@ -26,9 +26,14 @@ local Physics = require("src.world.physics")
 local Creature = {}
 Creature.__index = Creature
 
--- Exact exponential per-level attribute multiplier: 2^(points / 10).
+-- Exact exponential per-level attribute multiplier: 2^(points / 10) (negative points scale smoothly < 1).
 function Creature.attributeMultiplier(points)
-    return math.pow(Constants.ATTRIBUTE_STEP, math.max(0, points or 0))
+    return math.pow(Constants.ATTRIBUTE_STEP, points or 0)
+end
+
+-- Display-safe tooltip/nameplate level: true negative levels show as Lv.0.
+function Creature.displayLevel(level)
+    return math.max(0, math.floor(level or 1))
 end
 
 -- Exact Armor Rating formula (naked + equipped armor mass ONLY; NEVER non-armor gear or backpack):
@@ -87,7 +92,7 @@ function Creature.new(spec, mt)
         h = spec.h or Constants.HUMANOID_STANDING_HEIGHT,
         facing = spec.facing or 1,
 
-        level = math.max(1, spec.level or 1),
+        level = (spec.level ~= nil) and math.floor(spec.level) or 1,
         stats = spec.stats or { vit = 0, str = 0, bat = 0, acc = 0 },
         isPlayer = spec.isPlayer and true or false,
         hasGear = spec.hasGear and true or false,
@@ -100,7 +105,7 @@ function Creature.new(spec, mt)
         baseHP = spec.baseHP or Constants.HP_BASE,
         baseEnergy = spec.baseEnergy or Constants.CHARGE_BASE,
         baseWalkSpeed = spec.baseWalkSpeed or Constants.WALK_SPEED_BASE,
-        baseJumpSpeed = spec.baseJumpSpeed or Constants.JUMP_SPEED_BASE,
+        baseJumpSpeed = (spec.baseJumpSpeed ~= nil) and spec.baseJumpSpeed or Constants.JUMP_SPEED_BASE,
         groundAccelMult = spec.groundAccelMult or 1.0,
         baseAttackEnergy = spec.baseAttackEnergy or (Constants.CHARGE_BASE / Constants.AVERAGE_FIGHT_DURATION),
         baseAttackInterval = spec.baseAttackInterval or Constants.TARGET_HIT_INTERVAL,
@@ -167,7 +172,8 @@ function Creature:recalculateStats(weapon, armor, backpackMass, extraNonArmorEqu
     local profile = self:computeGearOrInnateStats(weapon, armor, batMult)
 
     local nakedMass = math.max(0.1, self.baseMass or Constants.MASS_BASE)
-    local nakedPlusArmorMass = math.max(nakedMass, profile.nakedPlusArmorMass or profile.mass or nakedMass)
+    local nakedPlusArmorMass = math.max(0.1, profile.nakedPlusArmorMass or profile.mass or nakedMass)
+    local effectiveNakedMass = math.min(nakedMass, nakedPlusArmorMass)
     local nonArmorEquipmentMass = math.max(0, profile.nonArmorEquipmentMass or 0) + math.max(0, extraNonArmorEquipmentMass or 0)
     local carryBackpackMass = math.max(0, backpackMass or 0)
     local totalPhysicsMass = nakedPlusArmorMass + nonArmorEquipmentMass + carryBackpackMass
@@ -175,11 +181,12 @@ function Creature:recalculateStats(weapon, armor, backpackMass, extraNonArmorEqu
     local penetration = math.max(1e-9, profile.penetration or Constants.PENETRATION_BASE)
 
     -- 1. Energy-derived movement & jump velocity (v = sqrt(2 * Energy / totalPhysicsMass), zero floors)
-    local baseMoveEnergy = 0.5 * nakedMass * self.baseWalkSpeed * self.baseWalkSpeed
-    local baseJumpEnergy = 0.5 * nakedMass * self.baseJumpSpeed * self.baseJumpSpeed
+    -- Using effectiveNakedMass keeps negative-level creatures from accelerating as their biological mass shrinks.
+    local baseMoveEnergy = 0.5 * effectiveNakedMass * self.baseWalkSpeed * self.baseWalkSpeed
+    local baseJumpEnergy = 0.5 * effectiveNakedMass * self.baseJumpSpeed * self.baseJumpSpeed
     local walkSpeed = math.sqrt((2 * baseMoveEnergy * strMult) / totalPhysicsMass)
     local jumpSpeed = math.sqrt((2 * baseJumpEnergy * strMult) / totalPhysicsMass)
-    local motorMassRatio = (nakedMass * math.sqrt(strMult)) / totalPhysicsMass
+    local motorMassRatio = (effectiveNakedMass * math.sqrt(strMult)) / totalPhysicsMass
 
     -- 2. Vitals, Charge & Continuous ChargeRegen = maxEnergy * CHARGE_REGEN_RATIO_PER_SEC
     local maxHP = (self.baseHP + (profile.bonusHP or 0)) * vitMult
@@ -214,7 +221,7 @@ function Creature:recalculateStats(weapon, armor, backpackMass, extraNonArmorEqu
     self.armorMassForAR = nakedPlusArmorMass
     self.nonArmorEquipmentMass = nonArmorEquipmentMass
     self.backpackMass = carryBackpackMass
-    self.massCushion = nakedMass / totalPhysicsMass
+    self.massCushion = effectiveNakedMass / totalPhysicsMass
     self.armorQuality = armorQuality
     self.armorRating = ar
     self.defense = ar
@@ -344,11 +351,16 @@ function Creature:takeDamage(rawDamage, incomingPenetration, knockX, knockY, pro
     return finalDamage, kbSpeed
 end
 
--- Non-overhead collision bracing cushion speed (px/s): creatures brace with legs/arms
+-- Non-overhead collision bracing cushion speed (px/s): legged creatures brace with legs/arms
 -- against floors, walls, and side rams up to jumpVel * SAFE_LANDING_JUMP_MULT.
+-- Flying/non-jumping creatures (e.g. Probes) have ZERO jump collision cushioning.
 -- Overhead impacts (ceilings and being stomped on the head) pass safeSpeed = 0 (un-cushioned).
 function Creature:getCollisionCushionSpeed()
-    return (self.jumpVel or Constants.JUMP_SPEED_BASE) * Constants.SAFE_LANDING_JUMP_MULT
+    if self.flying or (self.tags and self.tags.canJump == false) then
+        return 0
+    end
+    local jv = (self.jumpVel ~= nil) and self.jumpVel or Constants.JUMP_SPEED_BASE
+    return math.max(0, jv) * Constants.SAFE_LANDING_JUMP_MULT
 end
 
 -- Unified kinetic collision damage mitigation using Damage(final) = Damage / AR.
@@ -436,11 +448,16 @@ function GearedCreature:computeGearOrInnateStats(weapon, armor, _batMult)
     local attackEnergy = activeWpn and (activeWpn.energy or self.baseAttackEnergy) or self.baseAttackEnergy
     local shotEnergy = attackEnergy * (Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE)
 
+    local innateScale = ((self.level or 1) < 0) and math.pow(2, self.level / 10) or 1.0
+    local nakedPlusArmorMass = activeArm and (self.baseMass + equippedArmorMass) or (self.baseMass * innateScale)
+    local armorQuality = activeArm and math.max(1e-6, Constants.ARMOR_QUALITY_BASE + armorQualityBonus) or (Constants.ARMOR_QUALITY_BASE * innateScale)
+    local penetration = activeWpn and math.max(1e-6, Constants.PENETRATION_BASE + weaponPenBonus) or (Constants.PENETRATION_BASE * innateScale)
+
     return {
-        nakedPlusArmorMass = self.baseMass + equippedArmorMass,
+        nakedPlusArmorMass = nakedPlusArmorMass,
         nonArmorEquipmentMass = nonArmorEquipmentMass,
-        armorQuality = Constants.ARMOR_QUALITY_BASE + armorQualityBonus,
-        penetration = Constants.PENETRATION_BASE + weaponPenBonus,
+        armorQuality = armorQuality,
+        penetration = penetration,
         bonusHP = activeArm and (activeArm.maxHP or 0) or 0,
         bonusEnergy = activeArm and (activeArm.maxEnergy or 0) or 0,
         attackInterval = attackInterval,

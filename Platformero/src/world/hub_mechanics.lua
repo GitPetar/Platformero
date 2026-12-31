@@ -31,13 +31,11 @@ function HubMechanics.findNearestElevatorStop(elevator, playerY)
     return bestIndex, bestDistance
 end
 
-function HubMechanics.update(world, player, dt)
-    if not world or not world.isHub then
+function HubMechanics.updateDoors(world, dt)
+    if not world or not world.doors or #world.doors == 0 then
         return
     end
-
-    -- Animate sliding doors smoothly
-    for _, door in ipairs(world.doors or {}) do
+    for _, door in ipairs(world.doors) do
         local targetAnim = door.open and 1 or 0
         local currentAnim = door.anim or 0
         if math.abs(targetAnim - currentAnim) > 0.001 then
@@ -47,8 +45,18 @@ function HubMechanics.update(world, player, dt)
             door.anim = targetAnim
         end
     end
+end
 
-    -- Move the Turbolift elevator and carry the player with it
+function HubMechanics.update(world, playerOrPlayers, dt)
+    if not world then
+        return
+    end
+    HubMechanics.updateDoors(world, dt)
+    if not world.isHub then
+        return
+    end
+
+    -- Move the Turbolift elevator and carry any standing players with it
     local elevator = world.elevator
     if not elevator then
         return
@@ -64,13 +72,25 @@ function HubMechanics.update(world, player, dt)
             elevator.y = math.max(targetY, elevator.y - step)
         end
 
-        if player then
-            local onPlatformX = math.abs(WorldGrid.shortestHorizontalDistance(player.x, elevator.x)) <= (elevator.w + player.w) * 0.5 - 2
-            local onPlatformY = math.abs(player.y - previousY) <= 6
-            if onPlatformX and onPlatformY and player.vy >= -10 and (player.dropTimer or 0) <= 0 then
-                player.y = elevator.y
-                player.vy = 0
-                player.onGround = true
+        local function carryPlayer(p)
+            if not p then return end
+            local onPlatformX = math.abs(WorldGrid.shortestHorizontalDistance(p.x, elevator.x, world)) <= (elevator.w + (p.w or 24)) * 0.5 - 2
+            local onPlatformY = math.abs(p.y - previousY) <= 6
+            if onPlatformX and onPlatformY and (p.vy or 0) >= -10 and (p.dropTimer or 0) <= 0 then
+                p.y = elevator.y
+                p.vy = 0
+                p.onGround = true
+            end
+        end
+
+        if type(playerOrPlayers) == "table" then
+            if playerOrPlayers.x ~= nil then
+                carryPlayer(playerOrPlayers)
+            else
+                for i = 1, #playerOrPlayers do
+                    local entry = playerOrPlayers[i]
+                    carryPlayer(entry and (entry.player or entry) or nil)
+                end
             end
         end
     end

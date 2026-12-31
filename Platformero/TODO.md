@@ -1,5 +1,113 @@
 # TODO
 
+## Active Roadmap — Weapons, Explosives & Physics Arsenal
+- **Pass 1 (`v0.30.0`) — Physical Blast Engine, Continuous Laser & 8-Weapon Arsenal [DONE]**:
+  - [x] Physical Blast Wave engine (`src/entities/explosions.lua`): strict 1:1 energy split, radial falloff, solid-wall LOS occlusion, self-damage ON (with rocket-jump impulse), allies protected, `BRITTLE_ROCK` shatter, floating platform/loot impulse, chain-reaction warhead detonation.
+  - [x] Rename legacy 0G bolt `"laser"` → `"plasma"` (`Plasma Blaster`) with automatic save migration & `forcedSub` alias.
+  - [x] Continuous Beam Laser (`laser_beam`), Ricochet Disk Launcher (`ricochet`), Grenade Launcher (`grenade`), Rocket Launcher (`rocket`), Homing Missile Launcher (`homing`), Mine Layer (`mine`).
+  - [x] Physics-tradeoff randomization matrix (`focusRoll`, `bounceRoll`, `fuseRoll`, `blastRadiusRoll`, `propellantRoll`, `triggerRoll`) + rendering, HUD & weapon rig support.
+- **Pass 2 (`v0.30.1`) — Bomber Probe, AI Weapon Safety, Tutorial Weapon Rack & Updated AI Training Regime [DONE]**:
+  - [x] Living Bomb (`bomber_probe` 100% Newtonian Probe variant that detonates on death or `0.45 s` proximity arm-fuse, `damageAll = true` chain reactions, `_detonated` guard).
+  - [x] Full Raider/Guard AI parity for all 8 weapons (`PlayerCombat.updateContinuousBeam` + `fireWeaponForCreature`) with `AIController.isWeaponUnsafeClose` retreat.
+  - [x] Interactive `[E]` Weapon Test Racks (all 8 archetypes) & `bomber_probe` encounter in Tutorial Playground.
+  - [x] Updated Neural AI training regime (`120`-in / `14,596`-param Net2Net schema, all 8 weapons, Newtonian Probe fuel/refueling, `bomber_probe` across DAgger/ES/PFSP/Watch Lab, self-damage excluded from `damageDealt`).
+
+## Completed (v0.30.6) — Complete Tutorial Redesign: 7-Stage Playable Prologue ("Proving Grounds")
+- [x] **7-Stage Proving Grounds Generator & UI Style (`src/world/tutorial_mission_generator.lua`, `src/ui/ui_style.lua`, `src/entities/world_objects_renderer.lua`, `src/world/world_renderer.lua`, `src/world/hub_mechanics.lua`, `src/entities/world_simulator.lua`)**: Handcrafted bounded linear prologue (Crash Site → Firing Tunnel → Kinetic Courtyard → Overgrown Cliff & Canopy → Suit Calibration & Arsenal Bay → Sky Spire → Frontier Outpost) with smoking crashed Escape Pod, 4 animated sliding Bulkhead Doors, 5 glowing reward pedestals, optional 8-weapon bay rack, allied Guard + 4 `Lv.0` hostiles, Boss Vault, and Extraction Portal.
+- [x] **Gradual Controller, Diegetic World Cues & Separation from Sandbox (`src/game/tutorial.lua`, `src/game/session.lua`, `src/game/interactions.lua`, `src/ui/ui_planet_hud.lua`, `src/ui/ui_screens.lua`, `main.lua`)**: Starts empty-handed, unlocks 1 system per stage with real rewards & Graduate Bonus (`+150 px`, `+1` stim), proximity-faded world keycaps, animated Stage 4 grapple arc, single frosted-glass top-center stage pill with progress dots, cinematic stage fades, quiet Sandbox (`Physics Sandbox & Shooting Range`), and minimal 4-step Campaign Wayfinder.
+- [x] **Playthrough Tests & Verification (`smoke_and_tests.lua`)**: Rewrote `#60` (`runV306Tests`) for full Stage 1→7 playthrough, added Proving Grounds frame to `--smoke-render`, passed `--test` (`SHA_MATCH=True`), `--smoke-render`, `62` assets intact, `0` bad constants/gravity overrides, and synced all 5 docs.
+
+## Completed (v0.30.5) — Code Sweep, Playability Bugfixes & Interactive First-Time Tutorial / Onboarding
+- [x] **Code Sweep & Playability Fixes (`game_state.lua`, `item_factory.lua`, `interactions.lua`, `ui_planet_hud.lua`, `ui_cargo_panel.lua`, `ui_star_map.lua`, `ui_screens.lua`, `hub_generator.lua`, `test_arena_generator.lua`, `world_objects_renderer.lua`, `main.lua`)**: Preserved randomized gear rolls (`weightRoll`, `drawRoll`, `projMassRoll`) & `LASER_BEAM_EFFICIENCY` in `normalizeLoaded`, fixed Weapon Rack to target `player.activeSlot`, fixed HUD control hints/dynamic keybinds/3-button grapple badge, removed stale `"Reclamation"` UI/sign text, replaced hardcoded `34` camera offsets, and disabled sandbox Save (`F5` & Pause).
+- [x] **Interactive Onboarding (`src/game/tutorial.lua`, `session.lua`, `ui_screens.lua`, `ui_star_map.lua`, `main.lua`)**: Stranger-first Title Screen (`Play Tutorial (Boot Camp — Recommended)`), 6-step interactive Boot Camp + Graduation Launch, 5-step Campaign First-Run Guide (`state.campaignGuideStep`, auto-skipped for veteran saves), world beacons & off-screen edge arrows, pulsing Verdant Prime `START HERE` marker, and `[F1]` Quick-Controls Help Card.
+- [x] **Tests, Doc De-Bloating & Verification (`smoke_and_tests.lua`, `formulas.md`, `TODO.md`)**: Added `#60` (`runV305Tests`), de-bloated `formulas.md` into a zero-contradiction `v0.30.5` spec, passed `--test` (`SHA_MATCH=True`), `--smoke-render`, `62` assets intact, `0` bad constants/gravity overrides, `0` stale `Reclamation` strings, and synced all 5 docs.
+
+## Completed (v0.30.4) — 3v3 Battlefield Weapon Balance & Squad Training
+- [x] **Battlefield Physics Fixes (`projectiles.lua`, `player_combat.lua`, `ai_controller.lua`, `creature_ai.lua`, `guard_ai.lua`, `nn_trainer.lua`)**: Friendly-safe warhead interception (`Factions.canDamage` + owner armed mine), gyro-stabilized rockets/homing (`ROCKET_GYRO_LIFT_RATIO = 0.65` + proportional steering), flying mine direct-hit detonation, and muzzle wall-clearance checks in `isWeaponUnsafeClose`.
+- [x] **4-Pass 3v3 Battlefield Balance Calibration (`constants.lua`, `items_data.lua`, `item_factory.lua`)**: Compressed 672-battle mirrored 3v3 winrates from `16.7%–83.9%` → `39.9%–63.1%` (Classic) and `23.2%–83.3%` → `38.1%–61.3%` (Neural) while keeping baseline `gun` locked.
+- [x] **3v3 Squad Training (`nn_trainer.lua`)**: Enabled `allowSquads` (~33% of standard episodes in `runGeneration` & `runDistillation`).
+- [x] **Tests & Verification (`smoke_and_tests.lua`)**: Updated `#55(5)`, `#58(1)`, `#23b`, added `#59`, passed `--test` (`SHA_MATCH=True`), `--smoke-render`, `62` assets intact, `0` bad constants/gravity overrides, and synced all 5 docs.
+
+## Completed (v0.30.3) — Upgraded Tutorial Playground, Beam Laser Rebalance & Audio Overhaul
+- [x] **Beam Laser Rebalance & Zero 60 Hz Spam (`constants.lua`, `item_factory.lua`, `player_combat.lua`, `creature_ai.lua`, `guard_ai.lua`, `world_simulator.lua`, `nn_trainer.lua`)**: Applied `LASER_BEAM_EFFICIENCY = 0.65`, `LASER_BEAM_ATTENUATION = 0.0042 /px`, `0.30 s` thermal spool-up (`50% -> 100%`), `20%` Charge overheat lockout, `clearContinuousBeam`, and throttled `0.12 s` aggregated popups/audio/sparks.
+- [x] **Audio Overhaul (`constants.lua`, `sounds.lua`, `asset_loader.lua`)**: Attenuated `MUSIC_VOLUME = 0.16`, `SFX_VOLUME = 0.35`, `0.18 * gain` synth scale; added `laser`, `beam`, `target_hit`, `warp`, `death`; added `SFX_MIN_INTERVAL` throttling in `AssetLoader.playSound`.
+- [x] **Upgraded 9-Zone Tutorial Playground & Shooting Targets (`test_arena_generator.lua`, `enemy_spawner.lua`, `creature_ai.lua`, `loot_and_chests.lua`, `interactions.lua`, `world_objects_renderer.lua`, `ui_planet_hud.lua`)**: Added Zone 9 Live DPS Shooting Range (stationary, armored `Lv.6`, moving rail, AoE cluster), 5 respawnable `Lv.2` Zone 8 enemies (`4.0 s`), auto-restoring `BRITTLE_ROCK` (`8.0 s`), Respawn/Guard consoles, and quick-warp portals (`Spawn <-> Range`).
+- [x] **Tests & Verification (`smoke_and_tests.lua`)**: Added `#58`, passed `--test` (`SHA_MATCH=True`), `--smoke-render`, `62` assets intact, `0` bad constants/gravity overrides, and synced all 5 docs.
+
+## Completed (v0.30.2) — Code Sweep & Role-Specialized AI Training (Guard & Kamikaze Probe)
+- [x] **Code Sweep & Deduplication (`main.lua`, `creature_ai.lua`, `guard_ai.lua`, `nn_trainer.lua`, `smoke_and_tests.lua`)**: Removed unused requires (`NNEngine`, `Factions`, `Formulas`, `CreatureMod`), extracted shared `NNTrainer.resolveCampaignStep`, fixed `AIPerception.solveAimAngle(..., world)`, updated stale comments/banners, and wrapped `#52f..#57` in `pcall` restoring `ai_brain_v2.bin` bit-for-bit.
+- [x] **Guard Ally-Defense Priority (`constants.lua`, `nn_sensors.lua`, `ai_controller.lua`, `guard_ai.lua`, `nn_trainer.lua`)**: Implemented `Allies Alive > Stay Alive > Kill Enemies` across sensors (`nearAlly` ahead of `leashPost`, `ctx.players`), classic AI (`AIController.findEndangeredAlly` + `<= 40% HP` retreat), multi-unit arenas, DAgger `focusTarget` supervision, and exact lexicographic rewards.
+- [x] **Kamikaze Probe Priority (`constants.lua`, `ai_controller.lua`, `creature_ai.lua`, `nn_trainer.lua`)**: Implemented `Max Enemy Dmg, Min Ally Dmg` via `AIController.computeBomberDiveGoal` (cluster centroid + lateral ally avoidance + voluntary fuse hold unless critically wounded), friendly-fire/wasted-death penalties, and zero death penalty on productive detonations.
+- [x] **Trained & Verified (`ai_brain_v2.bin`)**: Phase 1 DAgger (`45` epochs: `valFit -182.2 -> +47.1`, aim `0.92 -> 0.01`) + Phase 2 Anchored ES (`20` gens: Step A peak `+55.0` / `ICE/MAG [Guard]: +372(46%)`, gate kept `valFit=+29.0`, `valDmg=32%`, `valWin=19%`, `score=+156.5`). Added `#57`, passed `--test` (SHA256 match `True`), `--smoke-render`, `62` assets intact, and synced all 5 docs.
+
+## Active Roadmap — MMORPG Bones & Self-Hosted Multiplayer
+- **Milestone 1 (`v0.29.0`) — MMO Economy, Social PvP & Unified Multi-Zone Server Core [DONE]**:
+  - [x] Full-loot physical death (drop all equipped/backpack/stims, auto-equip zero-value physical starter kit, remove Reclamation/Impound completely; keep virtual pixels/debt & Hospital bill).
+  - [x] Hub-localized physical Banks (`src/items/hub_bank.lua`) + paid inter-Hub item transfers (LY × bulk fee).
+  - [x] Persistent MMO zones (physical shared loot & chests, enemy/chest respawn timers, tile delta logging, WoW-style tag/party XP & virtual pixel credit, physical `xp_orb` drops on non-player kills).
+  - [x] Social Full-Loot PvP factions (PvP enabled everywhere by default; Party / Guild / Friends auto-disable friendly fire & body collision; `wantedLevel` & `grappleTargetMode` hooks).
+  - [x] Multi-player simulation refactor (`ctx.players` everywhere) + `PlayerStore`, multi-zone `WorldManager` (lazy-load + hibernate + spatial interest query), and fixed `60 Hz` `ServerCore`.
+- **Milestone 2 (Next) — Live ENet UDP Networking (Host+Play, Direct IP/LAN Join & Headless `--server`)**:
+  - [ ] Versioned `src/net/protocol.lua` (sequenced input frames, reliable RPCs, `25 Hz` spatial interest-managed snapshots + tile deltas).
+  - [ ] `src/net/server_net.lua` & `src/net/client_net.lua` on LÖVE built-in `enet` with Character Name + auto-generated client secret token + optional server join password.
+  - [ ] Title Screen `Host Game` / `Join Server` UI, headless `love . --server` mode, remote player interpolation, and basic Party/Friend/Guild controls.
+- **Milestone 3 (Future MMO Polish & Systems)**:
+  - [ ] Client-side movement prediction + server reconciliation (using Milestone 2 input sequence hooks).
+  - [ ] NPC crime witnessing, Wanted level, and Guard law enforcement (including Hub Guards).
+  - [ ] Timed-out dropped loot policy (using `spawnedAt` timestamp on drops).
+  - [ ] Grappling hook ally/enemy target toggle (`grappleTargetMode`).
+  - [ ] "Beam to Friend" / Party Ship travel convenience.
+
+## Completed (v0.29.1) — 100% Newtonian Probes & Physics-Integrity Guards
+- [x] **Newtonian Thrusters, Gravity ON & Independent Fuel (`constants.lua`, `enemy_spawner.lua`, `ai_controller.lua`, `creature_ai.lua`, `nn_trainer.lua`)**: Enabled `gravityScale = 1.0`, removed all `gravityOverride = 0` AI shortcuts, replaced velocity snapping with circularly-capped `Physics.addForce` thrusters, and added fixed stat-independent `FLY_FUEL_MAX = 10.0` fuel tank with thrust-proportional burn, controlled landing descent, and grounded refueling.
+- [x] **Zero Jump Cushioning & Visuals (`creatures.lua`, `creature.lua`, `skeleton_rig.lua`, `skeleton_renderer.lua`, `world_objects_renderer.lua`)**: Set Probe `jumpSpeedMult = 0`, returned `0` from `getCollisionCushionSpeed()` for flying/non-jumping creatures, tilted chassis & rendered exhaust plumes from real thrust, and added compact fuel bar when below full.
+- [x] **Automated Physics-Integrity Policy Guards & Docs (`smoke_and_tests.lua`, `AGENTS.md`)**: Updated `#52c`, added `#54` (Newtonian Probe suite + `Creatures.LIST` policy guard + static `gravityOverride = 0` scan), added **Physics-First Creature Checklist** to `AGENTS.md`, passed `--test` + `--smoke-render`, verified `ai_brain_v2.bin` & `62` assets intact, and synced all 5 docs.
+
+## Completed (v0.28.6) — True Negative Enemy Levels (Displayed as Lv.0)
+- [x] **Continuous Negative-Level Scaling (`formulas.lua`, `creature.lua`, `item_factory.lua`)**: Removed `math.max(0/1, ...)` level/stat clamps, scaled unarmored negative-level geared creatures via `innateScale = 2^(level/10)`, preserved `speed <= baseWalkSpeed` via `effectiveNakedMass`, and guarded `armorMass >= 0`.
+- [x] **Spawner & Verdant Prime (`enemy_spawner.lua`, `starter_planet_generator.lua`)**: Allowed negative levels in `levelFromTargetPower`, `makeStandardEnemy`, `makeBossEnemy`, `distributeTokens`, and `ensureAffordableWeapon`; set Verdant Prime standard enemies to `Lv.-2` (shown as `Lv.0`) and Starter Vault Guardian to `Lv.1`; kept Landing Guards & player loot `>= Lv.1`.
+- [x] **Lv.0 Tooltips & Verification (`world_objects_renderer.lua`, `ui_planet_hud.lua`, `smoke_and_tests.lua`)**: Added `Creature.displayLevel` and applied it to enemy/guard/boss HUD and item tooltip formatters; updated `#52m`, added `#52o` (banner `v0.28.6`), passed `--test` + `--smoke-render`, confirmed `ai_brain_v2.bin` & `62` assets intact, and updated all 5 docs.
+
+## Completed (v0.28.5) — Grouped Gravity Walls & Zero Bouncy-Wall Grapple Snags
+- [x] **Grouped Gravity Walls (`world_grid.lua`, `physics.lua`)**: 4-way orthogonal BFS groups contiguous `GRAV_PULL_WALL` and separately `GRAV_PUSH_WALL` tiles so each group emits a single centroid-originated field with `sqrt(count)` strength scaling (zero per-tile gravity); `WorldGrid.setTile` invalidates `world._gravWallGroups`.
+- [x] **Zero `BOUNCY_WALL` Grapple Snags (`physics.lua`, `grappling_hook.lua`, `ai_controller.lua`)**: Added `isTileBiteableSolid` / `isPointNearBiteableSolid`, `pivots[i].bouncy` tagging & clean pop on retraction, `onBiteableGround` / `hitBiteableWall` separation, bouncy floor bounce during haul, and biteable-only checks in `checkHookSnag`, `engageBite`, and AI corner snags.
+- [x] **Tests, Verification & Docs (`smoke_and_tests.lua`)**: Added `#52n` (banner `v0.28.5`), passed `--test` + `--smoke-render`, confirmed `ai_brain_v2.bin` & `62` assets intact, and updated all 5 docs.
+
+## Completed (v0.28.4) — Code Sweep, Enemy Level Nerf (-3) & Fixed Starter Planet ("Verdant Prime")
+- [x] **Code Sweep (`game_state.lua`, `lighting_renderer.lua`, `world_renderer.lua`, `main.lua`, `smoke_and_tests.lua`)**: Removed dead weapon `hookMass` migration, hardcoded `-34` flashlight origin & `40` depthFade, dead `alt = false`, and 4 dead `invuln = 0` lines; 74-file static audit clean.
+- [x] **Set Enemies 3 Levels Back (`constants.lua`, `enemy_spawner.lua`)**: Added `Constants.CREATURE_LEVEL_OFFSET = -3` (floored at `Lv.1`) plus `levelOverride` support while keeping `Player == Creature` policy intact.
+- [x] **Fixed Starbound-Inspired Starter Planet (`starter_planet_generator.lua`, `planet_generator.lua`, `galaxy_map.lua`, `ui_star_map.lua`)**: Cell `(1, 0)` always generates byte-identical **Verdant Prime** (`planetSeed = 10001`) using 5 reusable primitives (`composeHeightProfile`, `paintStrata`, `carveNaturalTunnel`, `stampBlueprint`, `scatterClumpedFlora`), 7 sectors, 6 portals, `Lv.1` creatures, and `Lv.4` Starter Vault Guardian.
+- [x] **Tests, Verification & Docs (`smoke_and_tests.lua`)**: Added `#52m` (banner `v0.28.4`), passed `--test` + `--smoke-render`, confirmed `ai_brain_v2.bin` & `62` assets intact, and updated all 5 docs.
+
+## Completed (v0.28.3) — Six Physics, Grapple, Platform, Guard Jetpack, Bombardment & RMB Camera Fixes
+- [x] **Exact Floating-Platform Grapple Offset & Lift-Off (`physics.lua`, `grappling_hook.lua`, `floating_platforms.lua`)**: Added `Physics.getTargetAttachPoint` with `targetOffsetX`/`targetOffsetY` + full AABB bite on floating platforms; set landing tolerance to `0` while winching/jetpacking off a platform.
+- [x] **Tap-`*HOOK` Smooth Retract (`physics.lua`, `grappling_hook.lua`)**: Added `GrapplingHook.beginRetract` + non-snagging `tether.forceRetract` so tapping `*HOOK` unhooks and retracts cleanly around pivots without vanishing or re-biting.
+- [x] **AI Jetpack Throttle & Bombardment Apex (`ai_controller.lua`, `projectiles.lua`, `nn_trainer.lua`)**: Capped AI jetpack climb at `-0.95 * jumpVel` with `35%` braking fuel reserve; kept `grav ~= 0` ballistic shells alive through `< 50 px/s` apexes for offscreen bombardment.
+- [x] **RMB Smooth Cursor Camera Look & Tests (`constants.lua`, `session.lua`, `main.lua`, `smoke_and_tests.lua`)**: Exponential pan/return camera offset on RMB hold/release with aim/player offset parity, added `#52l` (banner `v0.28.3`), passed `--test` + `--smoke-render`, confirmed `ai_brain_v2.bin` & `62` assets intact, and updated all 5 docs.
+
+## Completed (v0.28.2) — Tutorial Playground, Climbable Walls Course & Gun/Aim Fixes
+- [x] **Fix Tutorial Loadout & Branding (`session.lua`, `ui_screens.lua`, `interactions.lua`)**: Unlocked `maxWeaponSlots = 2`, set deterministic `GEAR_RANDOM_ROLL_MEAN` on Gun (`v0 ≈ 1,361 px/s`), Laser (`v0 ≈ 1,291 px/s`), and `"tether"` Longline Tether (`range = 350 px`), and renamed UI/toasts to **Tutorial Playground**.
+- [x] **Exact Shoulder Aiming (`main.lua`)**: Replaced hardcoded `sh * 0.5 - 8` with `computeAimAngle(player, sw, sh)` matching exact standing/crouched shoulder screen Y.
+- [x] **Climbable Walls & Two-Line Tutorial Plaques (`test_arena_generator.lua`, `world_objects_renderer.lua`)**: Added Zone 2 (`x = 41..68`) with 4/6/8-tile walls + overhead ceiling arch, shifted Zones 3–8 (`+28` tiles, `ARENA_RIGHT_X = 193`), and added `sign.subtext` two-line tutorial plaques across all 9 signs.
+- [x] **Tests, Verification & Docs (`smoke_and_tests.lua`)**: Updated banner to `v0.28.2`, expanded `#42`, updated `#52i` to Zone 8 (`x = 176`), passed `--test` + `--smoke-render`, confirmed `ai_brain_v2.bin` & `62` assets intact, and updated all 5 docs.
+
+## Completed (v0.28.1) — Exact 3-Button Grappling Hook Controls (Zero Auto-Reel)
+- [x] **Remove All Auto-Reeling (`physics.lua`)**: Renamed `tether.retracting` → `tether.reelingHook`, replaced open-claw `maxLength` auto-retract with taut two-body radial + stretch-correction constraint, and gated snag-on-haul on `tether.clawOpen`.
+- [x] **Pure 3-Button Player Controls & HUD (`grappling_hook.lua`, `ui_planet_hud.lua`)**: Merged unhooked update into `updateUnhooked`, renamed `engageBiteOrRetract` → `engageBite` (zero auto-reel on `*HOOK` release), bound `*UP` to haul/winch and `*DOWN` to extend-only-when-hooked, and added `[REELING...]` HUD status.
+- [x] **AI Parity & Verification (`ai_controller.lua`, `smoke_and_tests.lua`)**: Migrated AI to `tether.reelingHook` (explicit haul only for passed retract anchors or missed taut hooks), updated `#33` & `#52k` (banner `v0.28.1`), passed `--test` + `--smoke-render` + static audit, and updated all 5 docs.
+
+## Completed (v0.28.0) — Physical Ballistic Grappling Hook, Corner-Wrapping Rope & Space-Only Jump
+- [x] **Persistent Weighted Hook Projectile (`physics.lua`, `constants.lua`, `item_factory.lua`, `game_state.lua`)**: `hookMass`, Newton's 3rd Law recoil, `world.gravity`, drag, tile fields, bounce, friction, zero disappearing on hit, and two-body max-range constraint.
+- [x] **Hold-MMB-for-Bounce / Release-for-Bite & Corner-Wrapping Rope (`physics.lua`, `tiles.lua`, `grappling_hook.lua`)**: Closed claw bounces/slides & passes retract anchors; open claw bites solid walls/ceilings/floors (`BOUNCY_WALL` always bounces) & snags ledges/anchors/platforms/enemies; dynamic convex corner wrapping/unwrapping lets humanoids climb over tall walls.
+- [x] **Space-Only Jump & Shared Rope Rendering (`main.lua`, `grappling_hook.lua`, `world_objects_renderer.lua`, `nn_trainer.lua`)**: `Space` strictly jumps/vaults (even while holding `W`); `W`/`S` strictly reel/extend; ballistic arc preview + `drawTetherPolyline` across Player, Guards, Enemies, and Watch Lab.
+- [x] **AI Wall-Clearance Lob & `v0.28.0` Tests (`ai_controller.lua`, `nav_graph.lua`, `smoke_and_tests.lua`)**: Wall-aware lob angle + wall-top vault; updated `#5`/`#32`/`#33`/`#49b` and added `#52k` (Player & AI climbing a 160 px solid wall); `--test` + `--smoke-render` + static audit passed; all 5 docs updated.
+
+## Completed (v0.27.2) — Comprehensive Codebase Sweep
+- [x] **Bounded `noWrap` `WorldGrid` & `NavGraph` Isolation**: Out-of-bounds `getTile` returns `ROCK`, `getBackground` returns `0`, `setTile`/`setBackground` no-op; `NavGraph` stores `world`/`noWrap` and clamps chunks with zero opposite-wall wrap edges.
+- [x] **Guard & Enemy Weapon-Energy Legality**: Shared `ensureAffordableWeapon` guarantees geared enemies and high-level Landing Guards (`Lv.11..35+`) always spawn with `weapon.energy <= maxEnergy * 0.90`.
+- [x] **Full Combat, Multi-Pellet/Pierce, Fire-Rate & Variable-Gravity Parity**: Seam-wrapped `muzzleX`, `GuardAI` multi-pellet/spread/drag/pierce/blast/`lastAttacker` parity, `CreatureAI` `pierce`/`blast`/`weapon.rate` parity, and `(world and world.gravity) or Constants.GRAVITY` across all combat, aim, jump, and point-physics solvers.
+- [x] **World-Aware Hygiene & Doc Sync**: Threaded `world` through all remaining `WorldGrid` calls across all 73 `.lua` files (`0` missing runtime args), removed dead `NPC_TINTS` and 2 unused locals, fixed stale Excel/drag comments, added test `#52j`, passed `--test` + `--smoke-render`, and refreshed all 5 docs.
+
 ## Completed (v0.27.1) — Edge-of-Screen / Edge-of-Map Enemy Retaliation & Test Arena Zone 7 Fix
 - [x] **Full `1920x1080` AI Sight, Wake & Fire Ranges**: Aligned `AI_CREATURE_DETECT_RANGE`, `GUARD_DETECT_RANGE`, `guardian`/`boss`, `wakeDist`, and fire caps to `Constants.NN_SIGHT_RADIUS` (`~1101.45 px`).
 - [x] **Immediate Long-Range Retaliation & World-Aware Wrap**: Updated `notifyDamagedBy`, `acquireTarget`, `CreatureAI.updateAll` (both rule-based & `[F8]` neural), and `ai_perception.lua` wrap calls so enemies shot from any edge or distance immediately wake, turn, advance, and fire back.
@@ -114,9 +222,6 @@ Design principles:
 - [x] Fixed recoil across all weapons & alts (Newton's Third Law `pellets * m * v * SCALE`, moved firing before `Physics.step`, `recoilLockTimer` + Strength/crouch bracing) and replaced `blink` teleport with physics dash impulse.
 - [x] Added Crouch (`[S]` / `down`: `52 -> 30 px` hitbox, `-34 -> -20 px` shoulder, ceiling clearance, `2.5×` bracing, `p_crouch.png` & `p_crouch_attack.png`, HUD state).
 - [x] Deleted stale `physics_body.lua` / `physics_collision.lua`, added mandatory post-prompt doc-sync rule to root & project `AGENTS.md`, and expanded `--test`.
-
-## Next Up / Proposed
-- [ ] **Uniform Modular Humanoids (Shared Skeleton + Layered Skins)**: Implement `src/assets/humanoid_rig.lua` + `src/entities/humanoid_renderer.lua` so Player, Raiders, Guardians, and Hub NPCs share 1 articulated 6-bone rig (`backArm`, `backLeg`, `torso`, `head`, `frontLeg`, `frontArm`) with swappable skin/hair/armor/uniform layers (awaiting user sign-off on art direction).
 
 ## Completed (v0.13.0)
 - [x] Switched collision Penetration to mass scaling (`Constants.COLLISION_PEN_PER_KG = BASE_PENETRATION / PLAYER_MASS`, `Physics.collisionPenetrationFromMass`): wall/floor/ceiling hits scale with self mass; creature-to-creature rams scale with opposing creature mass.

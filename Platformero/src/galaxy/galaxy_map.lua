@@ -6,6 +6,8 @@ local GalaxyMap = {}
 
 GalaxyMap.CELL_SIZE_LY = 8
 GalaxyMap.HUB_POS = { x = 0, y = 0 }
+GalaxyMap.STARTER_POS = { x = 4, y = 0 }
+GalaxyMap.STARTER_SEED = 10001
 GalaxyMap.MID_HUB_POS = { x = 24, y = 18 }
 GalaxyMap.OMEGA_POS = { x = 68, y = 51 }
 
@@ -44,6 +46,21 @@ function GalaxyMap.collapseCell(seed, cellX, cellY)
             biomeIdx = 3,
             planetSeed = Random.makeHash(seed, 0, 0, 77),
             isCentral = true,
+        }
+    end
+
+    if cellX == 1 and cellY == 0 then
+        return {
+            key = "1,0",
+            cx = 1, cy = 0,
+            x = GalaxyMap.STARTER_POS.x,
+            y = GalaxyMap.STARTER_POS.y,
+            kind = "planet",
+            isStarter = true,
+            name = "Verdant Prime",
+            threat = 1,
+            biomeIdx = 1,
+            planetSeed = GalaxyMap.STARTER_SEED,
         }
     end
 

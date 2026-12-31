@@ -1,13 +1,25 @@
--- Handles player death: warp to nearest Hospital Hub, charge flat medical bill (or Debt), and impound gear.
+-- =============================================================================
+-- FULL-LOOT PHYSICAL DEATH (src/player/player_death.lua — v0.29.0)
+-- Reclamation/Impound has been removed completely:
+--   - On death (outside Tutorial Playground), ALL physical items (equipped
+--     weapons/armor/grapple/pack, backpack items, and stims) drop physically
+--     at the death site inside ctx.loot (lootable by anyone).
+--   - Virtual currency (Pixels / Debt) charges the flat Corporate Hospital bill.
+--   - Player wakes up at the nearest Hospital Hub equipped with zero-value
+--     physical starter gear (GameState.grantStarterGear(..., true)).
+-- =============================================================================
+
 local Constants = require("src.config.constants")
+local GameState = require("src.core.game_state")
 local GalaxyMap = require("src.galaxy.galaxy_map")
 local AssetLoader = require("src.assets.asset_loader")
+local Effects = require("src.entities.effects")
 local PlayerStats = require("src.player.player_stats")
 local GrapplingHook = require("src.player.grappling_hook")
 
 local PlayerDeath = {}
 
-function PlayerDeath.handleDeath(gameState, player, onDeathCallback, assets)
+function PlayerDeath.handleDeath(gameState, player, onDeathCallback, assets, ctx)
     if gameState and gameState.isTestArena then
         GrapplingHook.reset(player)
         player.hp = player.maxHP
@@ -15,16 +27,21 @@ function PlayerDeath.handleDeath(gameState, player, onDeathCallback, assets)
         player.vx = 0
         player.vy = 0
         AssetLoader.playSound(assets, "portal")
-        local report = { isTestArena = true }
+        local report = { isTestArena = true, droppedCount = 0 }
         if onDeathCallback then onDeathCallback(report) end
         return report
     end
+
     local currentNode = GalaxyMap.getNodeByKey(gameState.seed, gameState.currentNodeKey)
     local nearestHub, distanceLY = GalaxyMap.nearestHub(gameState.seed, currentNode.x, currentNode.y)
     local medicalBill = Constants.MEDICAL_BILL_FLAT
-    local impoundedCount = 0
+    local droppedCount = 0
+    local dropIndex = 0
+    local deathX = (player and player.x) or 0
+    local deathY = (player and player.y) or 0
+    local droppedAt = (ctx and ctx.zoneTime) or gameState.gameTime or 0
 
-    -- Charge flat healing bill; any shortfall becomes Corporate Debt
+    -- Charge flat virtual healing bill; any shortfall becomes virtual Corporate Debt.
     if gameState.pixels >= medicalBill then
         gameState.pixels = gameState.pixels - medicalBill
     else
@@ -33,42 +50,47 @@ function PlayerDeath.handleDeath(gameState, player, onDeathCallback, assets)
         gameState.debt = gameState.debt + shortfall
     end
 
-    local function impoundItem(item)
-        if not item or item.isLoaner then
-            return -- Loaner gear automatically returns to the Hub Armory
+    local function dropPhysicalPayload(payload)
+        if not payload then return end
+        dropIndex = dropIndex + 1
+        droppedCount = droppedCount + 1
+        if ctx and ctx.loot then
+            local offsetX = ((dropIndex % 5) - 2) * 18
+            Effects.spawnLootDrop(ctx, deathX + offsetX, deathY, payload, droppedAt)
         end
-        local halfValue = math.floor((item.value or 40) * Constants.IMPOUND_VALUE_RATIO)
-        local deliveryFee = math.ceil(distanceLY * Constants.IMPOUND_DELIVERY_PER_LY_BULK * (item.bulk or 1))
-        gameState.impound[#gameState.impound + 1] = {
-            item = item,
-            originName = currentNode.name,
-            distLY = distanceLY,
-            baseHalf = halfValue,
-            deliveryFee = deliveryFee,
-            reclaimCost = halfValue + deliveryFee,
-        }
-        impoundedCount = impoundedCount + 1
     end
 
     for slotIndex = 1, 3 do
-        impoundItem(gameState.weaponSlots[slotIndex])
-        gameState.weaponSlots[slotIndex] = nil
+        local item = gameState.weaponSlots[slotIndex]
+        if item then
+            dropPhysicalPayload({ kind = "item", item = item })
+            gameState.weaponSlots[slotIndex] = nil
+        end
     end
 
     for _, slotName in ipairs({ "armor", "grapple", "pack" }) do
-        impoundItem(gameState.equipped[slotName])
-        gameState.equipped[slotName] = nil
+        local item = gameState.equipped[slotName]
+        if item then
+            dropPhysicalPayload({ kind = "item", item = item })
+            gameState.equipped[slotName] = nil
+        end
     end
 
     for i = #gameState.backpack, 1, -1 do
         local entry = gameState.backpack[i]
-        if entry.kind == "item" then
-            impoundItem(entry.item)
-            table.remove(gameState.backpack, i)
+        if entry and entry.kind == "item" and entry.item then
+            dropPhysicalPayload({ kind = "item", item = entry.item })
         end
+        table.remove(gameState.backpack, i)
     end
 
-    -- Reset player & ship at nearest Hospital Hub
+    if (gameState.stims or 0) > 0 then
+        dropPhysicalPayload({ kind = "stim", amount = gameState.stims })
+        gameState.stims = 0
+    end
+
+    -- Auto-equip zero-value physical starter gear & wake at nearest Hospital Hub.
+    GameState.grantStarterGear(gameState, (gameState.seed or 1) + math.floor(gameState.gameTime or 0) + 17, true)
     gameState.currentNodeKey = nearestHub.key
     gameState.location = "hub"
     gameState.gameTime = gameState.gameTime + 30
@@ -77,6 +99,8 @@ function PlayerDeath.handleDeath(gameState, player, onDeathCallback, assets)
     PlayerStats.recalculate(gameState, player)
     player.hp = player.maxHP
     player.energy = player.maxEnergy
+    player.vx = 0
+    player.vy = 0
     player.activeSlot = 1
     player.swapTimer = 0
     player.pendingSlot = nil
@@ -86,7 +110,7 @@ function PlayerDeath.handleDeath(gameState, player, onDeathCallback, assets)
         originName = currentNode.name,
         distLY = distanceLY,
         medFee = medicalBill,
-        impoundedCount = impoundedCount,
+        droppedCount = droppedCount,
         debtNow = gameState.debt,
     }
     gameState.lastDeathReport = report

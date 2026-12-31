@@ -54,6 +54,14 @@ AIBrain.PROFILES = {
         caution = 0.52,
         leashWeight = 0.0,
     },
+    bomber_probe = {
+        detectRange = Constants.AI_CREATURE_DETECT_RANGE,
+        preferredRange = 20,
+        retreatRange = 0,
+        aggression = 1.00,
+        caution = 0.05,
+        leashWeight = 0.0,
+    },
     guard = {
         detectRange = Constants.GUARD_DETECT_RANGE,
         preferredRange = Constants.GUARD_PREFERRED_RANGE,
@@ -157,6 +165,7 @@ end
 
 local function isRangedActor(actor)
     if not actor then return false end
+    if actor.aiBehavior == "flying_bomber" or actor.kind == "bomber_probe" then return false end
     if actor.weapon ~= nil or actor.flying then return true end
     return (actor.baseShootCd or 0) > 0
 end
@@ -164,7 +173,7 @@ end
 -- Runs Stage 3 (Utility Decision Maker): scores all tactical goals in [0, ~1.2]
 -- using the creature's personality profile, Charge/HP state, LOS, memory, and leashPost.
 -- Applies hysteresis (AI_STATE_SWITCH_BONUS) to avoid rapid state flickering.
-function AIBrain:decide(actor)
+function AIBrain:decide(actor, world)
     local profile = self.profile or AIBrain.PROFILES.raider
     local G = AIBrain.GOALS
     local phaseBoost = (actor and actor.isOmega and (actor.phase or 1) > 1) and ((actor.phase - 1) * 0.08) or 0
@@ -189,7 +198,7 @@ function AIBrain:decide(actor)
 
     -- Clear investigation memory once creature physically arrives at lastSeenX
     if not self.target and self.lastSeenX ~= nil and actor then
-        local remX = math.abs(WorldGrid.shortestHorizontalDistance(self.lastSeenX, actor.x or 0))
+        local remX = math.abs(WorldGrid.shortestHorizontalDistance(self.lastSeenX, actor.x or 0, world))
         if remX <= Constants.AI_INVESTIGATE_ARRIVE_PX then
             self.lastSeenX = nil
             self.lastSeenY = nil
@@ -223,7 +232,7 @@ function AIBrain:decide(actor)
     end
 
     if actor and actor.leashPost then
-        local distFromPost = math.abs(WorldGrid.shortestHorizontalDistance(actor.x or 0, actor.leashPost.x or 0))
+        local distFromPost = math.abs(WorldGrid.shortestHorizontalDistance(actor.x or 0, actor.leashPost.x or 0, world))
         local leashRange = math.max(1, actor.leashPost.range or Constants.GUARD_LEASH_RANGE)
         local ratio = distFromPost / leashRange
         local lw = profile.leashWeight or 0.85
@@ -258,7 +267,7 @@ end
 
 -- Soft behavioral horizontal separation so same-faction allies spread out and flank
 -- instead of overlapping into one sprite now that same-faction collision is off.
-function AIBrain.computeAllySeparationX(actor, allies)
+function AIBrain.computeAllySeparationX(actor, allies, world)
     if not actor or not allies or #allies <= 1 then
         return 0
     end
@@ -268,7 +277,7 @@ function AIBrain.computeAllySeparationX(actor, allies)
         if other ~= actor and (other.hp or 0) > 0 and Factions.isSameFaction(actor, other) then
             local dy = math.abs((other.y or 0) - (actor.y or 0))
             if dy < 64 then
-                local dx = WorldGrid.shortestHorizontalDistance(actor.x or 0, other.x or 0)
+                local dx = WorldGrid.shortestHorizontalDistance(actor.x or 0, other.x or 0, world)
                 local absDx = math.abs(dx)
                 if absDx < radius then
                     local weight = 1.0 - (absDx / radius)

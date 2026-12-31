@@ -24,8 +24,8 @@ function LightingRenderer.draw(world, assets, cameraX, cameraY, screenWidth, scr
     if world.isHub then
         darkness = Constants.HUB_AMBIENT_DARKNESS
     else
-        local playerTileX = math.floor(player.x / world.TILE) % world.W
-        local surfacePixelY = (world.surfaceY[playerTileX] or 35) * world.TILE
+        local playerTileX = WorldGrid.wrapTileX(math.floor(player.x / world.TILE), world)
+        local surfacePixelY = ((world.surfaceY and world.surfaceY[playerTileX]) or 35) * world.TILE
         darkness = math.max(0, math.min(0.84, (player.y - surfacePixelY) / (10 * world.TILE)))
     end
 
@@ -43,7 +43,7 @@ function LightingRenderer.draw(world, assets, cameraX, cameraY, screenWidth, scr
     love.graphics.setBlendMode("add")
 
     local function addGlow(worldX, worldY, radius, color, alpha)
-        local screenX = WorldGrid.shortestHorizontalDistance(worldX, cameraX + screenWidth * 0.5) + screenWidth * 0.5
+        local screenX = WorldGrid.shortestHorizontalDistance(worldX, cameraX + screenWidth * 0.5, world) + screenWidth * 0.5
         local screenY = worldY - cameraY
         if screenX < -radius or screenX > screenWidth + radius or screenY < -radius or screenY > screenHeight + radius then
             return
@@ -58,8 +58,9 @@ function LightingRenderer.draw(world, assets, cameraX, cameraY, screenWidth, scr
 
     -- Directional Suit Flashlight Cone on planets
     if not world.isHub then
-        local playerScreenX = (WorldGrid.shortestHorizontalDistance(player.x, cameraX + screenWidth * 0.5) + screenWidth * 0.5) * scaleX
-        local playerScreenY = (player.y - 34 - cameraY) * scaleY
+        local playerScreenX = (WorldGrid.shortestHorizontalDistance(player.x, cameraX + screenWidth * 0.5, world) + screenWidth * 0.5) * scaleX
+        local shoulderOffY = player.crouching and Constants.HUMANOID_CROUCH_SHOULDER_Y or Constants.HUMANOID_STANDING_SHOULDER_Y
+        local playerScreenY = (player.y + shoulderOffY - cameraY) * scaleY
         local coneLength = 370 * scaleX
         local spread = 0.34
         love.graphics.setColor(1.0, 0.98, 0.85, 0.85)

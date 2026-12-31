@@ -20,6 +20,8 @@ local UIHospitalPanel = require("src.ui.ui_hospital_panel")
 local UIDepotPanel = require("src.ui.ui_depot_panel")
 local UIQolPanel = require("src.ui.ui_qol_panel")
 local UIKeybindsPanel = require("src.ui.ui_keybinds_panel")
+local UIStyle = require("src.ui.ui_style")
+local Tutorial = require("src.game.tutorial")
 
 local UIScreens = {}
 
@@ -46,20 +48,20 @@ function UIScreens.drawTitleScreen(session, screenWidth, screenHeight)
     drawStarfieldBackdrop(screenWidth, screenHeight)
 
     local panelW = Constants.TITLE_PANEL_WIDTH
-    local extraRows = (session.state and 1 or 0) + (BuildFlags.ENABLE_TEST_ARENA and 1 or 0)
+    local extraRows = (session.state and 1 or 0) + (BuildFlags.ENABLE_TEST_ARENA and 2 or 1)
     local panelH = Constants.TITLE_PANEL_HEIGHT + extraRows * Constants.TITLE_BUTTON_GAP
     local px = math.floor((screenWidth - panelW) * 0.5)
     local py = math.floor((screenHeight - panelH) * 0.5)
 
-    love.graphics.setColor(0.07, 0.10, 0.17, 0.96)
-    love.graphics.rectangle("fill", px, py, panelW, panelH, 8, 8)
-    love.graphics.setColor(0.42, 0.72, 0.95, 1)
-    love.graphics.rectangle("line", px, py, panelW, panelH, 8, 8)
+    UIStyle.drawGlassPanel(px, py, panelW, panelH, { 0.42, 0.72, 0.95 }, 0.96)
 
-    love.graphics.setColor(0.45, 0.88, 1.0, 1)
-    love.graphics.printf("STARSTRIDER // CORPORATE FRONTIER", px, py + 24, panelW, "center")
-    love.graphics.setColor(0.75, 0.82, 0.92, 0.9)
-    love.graphics.printf("Select Session", px, py + 50, panelW, "center")
+    UIStyle.setFont("title")
+    love.graphics.setColor(0.45, 0.90, 1.0, 1)
+    love.graphics.printf("STARSTRIDER", px, py + 18, panelW, "center")
+    UIStyle.setFont("tiny")
+    love.graphics.setColor(0.76, 0.86, 0.96, 0.90)
+    love.graphics.printf("CORPORATE FRONTIER  •  NEWTONIAN ACTION-PLATFORMER", px, py + 48, panelW, "center")
+    UIStyle.resetFont()
 
     love.graphics.setColor(0.11, 0.15, 0.24, 0.92)
     love.graphics.rectangle("fill", px + 36, py + 78, panelW - 72, 54, 5, 5)
@@ -78,6 +80,8 @@ function UIScreens.drawTitleScreen(session, screenWidth, screenHeight)
 
     local bx = math.floor((screenWidth - Constants.TITLE_BUTTON_WIDTH) * 0.5)
     local by = py + 150
+    local isFreshStranger = (session.savedPreview == nil and session.state == nil)
+
     if session.state ~= nil then
         UIButtons.draw("t_resume", bx, by, Constants.TITLE_BUTTON_WIDTH, Constants.TITLE_BUTTON_HEIGHT, "Resume Current Session", function()
             session.titleOpen = false
@@ -85,7 +89,22 @@ function UIScreens.drawTitleScreen(session, screenWidth, screenHeight)
         by = by + Constants.TITLE_BUTTON_GAP
     end
 
-    UIButtons.draw("t_load", bx, by, Constants.TITLE_BUTTON_WIDTH, Constants.TITLE_BUTTON_HEIGHT, "Load Saved Game", function()
+    if isFreshStranger then
+        UIButtons.draw("t_tut", bx, by, Constants.TITLE_BUTTON_WIDTH, Constants.TITLE_BUTTON_HEIGHT, "Play Tutorial: Proving Grounds (Recommended)", function()
+            session:enterTutorialMission()
+        end, { 0.14, 0.58, 0.48 })
+        by = by + Constants.TITLE_BUTTON_GAP
+    end
+
+    UIButtons.draw("t_new", bx, by, Constants.TITLE_BUTTON_WIDTH, Constants.TITLE_BUTTON_HEIGHT, "Start New Campaign", function()
+        session:activateState(GameState.new(), true)
+        session.savedPreview = session.state
+        session:toast("New campaign started at Aegis Central Hub!")
+    end, { 0.22, 0.42, 0.64 })
+    by = by + Constants.TITLE_BUTTON_GAP
+
+    UIButtons.draw("t_load", bx, by, Constants.TITLE_BUTTON_WIDTH, Constants.TITLE_BUTTON_HEIGHT,
+        session.savedPreview and "Continue Saved Game" or "Load Saved Game", function()
         local loaded = SaveGame.read() or session.savedPreview
         if loaded then
             session:activateState(loaded, false)
@@ -96,17 +115,17 @@ function UIScreens.drawTitleScreen(session, screenWidth, screenHeight)
     end, { 0.18, 0.48, 0.34 }, session.savedPreview ~= nil)
     by = by + Constants.TITLE_BUTTON_GAP
 
-    UIButtons.draw("t_new", bx, by, Constants.TITLE_BUTTON_WIDTH, Constants.TITLE_BUTTON_HEIGHT, "Start New Game", function()
-        session:activateState(GameState.new(), true)
-        session.savedPreview = session.state
-        session:toast("New game started at Aegis Central Hub!")
-    end, { 0.22, 0.42, 0.64 })
-    by = by + Constants.TITLE_BUTTON_GAP
+    if not isFreshStranger then
+        UIButtons.draw("t_tut", bx, by, Constants.TITLE_BUTTON_WIDTH, Constants.TITLE_BUTTON_HEIGHT, "Play Tutorial: Proving Grounds", function()
+            session:enterTutorialMission()
+        end, { 0.14, 0.54, 0.46 })
+        by = by + Constants.TITLE_BUTTON_GAP
+    end
 
     if BuildFlags.ENABLE_TEST_ARENA then
-        UIButtons.draw("t_arena", bx, by, Constants.TITLE_BUTTON_WIDTH, Constants.TITLE_BUTTON_HEIGHT, "Physics Test Arena [DEV]", function()
+        UIButtons.draw("t_arena", bx, by, Constants.TITLE_BUTTON_WIDTH, Constants.TITLE_BUTTON_HEIGHT, "Physics Sandbox & Shooting Range", function()
             session:enterTestArena()
-        end, { 0.14, 0.48, 0.50 })
+        end, { 0.20, 0.34, 0.44 })
         by = by + Constants.TITLE_BUTTON_GAP
     end
 
@@ -131,13 +150,13 @@ function UIScreens.drawDeathModal(session, screenWidth, screenHeight, inHub)
     love.graphics.printf("RESUSCITATED AT " .. string.upper(report.hubName), mx, my + 24, mw, "center")
 
     local tipLine = inHub
-        and "Tip: Speak with Dr. Vance right beside you to reclaim gear."
-        or "Tip: Visit Hospital & Depot to reclaim gear or rent a Loaner Weapon."
+        and "Tip: Visit the Hub Bank to store spare gear safely before beaming down."
+        or "Tip: Use the Hub Bank to store spare gear or buy replacements at the Depot."
 
     love.graphics.setColor(0.92, 0.94, 0.98, 1)
     love.graphics.printf(string.format(
-        "Origin: %s (%.1f LY away)\n\nFlat Healing Bill: %d px\nGear Impounded: %d item(s) at 50%% value + distance fee\nCurrent Corporate Debt: %d px (5%% interest / 60s)\n\n%s",
-        report.originName, report.distLY, report.medFee, report.impoundedCount, report.debtNow, tipLine
+        "Origin: %s (%.1f LY away)\n\nFlat Healing Bill: %d px\nPhysical Items Dropped: %d (at death site)\nStarter gear issued. Current Debt: %d px (5%% / 60s)\n\n%s",
+        report.originName, report.distLY, report.medFee, report.droppedCount or 0, report.debtNow, tipLine
     ), mx + 26, my + 60, mw - 52, "left")
 
     local btnLabel = inHub and "Wake Up in Med-Bay" or "Go to Hospital Counter"
@@ -177,13 +196,26 @@ function UIScreens.drawPauseMenu(session, screenWidth, screenHeight)
     UIButtons.draw("p_res", bx, my + 56, bw, bh, "Resume", function()
         session.pauseOpen = false
     end)
-    UIButtons.draw("p_sav", bx, my + 56 + gap, bw, bh, "Save Game", function()
+    local isNonSaving = session.isTestArena or session.isTutorialMission
+    UIButtons.draw("p_sav", bx, my + 56 + gap, bw, bh,
+        session.isTutorialMission and "Save Game (Tutorial)" or (session.isTestArena and "Save Game (Sandbox)" or "Save Game"), function()
+        if isNonSaving then
+            session:toast("Saving is disabled during Tutorial / Sandbox.")
+            return
+        end
         session:save()
         session.savedPreview = session.state
         session:toast("Saved!")
         session.pauseOpen = false
-    end)
-    UIButtons.draw("p_load", bx, my + 56 + gap * 2, bw, bh, "Load Saved Game", function()
+    end, nil, not isNonSaving)
+    UIButtons.draw("p_load", bx, my + 56 + gap * 2, bw, bh,
+        session.isTutorialMission and "Respawn at Checkpoint" or "Load Saved Game", function()
+        if session.isTutorialMission then
+            session:restartTutorialCheckpoint()
+            session.pauseOpen = false
+            session:toast("Returned to last checkpoint.")
+            return
+        end
         local loaded = SaveGame.read()
         if loaded then
             session:activateState(loaded, false)
@@ -191,16 +223,21 @@ function UIScreens.drawPauseMenu(session, screenWidth, screenHeight)
         else
             session:toast("No valid save found.")
         end
-    end, { 0.18, 0.48, 0.34 }, hasSave)
+    end, { 0.18, 0.48, 0.34 }, session.isTutorialMission or hasSave)
     UIButtons.draw("p_ctrl", bx, my + 56 + gap * 3, bw, bh, "Controls / Keybinds", function()
         session.controlsOpen = true
         session.rebindingAction = nil
     end, { 0.22, 0.42, 0.64 })
-    UIButtons.draw("p_new", bx, my + 56 + gap * 4, bw, bh, "Start New Game", function()
-        session:activateState(GameState.new(), true)
-        session.savedPreview = session.state
-        session:toast("New game started at Aegis Central Hub!")
-    end, { 0.52, 0.22, 0.22 })
+    UIButtons.draw("p_new", bx, my + 56 + gap * 4, bw, bh,
+        isNonSaving and "Skip to Campaign" or "Start New Game", function()
+        if isNonSaving then
+            session:completeTutorialMission()
+        else
+            session:activateState(GameState.new(), true)
+            session.savedPreview = session.state
+            session:toast("New game started at Aegis Central Hub!")
+        end
+    end, isNonSaving and { 0.16, 0.54, 0.40 } or { 0.52, 0.22, 0.22 })
     UIButtons.draw("p_menu", bx, my + 56 + gap * 5, bw, bh, "Main Menu", function()
         session.pauseOpen = false
         session.controlsOpen = false
@@ -238,7 +275,7 @@ function UIScreens.drawBridgeUI(session, screenWidth, screenHeight)
     local activeCol = { 0.22, 0.48, 0.72 }
     UIButtons.draw("tab_map",   20,  68, 170, 36, "Star Map (Superpos.)", function() session.uiTab = "map" end, session.uiTab == "map" and activeCol or nil)
     UIButtons.draw("tab_cargo", 200, 68, 170, 36, "Cargo / Gear / Stats", function() session.uiTab = "cargo" end, session.uiTab == "cargo" and activeCol or nil)
-    UIButtons.draw("tab_hub",   380, 68, 190, 36, "Hospital & Depot", function() session.uiTab = "hub" end, session.uiTab == "hub" and activeCol or nil, curNode.kind == "hub")
+    UIButtons.draw("tab_hub",   380, 68, 190, 36, "Hospital & Bank", function() session.uiTab = "hub" end, session.uiTab == "hub" and activeCol or nil, curNode.kind == "hub")
     UIButtons.draw("tab_qol",   580, 68, 170, 36, "QoL Upgrades", function() session.uiTab = "qol" end, session.uiTab == "qol" and activeCol or nil, curNode.kind == "hub")
 
     if curNode.kind == "planet" then
@@ -255,6 +292,7 @@ function UIScreens.drawBridgeUI(session, screenWidth, screenHeight)
     local px, py, pw, ph = 24, 118, screenWidth - 48, screenHeight - 144
     if session.uiTab == "map" then
         UIStarMap.draw(session, screenWidth, screenHeight, 118, false)
+        Tutorial.drawMapBanner(session, screenWidth, screenHeight)
     elseif session.uiTab == "cargo" then
         UICargoPanel.draw(session, px, py, pw, ph)
     elseif session.uiTab == "hub" then
@@ -264,7 +302,7 @@ function UIScreens.drawBridgeUI(session, screenWidth, screenHeight)
         love.graphics.rectangle("line", px, py, pw, ph, 8, 8)
 
         UIHospitalPanel.drawDebtControls(session, px + 18, py + 16, false)
-        UIHospitalPanel.drawImpoundList(session, px + 18, py + 92, 580)
+        UIHospitalPanel.drawHubBank(session, px + 18, py + 92, 580)
 
         local rightX = px + 630
         local rightW = pw - 648
@@ -303,6 +341,7 @@ function UIScreens.drawHubOverlay(session, screenWidth, screenHeight)
 
     if session.hubOverlay == "map" then
         UIStarMap.draw(session, screenWidth, screenHeight, 72, true)
+        Tutorial.drawMapBanner(session, screenWidth, screenHeight)
         return
     end
 

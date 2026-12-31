@@ -45,7 +45,7 @@ function Effects.spawnSpriteFx(ctx, kind, x, y, duration, scale)
     }
 end
 
-function Effects.spawnLootDrop(ctx, x, y, payload)
+function Effects.spawnLootDrop(ctx, x, y, payload, spawnedAt)
     if not ctx then return end
     ctx.loot[#ctx.loot + 1] = {
         x = x,
@@ -62,6 +62,7 @@ function Effects.spawnLootDrop(ctx, x, y, payload)
         onGround = false,
         payload = payload,
         bob = math.random() * 6,
+        spawnedAt = spawnedAt or ctx.zoneTime or 0,
     }
 end
 

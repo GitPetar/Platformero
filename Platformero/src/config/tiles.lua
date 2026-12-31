@@ -1,7 +1,7 @@
 -- =============================================================================
 -- TILE CLASS REGISTRY & DEFINITIONS (v0.23.0)
 -- Organizes all 32x32 world tiles into clean metatable-based TileDef classes:
---   SolidTile      : blocks movement, bounces on impact, grapple latches on impact
+--   SolidTile      : blocks movement, bounces/corner-wraps grappling hook
 --   PlatformTile   : one-way jump-through, grapple latches on retraction
 --   BackgroundTile : non-solid decor / anchor / trunk, optional grapple on retraction
 --   FieldTile      : gravity push/pull, updraft thermal vent, or viscous tar
@@ -27,7 +27,7 @@ function TileDef.new(spec)
         stairDir = spec.stairDir or 0, -- +1 STAIR_R, -1 STAIR_L
         restitution = spec.restitution or 0.25,
         friction = spec.friction or 1.0,
-        grappleMode = spec.grappleMode, -- "impact", "retract", or nil
+        grappleMode = spec.grappleMode, -- "bite", "bounce", "retract", or nil
         -- Field properties (gravity wells, updrafts, tar, mag-rails)
         gravSign = spec.gravSign or 0, -- +1 pull toward tile, -1 push away from tile
         gravAccel = spec.gravAccel or 0,
@@ -55,7 +55,7 @@ function TileDef:canGrappleOnRetract() return self.grappleMode == "retract" end
 local function SolidTile(spec)
     spec.category = "solid"
     spec.solid = true
-    if spec.grappleMode == nil then spec.grappleMode = "impact" end
+    if spec.grappleMode == nil then spec.grappleMode = "bite" end
     return TileDef.new(spec)
 end
 
@@ -77,7 +77,7 @@ end
 local function FieldTile(spec)
     spec.category = spec.solid and "field_solid" or "field_bg"
     if spec.solid and spec.grappleMode == nil then
-        spec.grappleMode = "impact"
+        spec.grappleMode = "bite"
     end
     return TileDef.new(spec)
 end
@@ -139,7 +139,7 @@ Tiles.DEFS = {
 
     -- New Physics & Verticality Tiles
     [ID.BOUNCY_WALL]    = SolidTile({
-        id = ID.BOUNCY_WALL, name = "Bouncy Wall", restitution = 1.0, friction = 0.9,
+        id = ID.BOUNCY_WALL, name = "Bouncy Wall", restitution = 1.0, friction = 0.9, grappleMode = "bounce",
         atlasSlot = 128, fallbackColor = { 0.22, 0.95, 0.72 },
     }),
     [ID.ICE]            = SolidTile({

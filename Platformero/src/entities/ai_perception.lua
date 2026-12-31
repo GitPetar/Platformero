@@ -100,6 +100,15 @@ function AIPerception.acquireTarget(actor, ctx, player, maxRange)
         end
     end
 
+    if ctx and ctx.players then
+        for i = 1, #ctx.players do
+            local entry = ctx.players[i]
+            local cand = entry and (entry.player or entry) or nil
+            if cand and cand ~= player then
+                consider(cand)
+            end
+        end
+    end
     if player then
         consider(player)
     end
@@ -121,10 +130,10 @@ end
 --   - Leads moving targets by (target.vx, target.vy) * flightTime
 --   - Compensates ballistic drop (-0.5 * gravity * flightTime^2) for gravity-affected rounds
 --   - Pure velocity lead for zero-g lasers (gravity == 0)
-function AIPerception.solveAimAngle(muzzleX, muzzleY, target, launchSpeed, gravity)
+function AIPerception.solveAimAngle(muzzleX, muzzleY, target, launchSpeed, gravity, world)
     local tx = target.x or 0
     local ty = centerY(target)
-    local dx = WorldGrid.shortestHorizontalDistance(tx, muzzleX)
+    local dx = WorldGrid.shortestHorizontalDistance(tx, muzzleX, world)
     local dy = ty - muzzleY
     local speed = math.max(100, launchSpeed or 800)
     local tvx = target.vx or 0
@@ -187,7 +196,8 @@ function AIPerception.senseGroundTerrain(world, body, moveDir)
             result.crouchUnder = true
         end
         local jv = body.jumpVel or Constants.JUMP_SPEED_BASE
-        local maxJumpPx = (jv * jv) / (2 * Constants.GRAVITY)
+        local effGrav = math.max(100, (world and world.gravity) or Constants.GRAVITY)
+        local maxJumpPx = (jv * jv) / (2 * effGrav)
         local maxClearTiles = math.max(1, math.floor(maxJumpPx / tilePx))
         for lift = 1, maxClearTiles do
             local topTy = footTy - lift
@@ -215,7 +225,8 @@ function AIPerception.senseGroundTerrain(world, body, moveDir)
         result.cliffAhead = true
         -- Check if a safe non-hazard landing exists 2..4 tiles across the gap
         local jv = body.jumpVel or Constants.JUMP_SPEED_BASE
-        local tAir = (2 * jv) / Constants.GRAVITY
+        local effGrav = math.max(100, (world and world.gravity) or Constants.GRAVITY)
+        local tAir = (2 * jv) / effGrav
         local maxGapTiles = math.max(2, math.min(5, math.floor(((body.speed or Constants.WALK_SPEED_BASE) * tAir * 0.72) / tilePx)))
         for span = 2, maxGapTiles do
             local landTx = probeTx + moveDir * (span - 1)

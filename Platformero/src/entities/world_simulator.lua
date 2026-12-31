@@ -1,18 +1,15 @@
 -- =============================================================================
--- WORLD SIMULATOR
--- Runs one clean gameplay tick for either a Planet or the Hub Station interior:
--- 1. Tick player timers
--- 2. Update Hub mechanics (when in Hub)
--- 3. Update grappling hook tether controls (sole runtime caller)
--- 4. Update crouch posture (with ceiling clearance) & apply motor intent
--- 5. Advance weapon windup/fire/alt BEFORE Physics.step so recoil integrates
---    on the exact same frame without getting erased by the ground motor!
--- 6. Run ONE unified Physics.step() for forces, tether, and tile collisions
--- 7. Apply unified kinetic collision damage (zero safe speed; %maxHP cushion)
--- 8. Simulate projectiles, enemies, loot, and visual effects
+-- WORLD SIMULATOR (v0.29.0 — MULTI-PLAYER & PERSISTENT ZONE READY)
+-- Exposes:
+--   - WorldSimulator.stepZone(ctx, dt, assets): steps all players in ctx.players,
+--     PvP collisions, projectiles, Guards, Creatures, loot/xp_orbs, respawns & FX.
+--   - WorldSimulator.update(ctx, gameState, player, dt, input, assets): clean
+--     single-player entry point delegating through the exact same helpers.
 -- =============================================================================
 
 local Constants = require("src.config.constants")
+local Factions = require("src.config.factions")
+local WorldGrid = require("src.world.world_grid")
 local HubMechanics = require("src.world.hub_mechanics")
 local Physics = require("src.world.physics")
 local FloatingPlatforms = require("src.world.floating_platforms")
@@ -30,49 +27,63 @@ local LootAndChests = require("src.entities.loot_and_chests")
 
 local WorldSimulator = {}
 
-function WorldSimulator.update(ctx, gameState, player, dt, input, assets)
+local EMPTY_INPUT = {
+    left = false, right = false, up = false, down = false,
+    jumpPressed = false, jumpHeld = false, crouch = false,
+    fire = false, aimAngle = 0,
+    grapplePressed = false, grappleDown = false,
+}
+
+local function stepSinglePlayer(ctx, gameState, player, dt, input, assets)
     local world = ctx.world
+    input = input or EMPTY_INPUT
 
     -- 1. Tick cooldowns, energy regeneration, motion trail, recoil lock, and weapon swap timer.
     PlayerMovement.tickTimers(gameState, player, dt)
 
-    -- 2. Update Hub doors and turbolift when inside a Hub Station.
-    if world.isHub then
-        HubMechanics.update(world, player, dt)
-    end
-
-    -- 3. Grappling hook input & tether control (sole runtime caller).
+    -- 2. Grappling hook input & tether control (sole runtime caller).
     local grappleControlled = GrapplingHook.update(ctx, gameState, player, dt, input, assets)
 
-    -- 4. Crouch hitbox & standard ground/air motor (skipped when tether owns controls).
+    -- 3. Crouch hitbox & standard ground/air motor (skipped when tether owns controls).
     PlayerMovement.updateCrouch(world, player, input)
     if not grappleControlled then
         PlayerMovement.updateVelocity(ctx, gameState, player, dt, input, assets)
     end
 
-    -- 5. Weapons (windup -> fire -> recoil impulse BEFORE Physics.step integrates motion!).
+    -- 4. Weapons (continuous beam OR windup -> fire -> recoil impulse BEFORE Physics.step!).
     local weapon = PlayerStats.activeWeapon(gameState, player)
     if weapon and player.swapTimer <= 0 then
-        PlayerCombat.updateAttackAnimation(ctx, gameState, player, dt, input.aimAngle, assets, CreatureAI.damageCreature)
-        if input.fire and (player.windupTimer or 0) <= 0 and player.attackCd <= 0 then
-            PlayerCombat.beginPrimaryAttack(ctx, gameState, player, weapon, input.aimAngle, assets)
+        if weapon.continuous then
+            player.windupTimer = 0
+            player.windupTotal = 0
+            player.pendingFireWeapon = nil
+            if input.fire then
+                PlayerCombat.updateContinuousBeam(ctx, gameState, player, weapon, dt, input.aimAngle or 0, assets, CreatureAI.damageCreature)
+            else
+                PlayerCombat.clearContinuousBeam(player)
+            end
+        else
+            PlayerCombat.clearContinuousBeam(player)
+            PlayerCombat.updateAttackAnimation(ctx, gameState, player, dt, input.aimAngle or 0, assets, CreatureAI.damageCreature)
+            if input.fire and (player.windupTimer or 0) <= 0 and player.attackCd <= 0 then
+                PlayerCombat.beginPrimaryAttack(ctx, gameState, player, weapon, input.aimAngle or 0, assets)
+            end
         end
     else
+        PlayerCombat.clearContinuousBeam(player)
         player.windupTimer = 0
         player.windupTotal = 0
         player.pendingFireWeapon = nil
     end
 
-    -- 5b. Update dynamic floating platforms and expose jumpHeld for enemy stomp vaulting.
-    FloatingPlatforms.updateAll(world, dt)
     player._jumpHeld = input.jumpHeld and true or false
 
-    -- 6. ONE unified physics step: gravity + fields + drag + tether/winch + substepped collision.
+    -- 5. ONE unified physics step: gravity + fields + drag + tether/winch + substepped collision.
     local contact = Physics.step(world, player, dt, {
-        dropThroughPlatforms = player.dropTimer > 0,
+        dropThroughPlatforms = (player.dropTimer or 0) > 0,
         jumpHeld = input.jumpHeld and true or false,
     })
-    FloatingPlatforms.resolveBody(world, player, dt, player.dropTimer > 0, input.jumpHeld and true or false)
+    FloatingPlatforms.resolveBody(world, player, dt, (player.dropTimer or 0) > 0, input.jumpHeld and true or false)
 
     -- Track mid-air wall touch for energy-conserving Wall-Kick
     if contact.hitWall and not player.onGround and (contact.wallDir or 0) ~= 0 then
@@ -80,10 +91,22 @@ function WorldSimulator.update(ctx, gameState, player, dt, input, assets)
         player.wallCoyote = Constants.WALL_KICK_COYOTE_SECONDS
     end
 
-    -- Spawn debris for any shattered BRITTLE_ROCK tiles
+    -- Spawn debris & record tile delta for any shattered BRITTLE_ROCK tiles
     if contact.shatteredTiles then
+        local tilePx = Constants.TILE_SIZE
         for _, tile in ipairs(contact.shatteredTiles) do
             Effects.spawnParticles(ctx, tile.x, tile.y, { 0.65, 0.55, 0.44 }, 12, 175)
+            local tx = tile.tx or math.floor(tile.x / tilePx)
+            local ty = tile.ty or math.floor(tile.y / tilePx)
+            if ctx.onTileDelta then
+                ctx.onTileDelta(tx, ty, 0)
+            elseif ctx.tileDeltas then
+                ctx.tileDeltas[ty * world.W + tx] = { tx = tx, ty = ty, tid = 0 }
+            end
+            if world.isTestArena then
+                ctx.brittleRestoreQueue = ctx.brittleRestoreQueue or {}
+                ctx.brittleRestoreQueue[#ctx.brittleRestoreQueue + 1] = { tx = tx, ty = ty, timer = Constants.TEST_ARENA_BRITTLE_RESPAWN_SECONDS }
+            end
         end
         if ctx.onShake then ctx.onShake(3.5, 0.10) end
     end
@@ -122,8 +145,7 @@ function WorldSimulator.update(ctx, gameState, player, dt, input, assets)
         PlayerCombat.applyCollisionDamage(ctx, gameState, player, rawCeil, "CEILING SLAM", assets)
     end
 
-    -- Hazard tiles (spikes / acid / lava): uses the EXACT same Creature:applyHazardContact
-    -- method as Enemies, Guards, and Neural Lab fighters (universal creature symmetry).
+    -- Hazard tiles (spikes / acid / lava): exact same Creature:applyHazardContact as all creatures.
     if contact.touchedHazard then
         local hazardDamage = player:applyHazardContact(world, contact)
         if hazardDamage > 0 then
@@ -132,29 +154,128 @@ function WorldSimulator.update(ctx, gameState, player, dt, input, assets)
             Effects.spawnParticles(ctx, player.x, player.y - 28, { 1.0, 0.25, 0.25 }, 10, 170)
             AssetLoader.playSound(assets, "hit")
             if player.hp <= 0 then
-                PlayerDeath.handleDeath(gameState, player, ctx and ctx.onDeath, assets)
+                PlayerDeath.handleDeath(gameState, player, ctx and ctx.onDeath, assets, ctx)
             end
         end
     end
 
-    -- Stop simulating if the player just died and warped back to Hospital.
+    -- Facing direction and walk cycle animation.
+    player.facing = math.cos(input.aimAngle or 0) >= 0 and 1 or -1
+    if math.abs(player.vx) > 15 and player.onGround then
+        player.animTime = (player.animTime or 0) + dt * 9
+    else
+        player.animTime = 0
+    end
+end
+
+-- Newtonian collisions & stomp/ram damage between unallied players (Party/Guild/Friends pass through).
+local function resolvePlayerVsPlayerCollisions(ctx, assets)
+    local entries = ctx and ctx.players
+    if not entries or #entries < 2 then return end
+
+    for i = 1, #entries - 1 do
+        local eA = entries[i]
+        local pA = eA and eA.player
+        local sA = eA and eA.state
+        if pA and sA and (pA.hp or 0) > 0 then
+            for j = i + 1, #entries do
+                local eB = entries[j]
+                local pB = eB and eB.player
+                local sB = eB and eB.state
+                if pB and sB and (pB.hp or 0) > 0 and Factions.canCollide(pA, pB) then
+                    local cdx = WorldGrid.shortestHorizontalDistance(pA.x, pB.x, ctx.world)
+                    local cdy = (pA.y - (pA.h or 52) * 0.5) - (pB.y - (pB.h or 52) * 0.5)
+                    if math.abs(cdx) < ((pA.w or 24) + (pB.w or 24)) * Constants.BODY_COLLISION_OVERLAP_RATIO
+                        and math.abs(cdy) < ((pA.h or 52) + (pB.h or 52)) * Constants.BODY_COLLISION_OVERLAP_RATIO then
+                        local relVx = (pA.vx or 0) - (pB.vx or 0)
+                        local relVy = (pA.vy or 0) - (pB.vy or 0)
+                        local relSpeed = math.sqrt(relVx * relVx + relVy * relVy)
+                        if relSpeed > 0 then
+                            local mA = Physics.getMass(pA)
+                            local mB = Physics.getMass(pB)
+                            local pairE = Physics.combineRestitution(pA.restitution, pB.restitution)
+                            local nx, ny = -cdx, -cdy
+                            if nx == 0 and ny == 0 then nx = (relVx >= 0 and 1 or -1) end
+                            local nLen = math.sqrt(nx * nx + ny * ny)
+                            local uy = nLen > 0 and (ny / nLen) or 0
+                            local _, closingSpeed = Physics.resolvePairCollision(pA, pB, nx, ny, pairE)
+                            if closingSpeed > 0 then
+                                local aStompedB = uy >= Constants.STOMP_NORMAL_MIN_Y
+                                local bStompedA = uy <= -Constants.STOMP_NORMAL_MIN_Y
+                                local safeA = bStompedA and 0 or pA:getCollisionCushionSpeed()
+                                local safeB = aStompedB and 0 or pB:getCollisionCushionSpeed()
+                                local rawA = Physics.computeImpactDamage(mA, mB, closingSpeed, safeA, pairE)
+                                local rawB = Physics.computeImpactDamage(mB, mA, closingSpeed, safeB, pairE)
+                                PlayerCombat.applyCollisionDamage(ctx, sA, pA, rawA, bStompedA and "STOMP!" or "IMPACT", assets, Physics.collisionPenetrationFromMass(mB))
+                                PlayerCombat.applyCollisionDamage(ctx, sB, pB, rawB, aStompedB and "STOMP!" or "IMPACT", assets, Physics.collisionPenetrationFromMass(mA))
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- Steps an entire multi-player zone (used by ServerCore & WorldManager).
+function WorldSimulator.stepZone(ctx, dt, assets)
+    local world = ctx.world
+    if not world then return end
+    local entries = ctx.players or {}
+
+    if world.isHub then
+        HubMechanics.update(world, entries, dt)
+    elseif world.doors and #world.doors > 0 then
+        HubMechanics.updateDoors(world, dt)
+    end
+    FloatingPlatforms.updateAll(world, dt)
+
+    for i = 1, #entries do
+        local entry = entries[i]
+        if entry and entry.player and entry.state and (entry.player.hp or 0) > 0 then
+            stepSinglePlayer(ctx, entry.state, entry.player, dt, entry.input, assets)
+        end
+    end
+
+    resolvePlayerVsPlayerCollisions(ctx, assets)
+
+    local primary = entries[1]
+    local pState = primary and primary.state or nil
+    local pActor = primary and primary.player or nil
+    Projectiles.updateAll(ctx, pState, pActor, dt, assets)
+    GuardAI.updateAll(ctx, dt, assets)
+    CreatureAI.updateAll(ctx, pState, pActor, dt, assets)
+    LootAndChests.updateLootDrops(ctx, pState, pActor, dt, assets)
+    LootAndChests.updateZoneRespawns(ctx, dt)
+    LootAndChests.updateVisualEffects(ctx, dt)
+end
+
+-- Backward-compatible single-player tick (delegates through the exact same helpers).
+function WorldSimulator.update(ctx, gameState, player, dt, input, assets)
+    local world = ctx.world
+    if world.isHub then
+        HubMechanics.update(world, player, dt)
+    elseif world.doors and #world.doors > 0 then
+        HubMechanics.updateDoors(world, dt)
+    end
+    FloatingPlatforms.updateAll(world, dt)
+
+    stepSinglePlayer(ctx, gameState, player, dt, input, assets)
+
+    -- Stop simulating if the single player just died and warped back to Hospital.
     if gameState.location ~= "planet" and not world.isHub then
         return
     end
 
-    -- 7. Facing direction and walk cycle animation.
-    player.facing = math.cos(input.aimAngle) >= 0 and 1 or -1
-    if math.abs(player.vx) > 15 and player.onGround then
-        player.animTime = player.animTime + dt * 9
-    else
-        player.animTime = 0
+    if ctx.players and #ctx.players > 1 then
+        resolvePlayerVsPlayerCollisions(ctx, assets)
     end
 
-    -- 8. Simulate projectiles, enemies, loot drops, and visual effects.
     Projectiles.updateAll(ctx, gameState, player, dt, assets)
     GuardAI.updateAll(ctx, dt, assets)
     CreatureAI.updateAll(ctx, gameState, player, dt, assets)
     LootAndChests.updateLootDrops(ctx, gameState, player, dt, assets)
+    LootAndChests.updateZoneRespawns(ctx, dt)
     LootAndChests.updateVisualEffects(ctx, dt)
 end
 

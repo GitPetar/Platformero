@@ -73,14 +73,37 @@ Creatures.LIST = {
         chargeMult = 1,
         attackMult = 1,
         walkSpeedMult = 0.85,
-        jumpSpeedMult = 1,
+        jumpSpeedMult = 0,
         groundAccelMult = 1.0,
         w = 30,
         h = 24,
         pellets = 1,
         shootCd = 1.35,
         tint = { 1.0000, 1.0000, 1.0000 },
-        justification = "Probe: Has the advantage of flying, so HP_Mult = 0.80. Small and light chassis, so Mass_Mult = 0.70. Hovering flight is slightly slower horizontally, so Walk_Speed_Mult = 0.85. Equal 1.0x Attack.",
+        justification = "Probe: Legless Newtonian thruster flyer under full gravity with an independent fixed fuel tank and zero jump collision cushioning (Jump_Speed_Mult = 0). Fragile airborne chassis (HP_Mult = 0.80, Mass_Mult = 0.70, Walk_Speed_Mult = 0.85). Equal 1.0x Attack.",
+    },
+    {
+        id = "bomber_probe",
+        displayName = "Bomber Probe",
+        role = "standard",
+        creatureClass = "gearless",
+        visualRig = "bomber_probe",
+        aiBehavior = "flying_bomber",
+        weaponPref = "none",
+        spawnWeight = 0.55,
+        hpMult = 0.65,
+        massMult = 0.65,
+        chargeMult = 1,
+        attackMult = 1,
+        walkSpeedMult = 1.05,
+        jumpSpeedMult = 0,
+        groundAccelMult = 1.0,
+        w = 28,
+        h = 24,
+        pellets = 1,
+        shootCd = 0,
+        tint = { 1.0000, 0.3800, 0.1800 },
+        justification = "Bomber Probe: Legless Newtonian thruster flyer under full gravity with independent fixed fuel tank and zero jump collision cushioning (Jump_Speed_Mult = 0). Volatile explosive chassis trades durability and mass (HP_Mult = 0.65, Mass_Mult = 0.65) for dive thrust (Walk_Speed_Mult = 1.05) and detonates via physical blast wave on death or proximity fuse.",
     },
     {
         id = "guardian",
@@ -143,7 +166,7 @@ function Creatures.getSpawnPool(allowFlying)
     local pool = {}
     for _, def in ipairs(Creatures.LIST) do
         if def.role == 'standard' and (def.spawnWeight or 0) > 0 then
-            local isFlying = (def.aiBehavior == 'flying_ranged')
+            local isFlying = (def.aiBehavior == 'flying_ranged' or def.aiBehavior == 'flying_bomber')
             if allowFlying or (not isFlying) then
                 pool[#pool + 1] = def
             end

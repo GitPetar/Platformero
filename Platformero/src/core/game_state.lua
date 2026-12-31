@@ -12,10 +12,37 @@ local LEGACY_FUEL_POWER = {
     antimatter = 48,
 }
 
+-- Issues physical starter equipment. When isRespawn == true, starter items have
+-- value = 0 and isStarter = true so they remain physical/droppable without allowing
+-- infinite suicide-farming for virtual pixels.
+function GameState.grantStarterGear(state, seed, isRespawn)
+    local s = seed or state.seed or 1
+    local gun = ItemFactory.makeWeapon(s + 11, 1, 1, false, "ranged", "gun", 1, 3.0)
+    local armor = ItemFactory.makeArmor(s + 22, 1, 1, "light", 1, 1.4)
+    local grapple = ItemFactory.makeGrappleHook(s + 55, 1, 1, false, "cable", 1, 3.0)
+    local laser = ItemFactory.makeWeapon(s + 44, 1, 1, false, "ranged", "plasma", 1, 3.0)
+    if isRespawn then
+        for _, it in ipairs({ gun, armor, grapple, laser }) do
+            it.value = 0
+            it.isStarter = true
+        end
+    end
+    state.weaponSlots = { [1] = gun }
+    state.equipped = { armor = armor, grapple = grapple }
+    state.backpack = { { kind = "item", item = laser } }
+    state.stims = 2
+end
+
 function GameState.new(seed)
     seed = seed or (os.time() % 999999)
-    return {
+    local state = {
         seed = seed,
+        playerId = "local_" .. tostring(seed),
+        playerName = "Drifter",
+        partyId = nil,
+        guildId = nil,
+        friends = {},
+        wantedLevel = 0,
         currentNodeKey = "0,0",
         location = "hub", -- "hub" | "ship" | "planet"
         pixels = 180,
@@ -38,26 +65,22 @@ function GameState.new(seed)
             fuel = Constants.SHIP_FUEL_START,
             maxFuel = Constants.SHIP_MAX_FUEL_BASE,
         },
-        weaponSlots = {
-            [1] = ItemFactory.makeWeapon(seed + 11, 1, 1, false, "ranged", "gun", 1, 3.0),
-        },
-        equipped = {
-            armor = ItemFactory.makeArmor(seed + 22, 1, 1, "light", 1, 1.4),
-            grapple = ItemFactory.makeGrappleHook(seed + 55, 1, 1, false, "cable", 1, 3.0),
-        },
-        backpack = {
-            { kind = "item", item = ItemFactory.makeWeapon(seed + 44, 1, 1, false, "ranged", "laser", 1, 3.0) },
-        },
-        impound = {},
+        weaponSlots = {},
+        equipped = {},
+        backpack = {},
+        banks = {},
         vendorStocks = {},
         unlockedPortals = {},
         visited = { ["0,0"] = true },
         keybinds = Keybinds.defaults(),
         grappleMigrated = true,
+        campaignGuideStep = 1,
         victory = false,
         bossDefeated = false,
         lastDeathReport = nil,
     }
+    GameState.grantStarterGear(state, seed, false)
+    return state
 end
 
 -- Ensures loaded saves have all expected fields, migrated items/fuel, and synced item IDs.
@@ -65,7 +88,11 @@ function GameState.normalizeLoaded(state)
     state.equipped = state.equipped or {}
     state.weaponSlots = state.weaponSlots or {}
     state.backpack = state.backpack or {}
-    state.impound = state.impound or {}
+    state.banks = state.banks or {}
+    state.friends = state.friends or {}
+    state.playerId = state.playerId or ("local_" .. tostring(state.seed or 1))
+    state.playerName = state.playerName or "Drifter"
+    state.wantedLevel = state.wantedLevel or 0
     state.vendorStocks = state.vendorStocks or {}
     state.unlockedPortals = state.unlockedPortals or {}
     state.visited = state.visited or {}
@@ -111,6 +138,16 @@ function GameState.normalizeLoaded(state)
         end
     end
 
+    if state.campaignGuideStep == nil then
+        local visitedCount = 0
+        for _ in pairs(state.visited) do visitedCount = visitedCount + 1 end
+        if (state.level or 1) > 1 or visitedCount > 1 then
+            state.campaignGuideStep = 0
+        else
+            state.campaignGuideStep = 1
+        end
+    end
+
     local function migrateItem(item)
         if not item then return nil end
         if item.slotType == "tech" then
@@ -129,8 +166,10 @@ function GameState.normalizeLoaded(state)
         if item.slotType == "armor" then
             local level = math.max(1, item.level or 1)
             local levelScale = math.pow(2, level / 10)
-            item.mass = levelScale * Constants.MASS_BASE - Constants.MASS_BASE
+            local weightScale = (item.weightRoll or Constants.GEAR_RANDOM_ROLL_MEAN) / Constants.GEAR_RANDOM_ROLL_MEAN
+            item.mass = (levelScale * Constants.MASS_BASE - Constants.MASS_BASE) * weightScale
             item.armorQuality = levelScale * Constants.ARMOR_QUALITY_BASE - Constants.ARMOR_QUALITY_BASE
+            item.bonusArmorQuality = item.armorQuality
         elseif item.slotType == "grapple" then
             if not item.pullForce then
                 local pQuarter = ItemFactory.statScaleFromPower(item.power)
@@ -138,6 +177,9 @@ function GameState.normalizeLoaded(state)
             end
             if not item.mass or item.mass <= 0 then
                 item.mass = (item.bulk or 2) * Constants.ITEM_MASS_PER_BULK
+            end
+            if not item.hookMass or item.hookMass <= 0 then
+                item.hookMass = math.max(Constants.GRAPPLE_HOOK_MIN_MASS, item.mass * Constants.GRAPPLE_HOOK_MASS_RATIO)
             end
         elseif item.slotType == "weapon" then
             if item.kind == "melee" then
@@ -149,33 +191,86 @@ function GameState.normalizeLoaded(state)
             item.altEnergy = nil
             item.altCd = nil
             item.altDesc = nil
-            if item.sub ~= "gun" and item.sub ~= "laser" then
+            if item.sub == "laser" then
+                item.sub = "plasma"
+            end
+            local VALID_SUBS = {
+                gun = true, plasma = true, laser_beam = true, ricochet = true,
+                grenade = true, rocket = true, homing = true, mine = true,
+            }
+            if not VALID_SUBS[item.sub] then
                 item.sub = "gun"
             end
             local level = math.max(1, item.level or 1)
             local levelScale = math.pow(2, level / 10)
-            if item.sub == "laser" then
+            if item.sub == "laser_beam" then
+                item.projectileType = "beam"
+                item.continuous = true
+                item.gravityScale = 0.0
+                item.drag = 0
+                item.linearDrag = 0
+                item.projMass = 0
+                item.chargePerSec = item.chargePerSec or ((Constants.CHARGE_BASE / Constants.AVERAGE_FIGHT_DURATION) * levelScale)
+                item.energy = item.chargePerSec
+                item.chargeCost = item.energy
+                item.energyPerShot = item.chargePerSec * (Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE) * Constants.LASER_BEAM_EFFICIENCY
+                item.muzzleDamage = item.energyPerShot
+                item.energyPerProj = item.energyPerShot
+                item.damage = item.energyPerShot
+                item.beamAtten = item.beamAtten or Constants.LASER_BEAM_ATTENUATION
+                item.penetration = levelScale * Constants.PENETRATION_BASE - Constants.PENETRATION_BASE
+                item.bonusPenetration = item.penetration
+                if not item.mass or item.mass <= 0 then
+                    item.mass = (item.bulk or 2) * Constants.ITEM_MASS_PER_BULK
+                end
+            elseif item.sub == "plasma" then
+                local drawScale = (item.drawRoll or Constants.GEAR_RANDOM_ROLL_MEAN) / Constants.GEAR_RANDOM_ROLL_MEAN
+                local projMassScale = (item.projMassRoll or Constants.GEAR_RANDOM_ROLL_MEAN) / Constants.GEAR_RANDOM_ROLL_MEAN
                 item.projectileType = "energy"
                 item.gravityScale = 0.0
                 item.drag = Constants.LASER_DRAG_COEFF
                 item.linearDrag = 0
-                item.projMass = Constants.LASER_MASS * levelScale
-            else
+                item.projMass = Constants.LASER_MASS * levelScale * projMassScale
+                local rate = math.max(0.1, item.rate or Constants.TARGET_HIT_INTERVAL)
+                local pellets = math.max(1, item.pellets or 1)
+                item.energy = (Constants.CHARGE_BASE / Constants.AVERAGE_FIGHT_DURATION) * rate * levelScale * drawScale
+                item.chargeCost = item.energy
+                item.energyPerShot = item.energy * (Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE)
+                item.muzzleDamage = item.energyPerShot
+                item.energyPerProj = item.energyPerShot / pellets
+                item.damage = item.energyPerProj
+                item.penetration = levelScale * Constants.PENETRATION_BASE - Constants.PENETRATION_BASE
+                item.bonusPenetration = item.penetration
+                if not item.mass or item.mass <= 0 then
+                    item.mass = (item.bulk or 2) * Constants.ITEM_MASS_PER_BULK
+                end
+            elseif item.sub == "gun" then
+                local drawScale = (item.drawRoll or Constants.GEAR_RANDOM_ROLL_MEAN) / Constants.GEAR_RANDOM_ROLL_MEAN
+                local projMassScale = (item.projMassRoll or Constants.GEAR_RANDOM_ROLL_MEAN) / Constants.GEAR_RANDOM_ROLL_MEAN
                 item.projectileType = "ballistic"
                 item.gravityScale = 1.0
                 item.drag = Constants.BALLISTIC_DRAG_COEFF
                 item.linearDrag = 0
-                item.projMass = Constants.BALLISTIC_MASS * levelScale
-            end
-            local rate = math.max(0.1, item.rate or Constants.TARGET_HIT_INTERVAL)
-            local pellets = math.max(1, item.pellets or 1)
-            item.energy = (Constants.CHARGE_BASE / Constants.AVERAGE_FIGHT_DURATION) * rate * levelScale
-            item.energyPerShot = item.energy * (Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE)
-            item.energyPerProj = item.energyPerShot / pellets
-            item.damage = item.energyPerProj
-            item.penetration = levelScale * Constants.PENETRATION_BASE - Constants.PENETRATION_BASE
-            if not item.mass or item.mass <= 0 then
-                item.mass = (item.bulk or 2) * Constants.ITEM_MASS_PER_BULK
+                item.projMass = Constants.BALLISTIC_MASS * levelScale * projMassScale
+                local rate = math.max(0.1, item.rate or Constants.TARGET_HIT_INTERVAL)
+                local pellets = math.max(1, item.pellets or 1)
+                item.energy = (Constants.CHARGE_BASE / Constants.AVERAGE_FIGHT_DURATION) * rate * levelScale * drawScale
+                item.chargeCost = item.energy
+                item.energyPerShot = item.energy * (Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE)
+                item.muzzleDamage = item.energyPerShot
+                item.energyPerProj = item.energyPerShot / pellets
+                item.damage = item.energyPerProj
+                item.penetration = levelScale * Constants.PENETRATION_BASE - Constants.PENETRATION_BASE
+                item.bonusPenetration = item.penetration
+                if not item.mass or item.mass <= 0 then
+                    item.mass = (item.bulk or 2) * Constants.ITEM_MASS_PER_BULK
+                end
+            else
+                -- Preserve randomized physics properties on ricochet / grenade / rocket / homing / mine
+                item.penetration = levelScale * Constants.PENETRATION_BASE - Constants.PENETRATION_BASE
+                if not item.mass or item.mass <= 0 then
+                    item.mass = (item.bulk or 2) * Constants.ITEM_MASS_PER_BULK
+                end
             end
         end
         return item
@@ -206,14 +301,30 @@ function GameState.normalizeLoaded(state)
             end
         end
     end
-    for i = #state.impound, 1, -1 do
-        local entry = state.impound[i]
-        if entry and entry.item then
-            local migrated = migrateItem(entry.item)
-            if not migrated then
-                table.remove(state.impound, i)
-            else
-                entry.item = migrated
+    -- Migrate any legacy impound entries into Aegis Central Hub Bank ("0,0") and remove impound.
+    if state.impound then
+        state.banks["0,0"] = state.banks["0,0"] or {}
+        for i = 1, #state.impound do
+            local entry = state.impound[i]
+            if entry and entry.item then
+                local migrated = migrateItem(entry.item)
+                if migrated then
+                    state.banks["0,0"][#state.banks["0,0"] + 1] = { kind = "item", item = migrated }
+                end
+            end
+        end
+        state.impound = nil
+    end
+    for _, entries in pairs(state.banks) do
+        for i = #entries, 1, -1 do
+            local entry = entries[i]
+            if entry and entry.kind == "item" then
+                local migrated = migrateItem(entry.item)
+                if not migrated then
+                    table.remove(entries, i)
+                else
+                    entry.item = migrated
+                end
             end
         end
     end

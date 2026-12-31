@@ -23,6 +23,13 @@ LootTables.CREATURE_PROFILES = {
         guaranteed = {},
         weights = { fuel = 55, gear = 25, stim = 20, pixels = 40 },
     },
+    bomber_probe = {
+        lootPct = 0.40,
+        maxGearDrops = 1,
+        maxItemDraws = 2,
+        guaranteed = {},
+        weights = { fuel = 55, gear = 25, stim = 20, pixels = 40 },
+    },
     raider = {
         lootPct = 0.50,
         maxGearDrops = 1,

@@ -152,11 +152,11 @@ function HubGenerator.generate(node, assets)
     world.shipVisual = { x = 109.5 * tilePx, y = mainY * tilePx }
 
     world.terminals = {
-        { id = "map",   x = 121.5 * tilePx, y = mainY * tilePx,  title = "NAV CONSOLE",     prompt = "[E] Ship Nav Console (Star Map & Warp)",          col = { 0.30, 0.88, 1.0 } },
-        { id = "cargo", x = 147.5 * tilePx, y = mainY * tilePx,  title = "CARGO LOCKER",    prompt = "[E] Personal Locker (Cargo, Gear & Fuel)",        col = { 0.42, 0.95, 0.65 } },
-        { id = "med",   x = 122.5 * tilePx, y = upperY * tilePx, title = "HOSPITAL & IMP.", prompt = "[E] Dr. Vance — Hospital & Gear Reclamation",     col = { 0.35, 0.95, 1.0 }, npc = "med",   npcDx = -34, npcFace = 1 },
-        { id = "depot", x = 120.5 * tilePx, y = lowerY * tilePx, title = "FUEL & ARMORY",   prompt = "[E] Quartermaster — Fuel Depot & Loaner Armory",  col = { 0.98, 0.72, 0.25 }, npc = "depot", npcDx = -34, npcFace = 1 },
-        { id = "qol",   x = 162.5 * tilePx, y = lowerY * tilePx, title = "QoL ENGINEERING", prompt = "[E] Chief Engineer — QoL & Ship Upgrades",        col = { 0.78, 0.48, 1.0 }, npc = "qol",   npcDx = 34,  npcFace = -1 },
+        { id = "map",   x = 121.5 * tilePx, y = mainY * tilePx,  title = "NAV CONSOLE",     prompt = "Ship Nav Console (Star Map & Warp)",          col = { 0.30, 0.88, 1.0 } },
+        { id = "cargo", x = 147.5 * tilePx, y = mainY * tilePx,  title = "CARGO LOCKER",    prompt = "Personal Locker (Cargo, Gear & Fuel)",        col = { 0.42, 0.95, 0.65 } },
+        { id = "med",   x = 122.5 * tilePx, y = upperY * tilePx, title = "HOSPITAL & BANK", prompt = "Dr. Vance — Hospital & Hub Bank",              col = { 0.35, 0.95, 1.0 }, npc = "med",   npcDx = -34, npcFace = 1 },
+        { id = "depot", x = 120.5 * tilePx, y = lowerY * tilePx, title = "FUEL & ARMORY",   prompt = "Quartermaster — Fuel Depot & Loaner Armory",  col = { 0.98, 0.72, 0.25 }, npc = "depot", npcDx = -34, npcFace = 1 },
+        { id = "qol",   x = 162.5 * tilePx, y = lowerY * tilePx, title = "QoL ENGINEERING", prompt = "Chief Engineer — QoL & Ship Upgrades",        col = { 0.78, 0.48, 1.0 }, npc = "qol",   npcDx = 34,  npcFace = -1 },
     }
 
     world.signs = {
@@ -164,7 +164,7 @@ function HubGenerator.generate(node, assets)
         { x = 137.5 * tilePx, y = (upperY - 5.2) * tilePx, text = "TURBOLIFT",                          col = { 0.95, 0.84, 0.36 } },
         { x = 151.0 * tilePx, y = (upperY - 5.2) * tilePx, text = "CENTRAL ATRIUM",                     col = { 0.45, 0.95, 0.68 } },
         { x = 160.5 * tilePx, y = (upperY - 4.2) * tilePx, text = "^ MED-BAY  |  [S] PASS  |  v QoL LAB", col = { 0.86, 0.92, 1.0 } },
-        { x = 119.5 * tilePx, y = (ceilY + 1.8) * tilePx,  text = "HOSPITAL & RECLAMATION",             col = { 0.35, 0.95, 1.0 } },
+        { x = 119.5 * tilePx, y = (ceilY + 1.8) * tilePx,  text = "HOSPITAL & HUB BANK",                col = { 0.35, 0.95, 1.0 } },
         { x = 119.5 * tilePx, y = (mainY + 1.8) * tilePx,  text = "FUEL & ARMORY DEPOT",                col = { 0.98, 0.74, 0.28 } },
         { x = 164.5 * tilePx, y = (mainY + 1.8) * tilePx,  text = "QoL ENGINEERING LAB",                col = { 0.80, 0.52, 1.0 } },
     }

@@ -30,6 +30,13 @@ end
 
 function PlayerStats.recalculate(gameState, player)
     player.level = gameState.level or 1
+    player.playerId = gameState.playerId or player.playerId
+    player.playerName = gameState.playerName or player.playerName
+    player.partyId = gameState.partyId
+    player.guildId = gameState.guildId
+    player.friends = gameState.friends
+    player.wantedLevel = gameState.wantedLevel or 0
+    player.grappleTargetMode = player.grappleTargetMode or "hostile"
     player.stats = gameState.stats
     player.weapon = PlayerStats.activeWeapon(gameState, player)
     player.armor = gameState.equipped and gameState.equipped.armor or nil
@@ -65,6 +72,14 @@ function PlayerStats.newPlayer(gameState)
         gravityScale = 1.0,
         restitution = Constants.BODY_RESTITUTION,
     })
+
+    player.playerId = gameState.playerId
+    player.playerName = gameState.playerName
+    player.partyId = gameState.partyId
+    player.guildId = gameState.guildId
+    player.friends = gameState.friends
+    player.wantedLevel = gameState.wantedLevel or 0
+    player.grappleTargetMode = "hostile"
 
     -- Player-specific controller, animation & grappling state
     player.crouching = false

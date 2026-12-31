@@ -7,9 +7,6 @@
 -- =============================================================================
 
 local Constants = require("src.config.constants")
-local Factions = require("src.config.factions")
-local Formulas = require("src.config.formulas")
-local CreatureMod = require("src.entities.creature")
 local WorldGrid = require("src.world.world_grid")
 local Physics = require("src.world.physics")
 local AssetLoader = require("src.assets.asset_loader")
@@ -18,7 +15,6 @@ local PlayerCombat = require("src.player.player_combat")
 local AIPerception = require("src.entities.ai_perception")
 local AIBrain = require("src.entities.ai_brain")
 local AIController = require("src.entities.ai_controller")
-local NNEngine = require("src.ai.nn_engine")
 local NNTrainer = require("src.ai.nn_trainer")
 
 local GuardAI = {}
@@ -30,71 +26,31 @@ local function ensureGuardBrain(guard)
     return guard.brain
 end
 
-function GuardAI.damageGuard(ctx, guard, rawDmg, knockX, knockY, assets, pen, impactMass)
+function GuardAI.damageGuard(ctx, guard, rawDmg, knockX, knockY, assets, pen, impactMass, opts)
     if not guard or guard.hp <= 0 then return 0 end
-    local applied = guard:takeDamage(rawDmg, pen or Constants.PENETRATION_BASE, knockX, knockY, impactMass)
-    if applied > 0 and ctx then
+    local applied = guard:takeDamage(rawDmg, pen or Constants.PENETRATION_BASE, knockX, knockY, impactMass, opts)
+    if applied > 0 and ctx and not (opts and opts.noPopup) then
         Effects.spawnText(ctx, guard.x, guard.y - guard.h - 10, string.format("-%d", math.max(1, math.floor(applied + 0.5))), { 0.45, 0.92, 1.0 })
     end
-    if guard.hp <= 0 and ctx then
-        Effects.spawnParticles(ctx, guard.x, guard.y - 24, { 0.35, 0.92, 1.0 }, 16, 180)
-        AssetLoader.playSound(assets, "death")
+    if guard.hp <= 0 then
+        PlayerCombat.clearContinuousBeam(guard)
+        if ctx then
+            Effects.spawnParticles(ctx, guard.x, guard.y - 24, { 0.35, 0.92, 1.0 }, 16, 180)
+            if not (opts and opts.silent) then
+                AssetLoader.playSound(assets, "death")
+            end
+        end
     end
     return applied
 end
 
 local function fireGuardWeapon(ctx, guard, aimAngle, assets)
     local wpn = guard.weapon
-    if not wpn then return end
-    if not guard:spendEnergy(wpn.energy or Constants.WEAPON_CHARGE_PER_SEC, 0) then
-        return
-    end
-
-    local isLaser = (wpn.sub == "laser")
-    local projMass = wpn.projMass or (isLaser and Constants.LASER_MASS or Constants.BALLISTIC_MASS)
-    local shotDmg = wpn.energyPerShot or (wpn.energy * Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE)
-    local totalShotKE = shotDmg / Constants.DAMAGE_PER_JOULE
-    local braceImpulse = PlayerCombat.computeGroundBraceImpulse(guard)
-    local launchSpeed, recoilJx, recoilJy = Formulas.solveShotRecoilAndSpeed(
-        totalShotKE, projMass, Physics.getMass(guard), aimAngle, guard.onGround, braceImpulse
-    )
-    local dirX, dirY = math.cos(aimAngle), math.sin(aimAngle)
-    local muzzleX = WorldGrid.wrapPixelX(guard.x + dirX * 22)
-    local muzzleY = guard.y + AIController.shoulderOffsetY(guard) + dirY * 18
-
-    local finalShotDmg, isCrit, critMult = CreatureMod.Creature.rollCrit(shotDmg, guard.critRating)
-
-    ctx.projectiles[#ctx.projectiles + 1] = {
-        x = muzzleX,
-        y = muzzleY,
-        vx = (guard.vx or 0) * Constants.PROJECTILE_INHERIT_VELOCITY + dirX * launchSpeed,
-        vy = (guard.vy or 0) * Constants.PROJECTILE_INHERIT_VELOCITY + dirY * launchSpeed,
-        launchSpeed = launchSpeed,
+    if not wpn then return false end
+    return PlayerCombat.fireWeaponForCreature(ctx, guard, wpn, aimAngle, assets, {
         fromPlayer = true,
         fromGuard = true,
-        owner = guard,
-        faction = Factions.get(guard),
-        projectileType = isLaser and "energy" or "ballistic",
-        kineticSpeedDamage = true,
-        dmg = finalShotDmg,
-        pen = guard.penetration or (Constants.PENETRATION_BASE + (wpn.penetration or 0)),
-        projMass = projMass,
-        elem = wpn.element or (isLaser and "energy" or "kinetic"),
-        color = isLaser and { 0.35, 0.96, 1.0 } or { 0.95, 0.88, 0.45 },
-        grav = isLaser and 0 or Constants.GRAVITY,
-        drag = isLaser and Constants.LASER_DRAG_COEFF or Constants.BALLISTIC_DRAG_COEFF,
-        linearDrag = 0,
-        minSpeed = Constants.PROJECTILE_MIN_SPEED,
-        life = Constants.PROJECTILE_MAX_LIFE,
-        r = isLaser and 3.5 or 4.0,
-        isCrit = isCrit,
-        critMult = critMult,
-    }
-
-    PlayerCombat.applyWeaponRecoil(ctx, guard, aimAngle, nil, recoilJx, recoilJy)
-
-    AssetLoader.playSound(assets, isLaser and "laser" or "shoot")
-    return true
+    })
 end
 
 function GuardAI.updateAll(ctx, dt, assets)
@@ -113,56 +69,70 @@ function GuardAI.updateAll(ctx, dt, assets)
             local target, hasLOS, dx, dy, dist = brain:updatePerception(guard, ctx, nil, dt)
             local contact
             if NNTrainer.campaignEnabled and NNTrainer.campaignWeights then
-                if not guard.nnBrain or guard.nnBrain.weights ~= NNTrainer.campaignWeights then
-                    guard.nnBrain = NNEngine.newBrain(NNTrainer.campaignWeights)
-                    NNEngine.resetBrain(guard.nnBrain)
-                end
-                local nnTarget, nnHasLOS, nnDx, nnDy, nnDist = target, hasLOS, dx, dy, dist
-                if not nnTarget and ctx.enemies then
-                    for ei = 1, #ctx.enemies do
-                        local en = ctx.enemies[ei]
-                        if en and (en.hp or 0) > 0 and Factions.isHostile(guard, en) then
-                            local eDx = WorldGrid.shortestHorizontalDistance(en.x, guard.x, ctx.world)
-                            local eDy = (en.y - (en.h or 52) * 0.5) - (guard.y - (guard.h or 52) * 0.5)
-                            if math.abs(eDx) <= Constants.NN_SIGHT_HALF_W and math.abs(eDy) <= Constants.NN_SIGHT_HALF_H then
-                                nnTarget = en
-                                nnDx, nnDy = eDx, eDy
-                                nnDist = math.sqrt(eDx * eDx + eDy * eDy)
-                                nnHasLOS = AIPerception.hasLineOfSight(ctx.world, guard.x, guard.y - (guard.h or 52) * 0.5, en.x, en.y - (en.h or 52) * 0.5)
-                                break
-                            end
-                        end
-                    end
-                end
                 local nnCmd
-                nnCmd, contact = NNTrainer.stepActorWithNN(ctx.world, guard, ctx, nnTarget, nnHasLOS, nnDx, nnDy, nnDist, guard.nnBrain, dt, { skipTimers = true, skipDamage = true })
+                nnCmd, contact = NNTrainer.resolveCampaignStep(ctx, guard, nil, target, hasLOS, dx, dy, dist, dt)
                 guard.cmd = nnCmd
-                local fireRate = (guard.weapon and guard.weapon.rate) or Constants.TARGET_HIT_INTERVAL
-                AIController.updateWeaponWindup(guard, nnCmd.fire, dt, fireRate, function()
-                    return fireGuardWeapon(ctx, guard, guard.aimAngle, assets)
-                end)
+                if guard.weapon and guard.weapon.continuous then
+                    guard.windupTimer = 0
+                    if nnCmd.fire then
+                        PlayerCombat.updateContinuousBeam(ctx, nil, guard, guard.weapon, dt, guard.aimAngle, assets, nil)
+                    else
+                        PlayerCombat.clearContinuousBeam(guard)
+                    end
+                else
+                    PlayerCombat.clearContinuousBeam(guard)
+                    local fireRate = (guard.weapon and guard.weapon.rate) or Constants.TARGET_HIT_INTERVAL
+                    AIController.updateWeaponWindup(guard, nnCmd.fire, dt, fireRate, function()
+                        return fireGuardWeapon(ctx, guard, guard.aimAngle, assets)
+                    end)
+                end
             else
-            local goal = brain:decide(guard)
+            local goal = brain:decide(guard, ctx.world)
             local G = AIBrain.GOALS
             local postX = (guard.leashPost and guard.leashPost.x) or guard.postX or guard.x
             local leashRange = (guard.leashPost and guard.leashPost.range) or Constants.GUARD_LEASH_RANGE
-            local distFromPost = WorldGrid.shortestHorizontalDistance(guard.x, postX)
+            local distFromPost = WorldGrid.shortestHorizontalDistance(guard.x, postX, ctx.world)
             local cmd = AIController.newCommand()
-            cmd.sepVx = AIBrain.computeAllySeparationX(guard, guards)
+            cmd.sepVx = AIBrain.computeAllySeparationX(guard, guards, ctx.world)
 
-            if (goal == G.ENGAGE or goal == G.REPOSITION_FOR_LOS or goal == G.RECHARGE_COVER) and target then
+            -- Priority 1: keep allies alive -> intercept any threat endangering an ally
+            local ally, allyHpRatio, _, allyThreat, allyThreatDist = AIController.findEndangeredAlly(guard, ctx, ctx.world)
+            local protectingAlly = (ally ~= nil and allyThreat ~= nil
+                and (allyThreatDist < Constants.GUARD_ALLY_PROTECT_RANGE or allyHpRatio < 0.85))
+            if protectingAlly then
+                target = allyThreat
+                dx = WorldGrid.shortestHorizontalDistance(target.x, guard.x, ctx.world)
+                dy = (target.y - (target.h or 52) * 0.5) - (guard.y - (guard.h or 52) * 0.5)
+                dist = math.sqrt(dx * dx + dy * dy)
+                hasLOS = AIPerception.hasLineOfSight(ctx.world, guard.x, guard.y - (guard.h or 52) * 0.5, target.x, target.y - (target.h or 52) * 0.5)
+            end
+            local selfHpRatio = (guard.hp or 0) / math.max(1, guard.maxHP or 1)
+            local selfPreserve = (not protectingAlly) and (selfHpRatio <= Constants.GUARD_SELF_PRESERVE_HP_RATIO)
+
+            if (goal == G.ENGAGE or goal == G.REPOSITION_FOR_LOS or goal == G.RECHARGE_COVER or protectingAlly) and target then
                 guard.facing = dx >= 0 and 1 or -1
-                local wpn = guard.weapon
-                local isLaser = wpn and (wpn.sub == "laser" or wpn.projectileType == "energy")
-                local projMass = (wpn and wpn.projMass) or (isLaser and Constants.LASER_MASS or Constants.BALLISTIC_MASS)
-                local shotDmg = wpn and (wpn.energyPerShot or ((wpn.energy or Constants.WEAPON_CHARGE_PER_SEC) * Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE)) or 20
-                local launchSpeed = Physics.projectileSpeedFromEnergy(shotDmg, projMass)
-                local projGrav = isLaser and 0 or Constants.GRAVITY
-                guard.aimAngle = AIPerception.solveAimAngle(guard.x, guard.y + AIController.shoulderOffsetY(guard), target, launchSpeed, projGrav)
+                guard.aimAngle = AIController.solveWeaponAim(guard, target, guard.x, guard.y + AIController.shoulderOffsetY(guard), dx, dy, ctx.world)
                 cmd.aimAngle = guard.aimAngle
 
+                local gMuzzleY = guard.y + AIController.shoulderOffsetY(guard)
+                local unsafeExplosive = AIController.isWeaponUnsafeClose(guard, dist, ctx.world, guard.x, gMuzzleY, guard.aimAngle)
                 local absDx = math.abs(dx)
-                if goal == G.RECHARGE_COVER then
+                if protectingAlly and not unsafeExplosive then
+                    -- Step between endangered ally and its attacker
+                    local midX = WorldGrid.wrapPixelX(ally.x + WorldGrid.shortestHorizontalDistance(target.x, ally.x, ctx.world) * 0.45, ctx.world)
+                    local toMid = WorldGrid.shortestHorizontalDistance(midX, guard.x, ctx.world)
+                    if math.abs(toMid) > 20 then
+                        local wantDir = toMid > 0 and 1 or -1
+                        if math.abs(distFromPost + wantDir * 24) <= leashRange then
+                            cmd.moveDir = wantDir
+                        end
+                    end
+                elseif goal == G.RECHARGE_COVER or selfPreserve then
+                    if math.abs(distFromPost - guard.facing * 24) <= leashRange then
+                        cmd.moveDir = -guard.facing
+                    end
+                    cmd.speedScale = 0.85
+                elseif unsafeExplosive and goal == G.ENGAGE then
                     if math.abs(distFromPost - guard.facing * 24) <= leashRange then
                         cmd.moveDir = -guard.facing
                     end
@@ -206,9 +176,9 @@ function GuardAI.updateAll(ctx, dt, assets)
                     cmd.climbTargetX = target.x
                     cmd.climbTargetY = target.y - (target.h or 32)
                 end
-                cmd.fire = (goal == G.ENGAGE and hasLOS)
+                cmd.fire = (not unsafeExplosive) and ((goal == G.ENGAGE or protectingAlly) and hasLOS)
             elseif goal == G.INVESTIGATE_LAST_SEEN and brain.lastSeenX ~= nil then
-                local invDx = WorldGrid.shortestHorizontalDistance(brain.lastSeenX, guard.x)
+                local invDx = WorldGrid.shortestHorizontalDistance(brain.lastSeenX, guard.x, ctx.world)
                 local invDir = invDx >= 0 and 1 or -1
                 if math.abs(distFromPost + invDir * 24) <= leashRange then
                     cmd.moveDir = invDir
@@ -248,13 +218,23 @@ function GuardAI.updateAll(ctx, dt, assets)
                 end
             end
 
-            AIController.updateStuckRecovery(guard, brain, cmd, dt)
+            AIController.updateStuckRecovery(guard, brain, cmd, dt, ctx.world)
             cmd.crouch = cmd.crouch or AIController.shouldCrouch(guard, ctx, cmd, cmd.fire)
             contact = AIController.executeGround(ctx.world, guard, cmd, dt, 1.0, Constants.CREATURE_GROUND_ACCEL)
-            local fireRate = (guard.weapon and guard.weapon.rate) or Constants.TARGET_HIT_INTERVAL
-            AIController.updateWeaponWindup(guard, cmd.fire, dt, fireRate, function()
-                return fireGuardWeapon(ctx, guard, guard.aimAngle, assets)
-            end)
+            if guard.weapon and guard.weapon.continuous then
+                guard.windupTimer = 0
+                if cmd.fire then
+                    PlayerCombat.updateContinuousBeam(ctx, nil, guard, guard.weapon, dt, guard.aimAngle, assets, nil)
+                else
+                    PlayerCombat.clearContinuousBeam(guard)
+                end
+            else
+                PlayerCombat.clearContinuousBeam(guard)
+                local fireRate = (guard.weapon and guard.weapon.rate) or Constants.TARGET_HIT_INTERVAL
+                AIController.updateWeaponWindup(guard, cmd.fire, dt, fireRate, function()
+                    return fireGuardWeapon(ctx, guard, guard.aimAngle, assets)
+                end)
+            end
             end
             -- Universal creature physics symmetry: Guards take identical fall, wall, ceiling & hazard damage.
             local guardMass = Physics.getMass(guard)

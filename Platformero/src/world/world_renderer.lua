@@ -54,7 +54,9 @@ function WorldRenderer.drawSkyAndParallax(world, cameraX, cameraY, screenWidth, 
         love.graphics.rectangle("fill", 0, i * bandHeight, screenWidth, bandHeight + 1)
     end
 
-    local depthFade = world.isHub and 0 or math.max(0, math.min(1, (cameraY + screenHeight * 0.5 - 40 * world.TILE) / (16 * world.TILE)))
+    local centerTileX = WorldGrid.wrapTileX(math.floor((cameraX + screenWidth * 0.5) / world.TILE), world)
+    local localSurfY = (world.surfaceY and world.surfaceY[centerTileX]) or 40
+    local depthFade = world.isHub and 0 or math.max(0, math.min(1, (cameraY + screenHeight * 0.5 - localSurfY * world.TILE) / (16 * world.TILE)))
 
     if world.isHub then
         for _, star in ipairs(world.stars) do
@@ -121,7 +123,7 @@ function WorldRenderer.drawSurfaceDecor(world, assets, cameraX, cameraY, screenW
     for _, prop in ipairs(world.decor) do
         local image = assets.props[prop.kind]
         if image then
-            local screenX = WorldGrid.shortestHorizontalDistance(prop.x, viewCenterX) + halfWidth
+            local screenX = WorldGrid.shortestHorizontalDistance(prop.x, viewCenterX, world) + halfWidth
             local screenY = prop.y - cameraY
             local imgW, imgH = image:getDimensions()
             local drawW = imgW * prop.scale
@@ -270,7 +272,7 @@ function WorldRenderer.drawTileMap(world, assets, cameraX, cameraY, screenWidth,
     for tileY = startTileY, endTileY do
         for tileX = startTileX, endTileX do
             local tileId = WorldGrid.getTile(world, tileX, tileY)
-            local skipHubDoor = world.isHub and (tileId == TILE_ID.DOOR_CLOSED or tileId == TILE_ID.DOOR_OPEN)
+            local skipHubDoor = (world.isHub or world.isTutorialMission) and (tileId == TILE_ID.DOOR_CLOSED or tileId == TILE_ID.DOOR_OPEN)
             if tileId > 0 and not skipHubDoor then
                 local drawX = tileX * tilePx - cameraX
                 local drawY = tileY * tilePx - cameraY

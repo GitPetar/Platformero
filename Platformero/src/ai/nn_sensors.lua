@@ -57,6 +57,10 @@ for p = 1, 3 do
     NNSensors.INPUT_CHANNELS[#NNSensors.INPUT_CHANNELS + 1] = "proj" .. p .. "_vx"
     NNSensors.INPUT_CHANNELS[#NNSensors.INPUT_CHANNELS + 1] = "proj" .. p .. "_vy"
 end
+-- [116..119] v0.30.1 Newtonian flight fuel & weapon/explosive physics channels (Net2Net appended)
+for _, nm in ipairs({ "self_fly_fuel", "self_weapon_blast", "self_weapon_mode", "target_explosive_threat" }) do
+    NNSensors.INPUT_CHANNELS[#NNSensors.INPUT_CHANNELS + 1] = nm
+end
 
 NNSensors.OUTPUT_CHANNELS = {
     "move_x", "move_y", "jump", "crouch", "drop_through",
@@ -226,7 +230,7 @@ local function probeColumnSupport(world, px, footY, plats, nPlats)
     return -0.6
 end
 
--- Fills `nnBrain.inp[0..115]` with normalized player-parity, feeler, drive & multi-entity inputs.
+-- Fills `nnBrain.inp[0..119]` with normalized player-parity, feeler, drive, multi-entity & fuel/explosive inputs.
 function NNSensors.encode(world, actor, ctx, target, hasLOS, dx, dy, dist, nnBrain)
     local inp = nnBrain.inp
     local ax = actor.x or 0
@@ -244,15 +248,18 @@ function NNSensors.encode(world, actor, ctx, target, hasLOS, dx, dy, dist, nnBra
     -- [0..23] Self body & continuous tool/gadget physics (species-, biome- & weapon-agnostic!)
     local wpn = actor.weapon
     local isMelee = isMeleeActor(actor)
+    local isBomber = (actor.aiBehavior == "flying_bomber" or actor.kind == "bomber_probe")
     local canFly = (actor.flying == true) or (actor.tags and actor.tags.canFly == true)
     local canCrouch = (actor.tags and actor.tags.canCrouch == true)
-    local isLaser = (wpn and (wpn.sub == "laser" or wpn.projectileType == "energy"))
-        or (not actor.hasGear and not isMelee and canFly)
+    local isBeam = (wpn and (wpn.continuous == true or wpn.projectileType == "beam")) or false
+    local isZeroGProj = isBeam
+        or (wpn and (wpn.sub == "plasma" or wpn.sub == "laser" or wpn.projectileType == "energy"))
+        or (not actor.hasGear and not isMelee and not isBomber and canFly)
     local worldGrav = (world and world.gravity) or Constants.GRAVITY
-    -- Continuous projectile gravity ratio: 0 melee, -1 zero-G energy/beam, else projGrav/GRAVITY in [-1, 1]
+    -- Continuous projectile gravity ratio: 0 melee/bomber, -1 zero-G energy/beam, else projGrav/GRAVITY in [-1, 1]
     local projGravMode = 0.0
-    if not isMelee then
-        if isLaser then
+    if not isMelee and not isBomber then
+        if isZeroGProj then
             projGravMode = -1.0
         else
             local pg = worldGrav * ((wpn and wpn.gravityScale) or 1.0)
@@ -262,20 +269,40 @@ function NNSensors.encode(world, actor, ctx, target, hasLOS, dx, dy, dist, nnBra
     local shotCost = (wpn and wpn.energy) or actor.attackEnergyCost or Constants.WEAPON_CHARGE_PER_SEC
     local readyToFire = ((actor.attackCd or 0) <= 0 and (actor.shootCd or 0) <= 0
         and (actor.windupTimer or 0) <= 0 and (actor.pounceWindup or 0) <= 0)
-    local canAffordShot = (actor.energy or 0) >= shotCost
+    local canAffordShot
+    if isBomber then
+        canAffordShot = true
+    elseif isBeam then
+        canAffordShot = (actor.energy or 0) > 1.0
+    else
+        canAffordShot = (actor.energy or 0) >= shotCost
+    end
     local windupFrac = 0.0
     if (actor.windupTimer or 0) > 0 and (actor.windupTotal or 0) > 0 then
         windupFrac = clamp1(1.0 - actor.windupTimer / actor.windupTotal)
     elseif (actor.pounceWindup or 0) > 0 then
         windupFrac = -clamp1(actor.pounceWindup / math.max(0.05, Constants.AI_POUNCE_WINDUP))
+    elseif (actor.detonateTimer or 0) > 0 then
+        windupFrac = clamp1(1.0 - actor.detonateTimer / math.max(0.05, Constants.BOMBER_PROBE_FUSE))
     end
     local launchSpeedNorm = 0.0
-    if not isMelee then
-        local projMass = (wpn and wpn.projMass) or (isLaser and Constants.LASER_MASS or Constants.BALLISTIC_MASS)
-        local shotDmg = (wpn and wpn.energyPerShot) or actor.shotEnergy or Constants.WEAPON_RAW_DPS_BASE
-        local pellets = math.max(1, (wpn and wpn.pellets) or actor.pellets or 1)
-        local estSpeed = Physics.projectileSpeedFromEnergy(shotDmg / pellets, projMass)
-        launchSpeedNorm = clamp1(estSpeed / velNorm)
+    if not isMelee and not isBomber then
+        if isBeam then
+            launchSpeedNorm = 1.0
+        else
+            local projMass = (wpn and wpn.projMass) or (isZeroGProj and Constants.LASER_MASS or Constants.BALLISTIC_MASS)
+            local shotDmg = (wpn and wpn.energyPerShot) or actor.shotEnergy or Constants.WEAPON_RAW_DPS_BASE
+            local pellets = math.max(1, (wpn and wpn.pellets) or actor.pellets or 1)
+            local estSpeed
+            if wpn and (wpn.sub == "rocket" or wpn.sub == "homing") then
+                local launchE = (shotDmg * Constants.ROCKET_LAUNCH_ENERGY_SHARE) / pellets
+                estSpeed = Physics.projectileSpeedFromEnergy(launchE, projMass)
+                    + 0.5 * (wpn.rocketAccel or Constants.ROCKET_BASE_THRUST_ACCEL) * 0.35
+            else
+                estSpeed = Physics.projectileSpeedFromEnergy(shotDmg / pellets, projMass)
+            end
+            launchSpeedNorm = clamp1(estSpeed / velNorm)
+        end
     end
     local aimAngle = actor.aimAngle or ((actor.facing or 1) >= 0 and 0 or math.pi)
     local hasGrapple = (actor.grapple ~= nil)
@@ -316,7 +343,7 @@ function NNSensors.encode(world, actor, ctx, target, hasLOS, dx, dy, dist, nnBra
     inp[23] = clamp1((bodyH / 64.0) * 2.0 - 1.0)
 
     -- [24..33] Local environment physics & proprioceptive feedback (online system identification!)
-    local effGrav = canFly and 0.0 or (worldGrav * (actor.gravityScale ~= nil and actor.gravityScale or 1.0))
+    local effGrav = worldGrav * (actor.gravityScale ~= nil and actor.gravityScale or 1.0)
     local gax, gay = 0.0, 0.0
     if world then
         gax, gay = Physics.sampleGravityFieldAccel(world, ax, ay)
@@ -397,6 +424,18 @@ function NNSensors.encode(world, actor, ctx, target, hasLOS, dx, dy, dist, nnBra
         dSurvive = drives.survive or 0.0
         dForage = drives.forage or 0.0
         dSocial = drives.social or 0.0
+    elseif actor.isGuard or (actor.brain and actor.brain.profileName == "guard") then
+        -- Guards: keep allies alive > stay alive > kill enemies
+        dHunt = (target ~= nil) and 0.65 or 0.15
+        dSurvive = math.min(1.0, 0.55 + (1.0 - hpRatio) * 0.45)
+        dForage = 0.0
+        dSocial = 1.0
+    elseif isBomber then
+        -- Kamikaze Probes: maximize enemy blast damage, minimize ally blast damage
+        dHunt = 1.0
+        dSurvive = 0.0
+        dForage = 0.0
+        dSocial = 0.85
     else
         dHunt = (target ~= nil) and (profile and profile.aggression or 0.8) or 0.2
         dSurvive = math.min(1.0, (profile and profile.caution or 0.35) + (1.0 - hpRatio) * 0.65)
@@ -425,7 +464,7 @@ function NNSensors.encode(world, actor, ctx, target, hasLOS, dx, dy, dist, nnBra
         inp[53] = clamp1(((target.hp or 0) / math.max(1, target.maxHP or 1)) * 2.0 - 1.0)
         inp[54] = target.onGround and 1.0 or -1.0
         inp[55] = target.crouching and 1.0 or -1.0
-        inp[56] = (((target.windupTimer or 0) > 0) or ((target.pounceWindup or 0) > 0)) and 1.0 or -1.0
+        inp[56] = (((target.windupTimer or 0) > 0) or ((target.pounceWindup or 0) > 0) or ((target.detonateTimer or 0) > 0) or (target.activeBeam ~= nil)) and 1.0 or -1.0
         inp[57] = (target.flying == true) and 1.0 or -1.0
         inp[58] = isMeleeActor(target) and 1.0 or -1.0
         inp[59] = log2Norm((actor.mass or Constants.MASS_BASE) / math.max(1.0, target.mass or Constants.MASS_BASE), 2.0)
@@ -448,6 +487,13 @@ function NNSensors.encode(world, actor, ctx, target, hasLOS, dx, dy, dist, nnBra
         end
     end
     if ctx then
+        if ctx.players then
+            for i = 1, #ctx.players do
+                local entry = ctx.players[i]
+                considerThreat2(entry and (entry.player or entry))
+            end
+        end
+        if ctx.localPlayer then considerThreat2(ctx.localPlayer) end
         if ctx.player then considerThreat2(ctx.player) end
         if ctx.enemies then
             for i = 1, #ctx.enemies do considerThreat2(ctx.enemies[i]) end
@@ -482,32 +528,50 @@ function NNSensors.encode(world, actor, ctx, target, hasLOS, dx, dy, dist, nnBra
             ecoVis = 1.0
         end
     end
-    if ecoVis < 0 and actor.leashPost and actor.leashPost.x and actor.leashPost.y then
-        local ldx = WorldGrid.shortestHorizontalDistance(actor.leashPost.x, ax, world)
-        local ldy = actor.leashPost.y - ay
-        if math.abs(ldx) <= halfW and math.abs(ldy) <= halfH then
-            ecoX = clamp1(ldx / halfW); ecoY = clamp1(ldy / halfH); ecoRole = 0.0; ecoVis = 1.0
-        end
-    end
+    -- Scan visible same-faction allies BEFORE falling back to static leashPost so Guards
+    -- always sense endangered allies and Kamikaze Probes always sense nearby allies to avoid!
     if ecoVis < 0 and ctx then
-        local nearAlly, nearAllyD2 = nil, math.huge
+        local isGuardRole = actor.isGuard or (actor.brain and actor.brain.profileName == "guard") or dSocial >= 0.90
+        local pickAlly, pickHpRatio, pickD2 = nil, 2.0, math.huge
         local function considerAlly(e)
             if not e or e == actor or (e.hp or 0) <= 0 or not Factions.isSameFaction(actor, e) then return end
             local adx = WorldGrid.shortestHorizontalDistance(e.x or 0, ax, world)
             local ady = ((e.y or 0) - (e.h or 48) * 0.5) - ay
             if math.abs(adx) <= halfW and math.abs(ady) <= halfH then
                 local d2 = adx * adx + ady * ady
-                if d2 < nearAllyD2 then nearAllyD2 = d2; nearAlly = e end
+                local eHpR = (e.hp or 0) / math.max(1.0, e.maxHP or 1.0)
+                if isGuardRole and not isBomber then
+                    -- Guards prioritize the most injured visible ally (tie-break: closest)
+                    if eHpR < pickHpRatio - 0.01 or (math.abs(eHpR - pickHpRatio) <= 0.01 and d2 < pickD2) then
+                        pickHpRatio = eHpR; pickD2 = d2; pickAlly = e
+                    end
+                elseif d2 < pickD2 then
+                    pickHpRatio = eHpR; pickD2 = d2; pickAlly = e
+                end
             end
         end
+        if ctx.players then
+            for i = 1, #ctx.players do
+                local entry = ctx.players[i]
+                considerAlly(entry and (entry.player or entry))
+            end
+        end
+        if ctx.localPlayer then considerAlly(ctx.localPlayer) end
         if ctx.player then considerAlly(ctx.player) end
         if ctx.enemies then for i = 1, #ctx.enemies do considerAlly(ctx.enemies[i]) end end
         if ctx.guards then for i = 1, #ctx.guards do considerAlly(ctx.guards[i]) end end
-        if nearAlly then
-            ecoX = clamp1(WorldGrid.shortestHorizontalDistance(nearAlly.x or 0, ax, world) / halfW)
-            ecoY = clamp1((((nearAlly.y or 0) - (nearAlly.h or 48) * 0.5) - ay) / halfH)
-            ecoRole = 1.0
+        if pickAlly then
+            ecoX = clamp1(WorldGrid.shortestHorizontalDistance(pickAlly.x or 0, ax, world) / halfW)
+            ecoY = clamp1((((pickAlly.y or 0) - (pickAlly.h or 48) * 0.5) - ay) / halfH)
+            ecoRole = (isGuardRole and not isBomber) and (0.5 + 0.5 * (1.0 - math.max(0.0, math.min(1.0, pickHpRatio)))) or 1.0
             ecoVis = 1.0
+        end
+    end
+    if ecoVis < 0 and actor.leashPost and actor.leashPost.x and actor.leashPost.y then
+        local ldx = WorldGrid.shortestHorizontalDistance(actor.leashPost.x, ax, world)
+        local ldy = actor.leashPost.y - ay
+        if math.abs(ldx) <= halfW and math.abs(ldy) <= halfH then
+            ecoX = clamp1(ldx / halfW); ecoY = clamp1(ldy / halfH); ecoRole = 0.0; ecoVis = 1.0
         end
     end
     inp[64] = ecoX; inp[65] = ecoY; inp[66] = ecoRole; inp[67] = ecoVis
@@ -593,6 +657,43 @@ function NNSensors.encode(world, actor, ctx, target, hasLOS, dx, dy, dist, nnBra
     writeProj(1, p1)
     writeProj(2, p2)
     writeProj(3, p3)
+
+    -- [116..119] v0.30.1 Newtonian flight fuel & weapon/explosive physics channels
+    if canFly then
+        local fRatio = (actor.fuel or 0) / math.max(0.1, actor.maxFuel or Constants.FLY_FUEL_MAX)
+        inp[116] = clamp1(fRatio * 2.0 - 1.0)
+    else
+        inp[116] = 0.0
+    end
+    if isBomber then
+        inp[117] = clamp1(Constants.BOMBER_PROBE_BLAST_RADIUS / 200.0)
+    elseif wpn and wpn.explosive then
+        inp[117] = clamp1((wpn.blastRadius or wpn.blast or Constants.BLAST_BASE_RADIUS) / 200.0)
+    else
+        inp[117] = 0.0
+    end
+    if isBeam then
+        inp[118] = 1.0
+    elseif wpn and wpn.bouncesAllSolids then
+        inp[118] = 0.5
+    elseif wpn and wpn.sub == "mine" then
+        inp[118] = -0.5
+    elseif isBomber then
+        inp[118] = -1.0
+    else
+        inp[118] = 0.0
+    end
+    if targetOnScreen then
+        if target.aiBehavior == "flying_bomber" or target.kind == "bomber_probe" then
+            inp[119] = (target.detonateTimer or 0) > 0 and 1.0 or 0.75
+        elseif target.weapon and target.weapon.explosive then
+            inp[119] = clamp1(((target.weapon.blastRadius or target.weapon.blast or 100) / 200.0) * 0.8)
+        else
+            inp[119] = 0.0
+        end
+    else
+        inp[119] = 0.0
+    end
 end
 
 -- Decodes `nnBrain.out[0..11]` into `cmd` (universal AIController command struct).

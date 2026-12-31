@@ -6,7 +6,7 @@
 --   src/config/    -> Tunable constants, tile IDs, biomes, fuels, item catalogs
 --   src/core/      -> RNG, pure-Lua save/load, keybinds, music, game state
 --   src/items/     -> Item IDs, procedural gear factory, backpack & equip logic
---   src/galaxy/    -> Superposition star map & 3-tier ship fuel bay
+--   src/galaxy/    -> Superposition star map & unified LY ship fuel bay
 --   src/assets/    -> Tile atlas, sprites, procedural SFX, asset loader
 --   src/world/     -> Wrapping grid, planet/hub generators, physics, renderers
 --   src/player/    -> Stats, pendulum grapple, movement, death, combat, renderer
@@ -36,6 +36,7 @@ local UIKeybindsPanel = require("src.ui.ui_keybinds_panel")
 local UIScreens = require("src.ui.ui_screens")
 local Session = require("src.game.session")
 local Interactions = require("src.game.interactions")
+local Tutorial = require("src.game.tutorial")
 local SmokeAndTests = require("src.game.smoke_and_tests")
 local NNTrainer = require("src.ai.nn_trainer")
 
@@ -196,9 +197,17 @@ function love.keypressed(key)
     end
     if not session.state then return end
 
+    if key == "f1" then
+        session.helpOpen = not session.helpOpen
+        return
+    end
     if key == "f5" then
-        session:save()
-        session:toast("Game Saved!")
+        if session.isTestArena or session.isTutorialMission then
+            session:toast("Saving is disabled in Tutorial / Sandbox.")
+        else
+            session:save()
+            session:toast("Game Saved!")
+        end
         return
     end
     if key == "f8" then
@@ -216,7 +225,8 @@ function love.keypressed(key)
     end
 
     if key == "escape" then
-        if session.deathModal then session.deathModal = false
+        if session.helpOpen then session.helpOpen = false
+        elseif session.deathModal then session.deathModal = false
         elseif session.invOpen then session.invOpen = false
         elseif session.hubOverlay ~= nil then session.hubOverlay = nil
         else
@@ -226,7 +236,7 @@ function love.keypressed(key)
         end
         return
     end
-    if session.pauseOpen then return end
+    if session.pauseOpen or session.helpOpen then return end
 
     if Keybinds.isActionKey(session.state, "inventory", key) then
         if session.state.location == "planet" or session.state.location == "hub" then
@@ -267,7 +277,7 @@ function love.keypressed(key)
         elseif Keybinds.isActionKey(state, "swap", key) and state.maxWeaponSlots > 1 then
             local nextSlot = (player.pendingSlot or player.activeSlot) % state.maxWeaponSlots + 1
             PlayerStats.requestWeaponSwap(state, player, nextSlot, session.assets)
-        elseif Keybinds.isActionKey(state, "jump", key) or Keybinds.isActionKey(state, "up", key) then
+        elseif Keybinds.isActionKey(state, "jump", key) then
             player._jumpQueued = true
         end
     end
@@ -331,6 +341,14 @@ end
 -- =============================================================================
 -- LÖVE LIFECYCLE: UPDATE
 -- =============================================================================
+local function computeAimAngle(player, sw, sh, camOffX, camOffY)
+    local shoulderOffY = (player and player.crouching) and Constants.HUMANOID_CROUCH_SHOULDER_Y or Constants.HUMANOID_STANDING_SHOULDER_Y
+    local shoulderScreenX = sw * 0.5 - (camOffX or 0)
+    local shoulderScreenY = sh * 0.5 + (shoulderOffY - Constants.HUMANOID_STANDING_SHOULDER_Y) - (camOffY or 0)
+    local mx, my = love.mouse.getPosition()
+    return math.atan2(my - shoulderScreenY, mx - shoulderScreenX)
+end
+
 function love.update(dt)
     if watchLab then
         NNTrainer.updateWatchLab(watchLab, math.min(dt, 0.05))
@@ -365,10 +383,11 @@ function love.update(dt)
     end
 
     -- Walkable gameplay simulation (Planet or Hub Station interior)
-    if session:inWalkableWorld() and not session.invOpen and not session.pauseOpen and not session.deathModal then
-        local sw, sh = love.graphics.getDimensions()
+    local sw, sh = love.graphics.getDimensions()
+    if session:inWalkableWorld() and not session.invOpen and not session.pauseOpen and not session.helpOpen and not session.deathModal then
         local mx, my = love.mouse.getPosition()
-        local aimAngle = math.atan2(my - (sh * 0.5 - 8), mx - sw * 0.5)
+        session:updateCameraLook(dt, sw, sh, love.mouse.isDown(2), mx, my)
+        local aimAngle = computeAimAngle(session.player, sw, sh, session.camOffsetX, session.camOffsetY)
         local isHub = session.ctx.world.isHub
         local state = session.state
 
@@ -383,13 +402,17 @@ function love.update(dt)
             grappleDown = Keybinds.isActionDown(state, "grapple") or love.mouse.isDown(3),
             dash = Keybinds.isActionDown(state, "dash"),
             fire = (not isHub) and (not session.suppressFireUntilRelease) and love.mouse.isDown(1),
-            alt = (not isHub) and love.mouse.isDown(2),
             aimAngle = aimAngle,
         }
         session.player._jumpQueued = false
         session.player._grappleQueued = false
 
         WorldSimulator.update(session.ctx, session.state, session.player, dt, input, session.assets)
+    else
+        session:updateCameraLook(dt, sw, sh, false)
+    end
+    if not session.helpOpen then
+        Tutorial.update(session, dt)
     end
 
     if smokeState.active then
@@ -418,10 +441,11 @@ function love.draw()
     if session.ctx ~= nil and (session.state.location == "planet" or session.state.location == "hub") then
         local player = session.player
         local shakeX, shakeY = session:getShakeOffset()
-        local camX = player.x - sw * 0.5 + shakeX
-        local camY = player.y - 34 - sh * 0.5 + shakeY
-        local mx, my = love.mouse.getPosition()
-        local aimAngle = math.atan2(my - (sh * 0.5 - 8), mx - sw * 0.5)
+        local camOffX = session.camOffsetX or 0
+        local camOffY = session.camOffsetY or 0
+        local camX = player.x - sw * 0.5 + camOffX + shakeX
+        local camY = player.y + Constants.HUMANOID_STANDING_SHOULDER_Y - sh * 0.5 + camOffY + shakeY
+        local aimAngle = computeAimAngle(player, sw, sh, camOffX, camOffY)
         local time = session.state.gameTime
 
         WorldRenderer.drawSkyAndParallax(session.ctx.world, camX, camY, sw, sh, time, session.assets)
@@ -431,10 +455,14 @@ function love.draw()
         if not session.invOpen and not session.pauseOpen and session.hubOverlay == nil then
             GrapplingHook.drawAimIndicator(session.ctx.world, player, session.state, camX, camY, sw, aimAngle, time)
         end
-        GrapplingHook.draw(player, session.state, camX, camY, sw)
-        PlayerRenderer.draw(player, session.state, session.assets, sw * 0.5 - shakeX, sh * 0.5 + 34 - shakeY, aimAngle)
+        GrapplingHook.draw(player, session.state, camX, camY, sw, session.ctx.world)
+        PlayerRenderer.draw(player, session.state, session.assets, sw * 0.5 - camOffX - shakeX, sh * 0.5 - Constants.HUMANOID_STANDING_SHOULDER_Y - camOffY - shakeY, aimAngle, session.ctx.world)
         LightingRenderer.draw(session.ctx.world, session.assets, camX, camY, sw, sh, player, aimAngle, session.ctx.projectiles)
+        if not session.invOpen and not session.pauseOpen and session.hubOverlay == nil then
+            Tutorial.drawWorldCues(session, camX, camY, sw, sh, time)
+        end
         UIPlanetHud.draw(session, sw, sh)
+        Tutorial.drawHud(session, sw, sh)
 
         if session.invOpen then
             love.graphics.setColor(0, 0, 0, 0.65)
@@ -452,6 +480,7 @@ function love.draw()
         UIScreens.drawBridgeUI(session, sw, sh)
     end
 
+    Tutorial.drawQuickHelpModal(session, sw, sh)
     UIScreens.drawPauseMenu(session, sw, sh)
     UIScreens.drawToast(session, sw)
 end

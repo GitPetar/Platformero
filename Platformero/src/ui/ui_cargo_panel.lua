@@ -6,6 +6,7 @@
 -- =============================================================================
 
 local Constants = require("src.config.constants")
+local Keybinds = require("src.core.keybinds")
 local Fuels = require("src.config.fuels")
 local ItemsData = require("src.config.items_data")
 local AssetLoader = require("src.assets.asset_loader")
@@ -27,8 +28,8 @@ local STAT_ROWS = {
 
 local EQUIP_SLOTS = {
     { key = "armor",   label = "ARMOR" },
-    { key = "grapple", label = "GRAPPLE [F]" },
-    { key = "pack",    label = "PACK [L-SHIFT]" },
+    { key = "grapple", action = "grapple", label = "GRAPPLE" },
+    { key = "pack",    action = "dash",    label = "PACK" },
 }
 
 local function drawStatsAndWeapons(session, colX, startY)
@@ -112,8 +113,11 @@ local function drawGearSlots(session, colX, startY)
         love.graphics.rectangle("fill", colX, sy, 360, 35, 4, 4)
 
         local titleColor = ItemsData.itemColor(item)
+        local slotLabel = slotDef.action
+            and (slotDef.label .. " [" .. Keybinds.label(state, slotDef.action) .. "]")
+            or slotDef.label
         love.graphics.setColor(titleColor)
-        love.graphics.print(slotDef.label .. ": " .. (item and ItemFactory.formatName(item) or "NONE"), colX + 10, sy + 3)
+        love.graphics.print(slotLabel .. ": " .. (item and ItemFactory.formatName(item) or "NONE"), colX + 10, sy + 3)
         if item then
             love.graphics.setColor(0.75, 0.82, 0.9, 1)
             love.graphics.print(ItemFactory.describeItem(item), colX + 10, sy + 18)
