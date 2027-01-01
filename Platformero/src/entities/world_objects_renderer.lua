@@ -478,7 +478,9 @@ local function drawSingleEnemy(enemy, assets, sx, sy, time)
             windupFrac = windupFrac, recoveryFrac = recovFrac, hasWeapon = true, weapon = wpn,
         })
         SkeletonRenderer.drawHumanoid(pose, "humanoid", {
-            tint = statusTint, armorWeightRoll = 2.4, weapon = wpn, muzzleFlash = recovFrac > 0.65 and 0.06 or 0,
+            tint = statusTint, armorWeightRoll = 2.4, weapon = wpn,
+            windupFrac = windupFrac, time = time,
+            muzzleFlash = recovFrac > 0.65 and ((wpn.continuous == true or wpn.sub == "laser_beam") and 0.12 or 0.06) or 0,
         })
     elseif rig == "guardian" then
         love.graphics.setColor(1.0, 0.82, 0.42, 0.20)
@@ -492,7 +494,9 @@ local function drawSingleEnemy(enemy, assets, sx, sy, time)
             windupFrac = windupFrac, recoveryFrac = recovFrac, hasWeapon = true, weapon = wpn,
         })
         SkeletonRenderer.drawHumanoid(pose, "guardian", {
-            tint = statusTint, armorWeightRoll = 4.2, weapon = wpn, muzzleFlash = recovFrac > 0.65 and 0.07 or 0,
+            tint = statusTint, armorWeightRoll = 4.2, weapon = wpn,
+            windupFrac = windupFrac, time = time,
+            muzzleFlash = recovFrac > 0.65 and ((wpn.continuous == true or wpn.sub == "laser_beam") and 0.13 or 0.07) or 0,
         })
     elseif rig == "boss" then
         local pose = SkeletonRig.solveArchitectBoss({
@@ -530,8 +534,8 @@ local function drawSingleEnemy(enemy, assets, sx, sy, time)
         SkeletonRenderer.drawDrone(pose, statusTint)
     end
 
-    -- Readable pre-shot windup telegraph glint
-    if windupFrac > 0 then
+    -- Readable pre-shot windup telegraph glint (non-humanoids; humanoids render muzzle-locked weapon charge FX)
+    if windupFrac > 0 and rig ~= "humanoid" and rig ~= "raider" and rig ~= "guardian" then
         local tx = sx + math.cos(aim) * 20
         local ty = sy - (enemy.crouching and 20 or 32) + math.sin(aim) * 16
         love.graphics.setColor(1.0, 0.45, 0.22, 0.35 + 0.55 * windupFrac)
@@ -573,21 +577,46 @@ local function drawActiveBeam(beam, cameraX, cameraY, screenWidth, world)
     local y2 = beam.y2 - cameraY
     local col = beam.color or { 1.0, 0.35, 0.35 }
     local w = beam.width or 3.5
-    love.graphics.setLineWidth(w * 2.4)
-    love.graphics.setColor(col[1], col[2], col[3], 0.30)
+
+    if beam.charging then
+        local cf = math.max(0, math.min(1, beam.chargeFrac or 0))
+        local nowT = (love and love.timer and love.timer.getTime) and love.timer.getTime() or 0
+        local pulse = 0.70 + 0.30 * math.sin(nowT * 26)
+        love.graphics.setLineWidth(2.0 + 3.0 * cf)
+        love.graphics.setColor(col[1], col[2], col[3], (0.14 + 0.28 * cf) * pulse)
+        love.graphics.line(x1, y1, x2, y2)
+        love.graphics.setLineWidth(1.0 + 1.4 * cf)
+        love.graphics.setColor(col[1], col[2], col[3], 0.35 + 0.60 * cf)
+        love.graphics.line(x1, y1, x2, y2)
+        if cf > 0.55 then
+            love.graphics.setLineWidth(0.9)
+            love.graphics.setColor(1, 1, 1, ((cf - 0.55) / 0.45) * 0.85)
+            love.graphics.line(x1, y1, x2, y2)
+        end
+        love.graphics.setLineWidth(1.4)
+        love.graphics.setColor(col[1], col[2], col[3], (0.45 + 0.50 * cf) * pulse)
+        love.graphics.circle("line", x2, y2, 18 * (1 - cf) + 4)
+        love.graphics.setColor(1, 0.98, 0.88, 0.65 + 0.35 * cf)
+        love.graphics.circle("fill", x2, y2, 2.2 + 2.6 * cf)
+        love.graphics.setLineWidth(1)
+        return
+    end
+
+    love.graphics.setLineWidth(w * 2.8)
+    love.graphics.setColor(col[1], col[2], col[3], 0.32)
     love.graphics.line(x1, y1, x2, y2)
     love.graphics.setLineWidth(w)
-    love.graphics.setColor(col[1], col[2], col[3], 0.92)
+    love.graphics.setColor(col[1], col[2], col[3], 0.95)
     love.graphics.line(x1, y1, x2, y2)
-    love.graphics.setLineWidth(math.max(1.2, w * 0.42))
-    love.graphics.setColor(1, 1, 1, 0.95)
+    love.graphics.setLineWidth(math.max(1.6, w * 0.48))
+    love.graphics.setColor(1, 1, 1, 0.98)
     love.graphics.line(x1, y1, x2, y2)
     love.graphics.setLineWidth(1)
     if beam.hit then
-        love.graphics.setColor(col[1], col[2], col[3], 0.75)
-        love.graphics.circle("fill", x2, y2, w * 2.2)
-        love.graphics.setColor(1, 1, 1, 0.95)
-        love.graphics.circle("fill", x2, y2, w * 0.9)
+        love.graphics.setColor(col[1], col[2], col[3], 0.78)
+        love.graphics.circle("fill", x2, y2, w * 2.6)
+        love.graphics.setColor(1, 1, 1, 0.98)
+        love.graphics.circle("fill", x2, y2, w * 1.1)
     end
 end
 
@@ -633,55 +662,90 @@ local function drawProjectilesAndEffects(ctx, assets, cameraX, cameraY, screenWi
                 love.graphics.circle("fill", sx, sy, r + 1)
                 love.graphics.setColor(armed and { 1.0, 0.28, 0.22 } or { 1.0, 0.78, 0.22 })
                 love.graphics.circle("fill", sx, sy, r * 0.5)
-            elseif proj.projectileType == "ricochet" then
-                love.graphics.setColor(col[1], col[2], col[3], 0.35)
-                love.graphics.circle("fill", sx, sy, r * 1.8)
-                love.graphics.setColor(col[1], col[2], col[3], 1)
-                love.graphics.setLineWidth(2.2)
-                love.graphics.circle("line", sx, sy, r)
-                love.graphics.setLineWidth(1)
-                love.graphics.setColor(1, 1, 1, 0.9)
-                love.graphics.circle("fill", sx, sy, 2)
-            elseif proj.projectileType == "grenade" then
-                local blink = proj.fuse and proj.fuse < 0.7 and (math.sin(proj.fuse * 24) > 0)
-                love.graphics.setColor(blink and { 1.0, 0.25, 0.20 } or col)
-                love.graphics.circle("fill", sx, sy, r)
-                love.graphics.setColor(0.18, 0.22, 0.28, 1)
-                love.graphics.circle("line", sx, sy, r)
-            elseif proj.projectileType == "rocket" or proj.projectileType == "homing" then
+            else
+                -- Composable component visual layers (works automatically for any weapon combo!)
                 local ang = speed > 1 and math.atan2(proj.vy, proj.vx) or 0
                 local fx, fy = math.cos(ang), math.sin(ang)
-                if (proj.rocketFuel or 0) > 0 then
-                    love.graphics.setColor(1.0, 0.65, 0.20, 0.75)
-                    love.graphics.line(sx - fx * 6, sy - fy * 6, sx - fx * 20, sy - fy * 20)
-                end
-                love.graphics.setColor(proj.homing and { 1.0, 0.45, 0.92 } or col)
-                love.graphics.circle("fill", sx, sy, r)
-                love.graphics.setColor(1, 1, 1, 0.9)
-                love.graphics.circle("fill", sx + fx * 3, sy + fy * 3, 2)
-            else
-                local energyRatio = 1.0
-                if proj.projectileType == "energy" and proj.launchSpeed and proj.launchSpeed > 0 then
-                    local ratio = speed / proj.launchSpeed
-                    energyRatio = math.max(0.22, math.min(1.0, ratio * ratio))
+                local nx, ny = -fy, fx
+                local hasThrust = ((proj.rocketThrust or 0) > 0 and (proj.rocketFuel or 0) > 0)
+
+                -- 1. Thruster exhaust plume layer
+                if hasThrust then
+                    if proj.accelRocket then
+                        local flameLen = 10 + math.min(58, speed * 0.024)
+                        love.graphics.setLineWidth(4.2)
+                        love.graphics.setColor(1.0, 0.55, 0.14, 0.72)
+                        love.graphics.line(sx - fx * 6, sy - fy * 6, sx - fx * (6 + flameLen), sy - fy * (6 + flameLen))
+                        love.graphics.setLineWidth(2.0)
+                        love.graphics.setColor(1.0, 0.96, 0.72, 0.94)
+                        love.graphics.line(sx - fx * 5, sy - fy * 5, sx - fx * (5 + flameLen * 0.58), sy - fy * (5 + flameLen * 0.58))
+                        love.graphics.setLineWidth(1)
+                    else
+                        love.graphics.setColor(1.0, 0.65, 0.20, 0.75)
+                        love.graphics.line(sx - fx * 6, sy - fy * 6, sx - fx * 20, sy - fy * 20)
+                    end
                 end
 
-                if speed > 80 then
-                    local tailLen = math.min(28, speed * (proj.projectileType == "energy" and 0.032 or 0.025))
-                    local tailX = sx - (proj.vx / speed) * tailLen
-                    local tailY = sy - (proj.vy / speed) * tailLen
-                    love.graphics.setLineWidth(r * (proj.projectileType == "energy" and 1.1 or 1.3))
-                    love.graphics.setColor(col[1], col[2], col[3], 0.45 * energyRatio)
-                    love.graphics.line(sx, sy, tailX, tailY)
+                -- 2. Body layer
+                if proj.accelRocket then
+                    love.graphics.setColor(col[1], col[2], col[3], 1)
+                    love.graphics.polygon("fill",
+                        sx + fx * (r + 4), sy + fy * (r + 4),
+                        sx - fx * r + nx * (r * 0.72), sy - fy * r + ny * (r * 0.72),
+                        sx - fx * r - nx * (r * 0.72), sy - fy * r - ny * (r * 0.72)
+                    )
+                    love.graphics.setColor(1, 0.98, 0.90, 0.95)
+                    love.graphics.circle("fill", sx + fx * 3, sy + fy * 3, 2)
+                elseif proj.homing then
+                    love.graphics.setColor(1.0, 0.45, 0.92, 1)
+                    love.graphics.circle("fill", sx, sy, r)
+                    love.graphics.setColor(1, 1, 1, 0.9)
+                    love.graphics.circle("fill", sx + fx * 3, sy + fy * 3, 2)
+                elseif proj.fuse then
+                    local blink = proj.fuse < 0.7 and (math.sin(proj.fuse * 24) > 0)
+                    love.graphics.setColor(blink and { 1.0, 0.25, 0.20 } or col)
+                    love.graphics.circle("fill", sx, sy, r)
+                    love.graphics.setColor(0.18, 0.22, 0.28, 1)
+                    love.graphics.circle("line", sx, sy, r)
+                else
+                    local energyRatio = 1.0
+                    if proj.projectileType == "energy" and proj.launchSpeed and proj.launchSpeed > 0 then
+                        local ratio = speed / proj.launchSpeed
+                        energyRatio = math.max(0.22, math.min(1.0, ratio * ratio))
+                    end
+                    if speed > 80 then
+                        local tailLen = math.min(28, speed * (proj.projectileType == "energy" and 0.032 or 0.025))
+                        local tailX = sx - (proj.vx / speed) * tailLen
+                        local tailY = sy - (proj.vy / speed) * tailLen
+                        love.graphics.setLineWidth(r * (proj.projectileType == "energy" and 1.1 or 1.3))
+                        love.graphics.setColor(col[1], col[2], col[3], 0.45 * energyRatio)
+                        love.graphics.line(sx, sy, tailX, tailY)
+                        love.graphics.setLineWidth(1)
+                    end
+                    love.graphics.setColor(col[1], col[2], col[3], 0.35 * energyRatio)
+                    love.graphics.circle("fill", sx, sy, r * 1.9)
+                    love.graphics.setColor(col[1], col[2], col[3], energyRatio)
+                    love.graphics.circle("fill", sx, sy, r)
+                    love.graphics.setColor(1, 1, 1, 0.85 * energyRatio)
+                    love.graphics.circle("fill", sx, sy, math.max(1.5, r * 0.45))
+                end
+
+                -- 3. Bounce rim overlay (works on Ricochet, Homing Disk, Bouncing Rocket, etc.)
+                if proj.bouncesAllSolids and not proj.fuse then
+                    love.graphics.setColor(col[1], col[2], col[3], 0.95)
+                    love.graphics.setLineWidth(2.2)
+                    love.graphics.circle("line", sx, sy, r + 1.5)
                     love.graphics.setLineWidth(1)
                 end
 
-                love.graphics.setColor(col[1], col[2], col[3], 0.35 * energyRatio)
-                love.graphics.circle("fill", sx, sy, r * 1.9)
-                love.graphics.setColor(col[1], col[2], col[3], energyRatio)
-                love.graphics.circle("fill", sx, sy, r)
-                love.graphics.setColor(1, 1, 1, 0.85 * energyRatio)
-                love.graphics.circle("fill", sx, sy, math.max(1.5, r * 0.45))
+                -- 4. Supersonic Mach shock chevron overlay (any accelerating thruster above reference speed)
+                if proj.accelRocket and speed >= Constants.ROCKET_SPEED_REF then
+                    love.graphics.setLineWidth(1.8)
+                    love.graphics.setColor(0.75, 0.96, 1.0, 0.82)
+                    love.graphics.line(sx + fx * (r + 7), sy + fy * (r + 7), sx - fx * 7 + nx * 13, sy - fy * 7 + ny * 13)
+                    love.graphics.line(sx + fx * (r + 7), sy + fy * (r + 7), sx - fx * 7 - nx * 13, sy - fy * 7 - ny * 13)
+                    love.graphics.setLineWidth(1)
+                end
             end
         end
     end
@@ -762,7 +826,9 @@ local function drawSingleGuard(guard, sx, sy, time, world, cameraX, cameraY, scr
         tint = statusTint,
         armorWeightRoll = (guard.armor and guard.armor.weightRoll) or 2.8,
         weapon = wpn,
-        muzzleFlash = recovFrac > 0.65 and 0.06 or 0,
+        windupFrac = windupFrac,
+        time = time,
+        muzzleFlash = recovFrac > 0.65 and ((wpn.continuous == true or wpn.sub == "laser_beam") and 0.12 or 0.06) or 0,
     })
 
     -- Friendly Guard badge & cyan HP bar

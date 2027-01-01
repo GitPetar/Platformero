@@ -9,6 +9,7 @@
 -- =============================================================================
 
 local Constants = require("src.config.constants")
+local Formulas = require("src.config.formulas")
 local Factions = require("src.config.factions")
 local Tiles = require("src.config.tiles")
 local WorldGrid = require("src.world.world_grid")
@@ -30,12 +31,20 @@ local function hitSolidWall(ctx, proj)
 end
 
 local function detonateProjectile(ctx, gameState, player, proj, assets)
+    local totalEnergy = proj.warheadEnergy or proj.dmg or 0
+    local blastR = proj.blastRadius or proj.blast or Constants.BLAST_BASE_RADIUS
+    if proj.accelRocket then
+        local spd = math.sqrt((proj.vx or 0) ^ 2 + (proj.vy or 0) ^ 2)
+        local spdScale = Formulas.rocketSpeedDamageScale(spd)
+        totalEnergy = totalEnergy * spdScale
+        blastR = blastR * Formulas.rocketBlastRadiusScale(spdScale)
+    end
     Explosions.detonate(ctx, gameState, player, {
         x = proj.x,
         y = proj.y,
-        totalDamageEnergy = proj.warheadEnergy or proj.dmg or 0,
+        totalDamageEnergy = totalEnergy,
         pen = proj.pen or Constants.PENETRATION_BASE,
-        radius = proj.blastRadius or proj.blast or Constants.BLAST_BASE_RADIUS,
+        radius = blastR,
         blastRadiusScale = proj.blastRadiusScale or 1.0,
         owner = proj.owner,
         faction = proj.faction,
@@ -296,12 +305,15 @@ function Projectiles.updateAll(ctx, gameState, player, dt, assets)
                 local dirX = spdNow > 1e-3 and (proj.vx / spdNow) or 1
                 local dirY = spdNow > 1e-3 and (proj.vy / spdNow) or 0
                 if proj.stabilized then
-                    proj.vy = proj.vy - (proj.grav or 0) * Constants.ROCKET_GYRO_LIFT_RATIO * dt
+                    proj.vy = proj.vy - (proj.grav or 0) * (proj.gyroLiftRatio or Constants.ROCKET_GYRO_LIFT_RATIO) * dt
                 end
-                local tDirX = (not proj.homing and proj.stabilized and proj.thrustDirX) or dirX
-                local tDirY = (not proj.homing and proj.stabilized and proj.thrustDirY) or dirY
+                local tDirX = (not proj.homing and not proj.bouncesAllSolids and proj.stabilized and proj.thrustDirX) or dirX
+                local tDirY = (not proj.homing and not proj.bouncesAllSolids and proj.stabilized and proj.thrustDirY) or dirY
                 proj.vx = proj.vx + tDirX * proj.rocketThrust * dt
                 proj.vy = proj.vy + tDirY * proj.rocketThrust * dt
+                if proj.accelRocket and ctx and ctx.particles and math.random() < 0.45 then
+                    Effects.spawnParticles(ctx, proj.x - tDirX * 8, proj.y - tDirY * 8, { 1.0, 0.72, 0.25 }, 1, 55)
+                end
 
                 if proj.homing then
                     if (proj.armTimer or 0) > 0 then

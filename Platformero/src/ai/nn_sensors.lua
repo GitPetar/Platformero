@@ -15,6 +15,7 @@
 -- =============================================================================
 
 local Constants = require("src.config.constants")
+local WeaponComponents = require("src.config.weapon_components")
 local Factions = require("src.config.factions")
 local Tiles = require("src.config.tiles")
 local WorldGrid = require("src.world.world_grid")
@@ -253,7 +254,7 @@ function NNSensors.encode(world, actor, ctx, target, hasLOS, dx, dy, dist, nnBra
     local canCrouch = (actor.tags and actor.tags.canCrouch == true)
     local isBeam = (wpn and (wpn.continuous == true or wpn.projectileType == "beam")) or false
     local isZeroGProj = isBeam
-        or (wpn and (wpn.sub == "plasma" or wpn.sub == "laser" or wpn.projectileType == "energy"))
+        or (wpn and ((wpn.gravityScale ~= nil and wpn.gravityScale == 0) or wpn.sub == "plasma" or wpn.sub == "laser" or wpn.projectileType == "energy"))
         or (not actor.hasGear and not isMelee and not isBomber and canFly)
     local worldGrav = (world and world.gravity) or Constants.GRAVITY
     -- Continuous projectile gravity ratio: 0 melee/bomber, -1 zero-G energy/beam, else projGrav/GRAVITY in [-1, 1]
@@ -294,10 +295,17 @@ function NNSensors.encode(world, actor, ctx, target, hasLOS, dx, dy, dist, nnBra
             local shotDmg = (wpn and wpn.energyPerShot) or actor.shotEnergy or Constants.WEAPON_RAW_DPS_BASE
             local pellets = math.max(1, (wpn and wpn.pellets) or actor.pellets or 1)
             local estSpeed
-            if wpn and (wpn.sub == "rocket" or wpn.sub == "homing") then
-                local launchE = (shotDmg * Constants.ROCKET_LAUNCH_ENERGY_SHARE) / pellets
-                estSpeed = Physics.projectileSpeedFromEnergy(launchE, projMass)
-                    + 0.5 * (wpn.rocketAccel or Constants.ROCKET_BASE_THRUST_ACCEL) * 0.35
+            if wpn and (WeaponComponents.hasComponent(wpn, "thruster") or wpn.sub == "rocket" or wpn.sub == "homing") then
+                local isHm = WeaponComponents.hasComponent(wpn, "homing") or wpn.sub == "homing"
+                if wpn.accelRocket or (not isHm and wpn.sub == "rocket") then
+                    local launchE = (shotDmg * (wpn.launchEnergyShare or Constants.ROCKET_LAUNCH_ENERGY_SHARE)) / pellets
+                    estSpeed = Physics.projectileSpeedFromEnergy(launchE, projMass)
+                        + 0.5 * (wpn.rocketAccel or Constants.ROCKET_BASE_THRUST_ACCEL) * 0.65
+                else
+                    local launchE = (shotDmg * (wpn.launchEnergyShare or Constants.HOMING_LAUNCH_ENERGY_SHARE)) / pellets
+                    estSpeed = Physics.projectileSpeedFromEnergy(launchE, projMass)
+                        + 0.5 * (wpn.rocketAccel or Constants.HOMING_BASE_THRUST_ACCEL) * 0.35
+                end
             else
                 estSpeed = Physics.projectileSpeedFromEnergy(shotDmg / pellets, projMass)
             end
@@ -782,5 +790,9 @@ function NNSensors.decodeToCommand(actor, out, cmd)
 
     return cmd
 end
+
+NNSensors.RAY_DIRS = RAY_DIRS
+NNSensors.TILE_CLASS = TILE_CLASS
+NNSensors.castSensorRay = castSensorRay
 
 return NNSensors

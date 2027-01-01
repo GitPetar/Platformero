@@ -392,16 +392,20 @@ local function solveEnemyAim(enemy, target, muzzleX, muzzleY, fallbackDx, fallba
     return AIController.solveWeaponAim(enemy, target, muzzleX, muzzleY, fallbackDx, fallbackDy, world)
 end
 
-local function tickBomberFuse(ctx, gameState, player, enemy, target, hasLOS, dist, dt, assets)
+local function tickBomberFuse(ctx, gameState, player, enemy, target, hasLOS, dist, dt, assets, neuralArmFlag)
     if not enemy or (enemy.hp or 0) <= 0 or enemy._detonated then return false end
     local shouldArm = (enemy.detonateTimer ~= nil)
-    if not shouldArm and target and (target.hp or 0) > 0 and hasLOS and dist <= Constants.BOMBER_PROBE_TRIGGER_DIST then
-        local _, _, allyTooClose, enemiesInBlast = AIController.computeBomberDiveGoal(ctx.world, enemy, ctx, target)
-        -- Hold voluntary fuse to flank past a nearby ally unless multi-kill or critically damaged
-        if allyTooClose and enemiesInBlast < 2 and (enemy.hp or 0) >= (enemy.maxHP or 100) * 0.35 then
-            return false
+    if not shouldArm then
+        if neuralArmFlag ~= nil then
+            shouldArm = (neuralArmFlag == true)
+        elseif target and (target.hp or 0) > 0 and hasLOS and dist <= Constants.BOMBER_PROBE_TRIGGER_DIST then
+            local _, _, allyTooClose, enemiesInBlast = AIController.computeBomberDiveGoal(ctx.world, enemy, ctx, target)
+            -- Hold voluntary fuse to flank past a nearby ally unless multi-kill or critically damaged
+            if allyTooClose and enemiesInBlast < 2 and (enemy.hp or 0) >= (enemy.maxHP or 100) * 0.35 then
+                return false
+            end
+            shouldArm = true
         end
-        shouldArm = true
     end
     if not shouldArm then return false end
     if enemy.detonateTimer == nil then
@@ -420,11 +424,12 @@ end
 
 local function updateFlyingEnemy(ctx, gameState, enemy, player, target, hasLOS, goal, dx, dy, dist, slowMult, dt, assets, sepVx)
     local isBomber = (enemy.aiBehavior == "flying_bomber" or enemy.kind == "bomber_probe")
-    if NNTrainer.campaignEnabled and NNTrainer.campaignWeights then
+    if NNTrainer.campaignEnabled and NNTrainer.hasCampaignPolicy() then
         local cmd, contact, nnTarget, nnHasLOS, _, _, nnDist = NNTrainer.resolveCampaignStep(ctx, enemy, player, target, hasLOS, dx, dy, dist, dt)
         handleTileCollisionDamage(ctx, gameState, player, enemy, contact, assets)
         if isBomber then
-            tickBomberFuse(ctx, gameState, player, enemy, nnTarget, nnHasLOS, nnDist, dt, assets)
+            local neuralArm = enemy.nnComposite and (cmd.fire == true) or nil
+            tickBomberFuse(ctx, gameState, player, enemy, nnTarget, nnHasLOS, nnDist, dt, assets, neuralArm)
             return
         end
         local fireRate = (enemy.baseShootCd and enemy.baseShootCd > 0) and enemy.baseShootCd or Constants.TARGET_HIT_INTERVAL
@@ -575,12 +580,11 @@ local function updateOmegaBoss(ctx, gameState, player, enemy, target, hasLOS, dx
 end
 
 local function updateGroundEnemy(ctx, gameState, player, enemy, target, hasLOS, goal, dx, dy, dist, slowMult, dt, assets, sepVx)
-    if NNTrainer.campaignEnabled and NNTrainer.campaignWeights and not enemy.isOmega then
+    if NNTrainer.campaignEnabled and NNTrainer.hasCampaignPolicy() and not enemy.isOmega then
         local cmd, contact = NNTrainer.resolveCampaignStep(ctx, enemy, player, target, hasLOS, dx, dy, dist, dt)
         handleTileCollisionDamage(ctx, gameState, player, enemy, contact, assets)
         if not (enemy.aiBehavior == "melee_leap" or enemy.kind == "stalker") then
             if enemy.weapon and enemy.weapon.continuous then
-                enemy.windupTimer = 0
                 if cmd.fire then
                     PlayerCombat.updateContinuousBeam(ctx, gameState, enemy, enemy.weapon, dt, enemy.aimAngle, assets, CreatureAI.damageCreature)
                 else
@@ -722,7 +726,6 @@ local function updateGroundEnemy(ctx, gameState, player, enemy, target, hasLOS, 
         enemy.aimAngle = solveEnemyAim(enemy, target, enemy.x, muzzleY, dx, dy, ctx.world)
     end
     if enemy.weapon and enemy.weapon.continuous then
-        enemy.windupTimer = 0
         if cmd.fire then
             PlayerCombat.updateContinuousBeam(ctx, gameState, enemy, enemy.weapon, dt, enemy.aimAngle, assets, CreatureAI.damageCreature)
         else

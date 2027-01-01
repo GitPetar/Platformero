@@ -1,5 +1,7 @@
 -- Creates a fresh game state, upgrades old saves safely, and ticks debt interest.
 local Constants = require("src.config.constants")
+local ItemsData = require("src.config.items_data")
+local WeaponComponents = require("src.config.weapon_components")
 local Keybinds = require("src.core.keybinds")
 local ItemFactory = require("src.items.item_factory")
 local ItemIds = require("src.items.item_ids")
@@ -203,21 +205,29 @@ function GameState.normalizeLoaded(state)
             end
             local level = math.max(1, item.level or 1)
             local levelScale = math.pow(2, level / 10)
+            local tmpl = ItemsData.RANGED_BY_SUB and ItemsData.RANGED_BY_SUB[item.sub]
+            if tmpl and not item.components then
+                item.components = WeaponComponents.cloneComponents(tmpl.components)
+                item.weaponTags = WeaponComponents.cloneTags(tmpl.weaponTags)
+            end
             if item.sub == "laser_beam" then
+                local drawScale = (item.drawRoll or Constants.GEAR_RANDOM_ROLL_MEAN) / Constants.GEAR_RANDOM_ROLL_MEAN
+                local focusScale = (item.focusRoll or Constants.GEAR_RANDOM_ROLL_MEAN) / Constants.GEAR_RANDOM_ROLL_MEAN
                 item.projectileType = "beam"
                 item.continuous = true
                 item.gravityScale = 0.0
                 item.drag = 0
                 item.linearDrag = 0
                 item.projMass = 0
-                item.chargePerSec = item.chargePerSec or ((Constants.CHARGE_BASE / Constants.AVERAGE_FIGHT_DURATION) * levelScale)
+                item.chargePerSec = (Constants.CHARGE_BASE / Constants.AVERAGE_FIGHT_DURATION) * Constants.LASER_BEAM_CHARGE_MULT * levelScale * drawScale
                 item.energy = item.chargePerSec
                 item.chargeCost = item.energy
                 item.energyPerShot = item.chargePerSec * (Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE) * Constants.LASER_BEAM_EFFICIENCY
                 item.muzzleDamage = item.energyPerShot
                 item.energyPerProj = item.energyPerShot
                 item.damage = item.energyPerShot
-                item.beamAtten = item.beamAtten or Constants.LASER_BEAM_ATTENUATION
+                item.beamWindup = Constants.LASER_BEAM_WINDUP
+                item.beamAtten = Constants.LASER_BEAM_ATTENUATION / focusScale
                 item.penetration = levelScale * Constants.PENETRATION_BASE - Constants.PENETRATION_BASE
                 item.bonusPenetration = item.penetration
                 if not item.mass or item.mass <= 0 then
@@ -233,6 +243,8 @@ function GameState.normalizeLoaded(state)
                 item.projMass = Constants.LASER_MASS * levelScale * projMassScale
                 local rate = math.max(0.1, item.rate or Constants.TARGET_HIT_INTERVAL)
                 local pellets = math.max(1, item.pellets or 1)
+                item.windupFraction = Constants.WEAPON_WINDUP_FRACTION
+                item.recoveryFraction = Constants.WEAPON_RECOVERY_FRACTION
                 item.energy = (Constants.CHARGE_BASE / Constants.AVERAGE_FIGHT_DURATION) * rate * levelScale * drawScale
                 item.chargeCost = item.energy
                 item.energyPerShot = item.energy * (Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE)
@@ -254,6 +266,8 @@ function GameState.normalizeLoaded(state)
                 item.projMass = Constants.BALLISTIC_MASS * levelScale * projMassScale
                 local rate = math.max(0.1, item.rate or Constants.TARGET_HIT_INTERVAL)
                 local pellets = math.max(1, item.pellets or 1)
+                item.windupFraction = item.windupFraction or Constants.WEAPON_WINDUP_FRACTION
+                item.recoveryFraction = item.recoveryFraction or Constants.WEAPON_RECOVERY_FRACTION
                 item.energy = (Constants.CHARGE_BASE / Constants.AVERAGE_FIGHT_DURATION) * rate * levelScale * drawScale
                 item.chargeCost = item.energy
                 item.energyPerShot = item.energy * (Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE)
@@ -267,6 +281,26 @@ function GameState.normalizeLoaded(state)
                 end
             else
                 -- Preserve randomized physics properties on ricochet / grenade / rocket / homing / mine
+                if tmpl then
+                    item.windupFraction = item.windupFraction or tmpl.windupFraction
+                    item.recoveryFraction = item.recoveryFraction or tmpl.recoveryFraction
+                    item.tradeoffMassMult = item.tradeoffMassMult or tmpl.tradeoffMassMult
+                    if tmpl.components and tmpl.components.thruster then
+                        item.launchEnergyShare = item.launchEnergyShare or tmpl.components.thruster.launchShare
+                        item.gyroLiftRatio = item.gyroLiftRatio or tmpl.components.thruster.gyroLiftRatio
+                        item.accelRocket = (tmpl.components.thruster.accelSpeedScaling == true) or nil
+                    end
+                    if tmpl.components and tmpl.components.explosive then
+                        item.detonateOnSolid = (item.detonateOnSolid ~= nil) and item.detonateOnSolid or tmpl.detonateOnSolid
+                        item.detonateOnCreature = (item.detonateOnCreature ~= nil) and item.detonateOnCreature or tmpl.detonateOnCreature
+                        item.shootable = (item.shootable ~= nil) and item.shootable or tmpl.shootable
+                    end
+                end
+                if item.sub == "rocket" then
+                    item.gravityScale = 0.0
+                    item.drag = 0
+                    item.spread = 0.008
+                end
                 item.penetration = levelScale * Constants.PENETRATION_BASE - Constants.PENETRATION_BASE
                 if not item.mass or item.mass <= 0 then
                     item.mass = (item.bulk or 2) * Constants.ITEM_MASS_PER_BULK

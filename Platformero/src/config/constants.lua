@@ -40,7 +40,7 @@ Constants.ITEM_MASS_PER_BULK = 2 -- Physical mass (kg) per bulk unit for non-arm
 Constants.BALLISTIC_MASS = 27 -- Base ballistic slug mass (scales with gun level 2^(L/10), keeping muzzle speed constant)
 Constants.BALLISTIC_DRAG_COEFF = 0.0005 -- Pure quadratic air drag coefficient for ballistic slugs
 Constants.LASER_MASS = 30 -- Base laser bolt effective impulse mass (zero gravity; scales with gun level 2^(L/10))
-Constants.LASER_DRAG_COEFF = 0.00084 -- Pure quadratic atmospheric attenuation drag for laser bolts
+Constants.LASER_DRAG_COEFF = 0.00084 -- Pure quadratic atmospheric attenuation drag for plasma bolts
 Constants.GRAVITY = 1140 -- Standard downward gravitational acceleration
 Constants.BODY_QUADRATIC_DRAG = 0.0005 -- Quadratic air drag at MASS_BASE (scales by MASS_BASE / mass)
 Constants.BODY_STOKES_DRAG = 0.3 -- Linear Stokes air resistance at MASS_BASE
@@ -71,7 +71,6 @@ Constants.WORLD_WIDTH_TILES = 320
 Constants.WORLD_HEIGHT_TILES = 144
 Constants.TILE_SIZE = 32
 Constants.WORLD_WIDTH_PIXELS = Constants.WORLD_WIDTH_TILES * Constants.TILE_SIZE
-Constants.WORLD_HALF_WIDTH_PIXELS = Constants.WORLD_WIDTH_PIXELS * 0.5
 
 -- Ballistics & Drag
 Constants.PROJECTILE_MIN_SPEED = 50 -- Negligible speed (px/s) at which bullets dissipate naturally
@@ -144,7 +143,6 @@ Constants.CATWALK_DROP_DURATION = 0.24
 Constants.WEAPON_SWAP_DURATION = 1.5
 
 -- Grappling Hook (v0.28.0 — persistent weighted ballistic hook + corner-wrapping rope)
-Constants.GRAPPLE_SUBSTEPS = 6
 Constants.GRAPPLE_RETRACT_SPEED = 1450
 Constants.GRAPPLE_MIN_ROPE_LENGTH = 16 -- Shortest reel-in length (px) so humanoids can crest & vault wall lips
 Constants.GRAPPLE_BASE_PULL_FORCE = 250000 -- Default winch force (N); snappy lift at 93 kg, still fails if m*g > 250 kN!
@@ -301,7 +299,6 @@ Constants.SERVER_TICK_HZ = 60
 Constants.NET_SNAPSHOT_HZ = 25
 Constants.NET_INTEREST_HALF_W = 1280
 Constants.NET_INTEREST_HALF_H = 820
-Constants.GRAPPLE_RETRACT_SUBSTEP_PX = 12
 Constants.GRAPPLE_SNAP_RANGE_MULT = 1.65
 
 Constants.GRAPPLE_PENDULUM_MIN_NY = 0.15 -- Min downward normal component (ny) below anchor for pendulum swing pumping
@@ -425,8 +422,6 @@ Constants.NN_THRESH_GRAPPLE = 0.35          -- Output threshold to fire/hold gra
 Constants.NN_THRESH_REEL = 0.20             -- Vertical stick threshold to reel grapple in/out
 Constants.NN_THRESH_UTILITY = 0.35          -- Output threshold for secondary gadget / eat / mate / interact action (out[11])
 Constants.NN_GRAPPLE_AIM_DIST = 260         -- 2D grapple aim projection distance (px) along (gAimX, gAimY)
-Constants.NN_GRAPPLE_AIM_X = 140            -- Legacy horizontal aim offset scale (px) for fallback grapple targeting
-Constants.NN_GRAPPLE_AIM_Y = 180            -- Legacy vertical upward aim offset (px) for fallback grapple targeting
 Constants.NN_ARENA_MIN_LEVEL = 1            -- Min randomized planet level in NN training arenas
 Constants.NN_ARENA_MAX_LEVEL = 25           -- Max randomized planet level in NN training arenas
 Constants.NN_GRAV_MIN_MULT = 0.50           -- Min randomized gravity multiplier in NN arenas (low-G moon)
@@ -444,15 +439,75 @@ Constants.NN_STAGE_MIN_GENS = 25            -- Minimum generations per stage bef
 Constants.NN_STAGE1_THRESHOLD = 135         -- Mean fitness to auto-advance Stage 1 -> Stage 2
 Constants.NN_STAGE2_THRESHOLD = 210         -- Mean fitness to auto-advance Stage 2 -> Stage 3 (Self-Play)
 
+-- v0.31.1 Modular Component-Brain AI Architecture & 3-Phase Training Environment
+Constants.NN_COMP_CHECKPOINT_BIN = "ai_components_v3.bin"
+Constants.NN_COMP_CHECKPOINT_META = "ai_components_v3_meta.lua"
+Constants.NN_INTENT_BUS_SIZE = 4            -- Combat -> Locomotion bus (want_range, want_brace, want_strafe, urgency)
+
+-- Per-component RMSNorm-GRU + Skip layouts (all 5 combined = 24,590 floats ~98.4 KB)
+Constants.NN_LOCO_WALK_IN = 90
+Constants.NN_LOCO_WALK_HID = 32
+Constants.NN_LOCO_WALK_GRU = 24
+Constants.NN_LOCO_WALK_OUT = 8
+
+Constants.NN_LOCO_FLY_IN = 74
+Constants.NN_LOCO_FLY_HID = 28
+Constants.NN_LOCO_FLY_GRU = 20
+Constants.NN_LOCO_FLY_OUT = 4
+
+Constants.NN_COMBAT_RANGED_IN = 52
+Constants.NN_COMBAT_RANGED_HID = 28
+Constants.NN_COMBAT_RANGED_GRU = 20
+Constants.NN_COMBAT_RANGED_OUT = 8
+
+Constants.NN_COMBAT_MELEE_IN = 40
+Constants.NN_COMBAT_MELEE_HID = 20
+Constants.NN_COMBAT_MELEE_GRU = 16
+Constants.NN_COMBAT_MELEE_OUT = 7
+
+Constants.NN_COMBAT_BOMBER_IN = 44
+Constants.NN_COMBAT_BOMBER_HID = 20
+Constants.NN_COMBAT_BOMBER_GRU = 16
+Constants.NN_COMBAT_BOMBER_OUT = 7
+
+-- Phase 1 Isolated Locomotion (A -> B + Turret + Intent Ring + Fuel/Recovery) rewards
+Constants.NN_LOCO_ARRIVAL_RADIUS = 56       -- Waypoint arrival radius (px)
+Constants.NN_LOCO_EPISODE_SECONDS = 9.0     -- Max duration per Phase 1 A->B episode (s)
+Constants.NN_LOCO_REWARD_ARRIVAL = 140.0    -- Bonus for reaching waypoint B
+Constants.NN_LOCO_REWARD_ARRIVAL_SPEED = 45.0 -- Extra speed bonus scaled by remaining time fraction
+Constants.NN_LOCO_REWARD_PROGRESS = 95.0    -- PBRS net distance reduction reward toward B
+Constants.NN_LOCO_REWARD_MOVE = 18.0        -- Non-stagnation unique tile exploration reward
+Constants.NN_LOCO_REWARD_SURVIVE = 35.0     -- Bonus for surviving episode without dying
+Constants.NN_LOCO_REWARD_INTENT = 30.0      -- Drill C bonus for obeying synthetic Intent Bus
+Constants.NN_LOCO_REWARD_DODGE_SHOT = 12.0  -- Drill B bonus per incoming shot dodged safely
+Constants.NN_LOCO_PENALTY_DAMAGE = -110.0   -- Scaled by HP fraction lost
+Constants.NN_LOCO_PENALTY_DEATH = -120.0    -- Lethal fall / hazard / turret kill penalty
+Constants.NN_LOCO_PENALTY_STALL = -25.0     -- Timeout penalty when moving < 48px closer to B
+Constants.NN_LOCO_PENALTY_FUEL_EMPTY = -18.0 -- Flyer empty-fuel stall penalty
+
+-- Phase 1/2/3 Training Schedule & Component *Mult Domain Randomization
+Constants.NN_COMP_DAGGER_EPOCHS = 30
+Constants.NN_COMP_PHASE1_GENS = 20
+Constants.NN_COMP_PHASE2_GENS = 20
+Constants.NN_COMP_ES_PAIRS = 14
+Constants.NN_JOINT_ROUND_GENS = 8
+Constants.NN_JOINT_CYCLES = 3
+Constants.NN_JOINT_RETENTION_FRAC = 0.15    -- 15% Phase 1 A->B retention mixed into Loco joint rounds
+Constants.NN_MULT_RAND_MIN = 0.65           -- Lower bound for *Mult component randomization
+Constants.NN_MULT_RAND_MAX = 1.40           -- Upper bound for *Mult component randomization
+Constants.NN_LOCO_NO_JUMP_PROB = 0.10       -- 10% of loco_walk Phase 1 episodes test jumpSpeedMult = 0
+
 -- v0.30.0 Weapons, Continuous Beam Laser, Ricochet Disk & Physical Blast Wave Arsenal
 Constants.LASER_BEAM_MAX_RANGE = 1200       -- Max instant raycast length for continuous Beam Laser (px)
-Constants.LASER_BEAM_ATTENUATION = 0.0049   -- Atmospheric beam attenuation coefficient (1/px)
+Constants.LASER_BEAM_ATTENUATION = 0.0014   -- Atmospheric beam divergence attenuation (1/px, Gun range parity)
 Constants.LASER_BEAM_STEP_PX = 8            -- Raycast step size for instant beam hit detection (px)
 Constants.LASER_BEAM_TICK_INTERVAL = 0.12   -- Popup/crit pulse interval while holding continuous beam (s)
-Constants.LASER_BEAM_EFFICIENCY = 0.50      -- Diode/optical-to-thermal conversion efficiency
-Constants.LASER_BEAM_SPOOL_TIME = 0.30      -- Thermal emitter spool-up duration (s) from SPOOL_MIN to 1.0
-Constants.LASER_BEAM_SPOOL_MIN = 0.50       -- Initial optical output fraction on Frame 0
-Constants.LASER_BEAM_RESTART_CHARGE_RATIO = 0.20 -- Must recharge to 20% maxEnergy after emptying before re-igniting
+Constants.LASER_BEAM_EFFICIENCY = 1.0       -- Full 1:1 Charge -> Joules conversion (balanced by big warm-up telegraph)
+Constants.LASER_BEAM_CHARGE_MULT = 1.8      -- High-charge burst drain rate (1.8x baseline Charge/s while ignited)
+Constants.LASER_BEAM_WINDUP = 1.25          -- Big pre-ignition warm-up telegraph duration (s) before beam fires
+Constants.LASER_BEAM_SPOOL_TIME = 0         -- Instant 100% power once warm-up completes (no post-ignition cold ramp)
+Constants.LASER_BEAM_SPOOL_MIN = 1.0        -- Full output immediately upon beam ignition
+Constants.LASER_BEAM_RESTART_CHARGE_RATIO = 0.25 -- Must recharge to 25% maxEnergy after emptying before re-warming
 
 -- Tutorial Playground Respawn Timers
 Constants.TEST_ARENA_RESPAWN_SECONDS = 4.0
@@ -474,15 +529,21 @@ Constants.GRENADE_BASE_FUSE = 2.2           -- Baseline grenade fuse timer (s)
 Constants.GRENADE_BASE_RESTITUTION = 0.55   -- Baseline grenade bounce restitution
 Constants.GRENADE_BASE_RADIUS = 112         -- Baseline grenade blast radius (px)
 
-Constants.ROCKET_MASS = 32                  -- Baseline rocket warhead mass (kg)
-Constants.ROCKET_LAUNCH_ENERGY_SHARE = 0.32 -- Launch tube energy share (keeps launch recoil low)
-Constants.ROCKET_GYRO_LIFT_RATIO = 0.65     -- Powered aerodynamic fin/gimbal gravity-trim ratio while burning fuel
+Constants.ROCKET_MASS = 32                    -- Baseline rocket warhead mass (kg)
+Constants.ROCKET_LAUNCH_ENERGY_SHARE = 0.04   -- Sluggish close-range tube ejection (~301 px/s, shootable & weak close)
+Constants.ROCKET_GYRO_LIFT_RATIO = 0.65       -- Powered aerodynamic fin/gimbal gravity-trim ratio for gravity rockets/homing
 Constants.ROCKET_BASE_PROPELLANT_SHARE = 0.10 -- Baseline energy share spent on rocket propulsion
-Constants.ROCKET_BASE_THRUST_ACCEL = 2600   -- Baseline forward rocket thrust accel (px/s^2)
-Constants.ROCKET_BASE_FUEL_SEC = 1.6        -- Baseline rocket motor burn duration (s)
-Constants.ROCKET_BASE_RADIUS = 140          -- Baseline rocket blast radius (px)
+Constants.ROCKET_BASE_THRUST_ACCEL = 1600     -- Sustained zero-drag forward sniper acceleration (px/s^2)
+Constants.ROCKET_BASE_FUEL_SEC = 3.5          -- Long sniper rocket motor burn duration (s)
+Constants.ROCKET_BASE_RADIUS = 118            -- Focused sniper blast radius (px, scales with speed)
+Constants.ROCKET_BASE_RATE = 1.50             -- Deliberate 1.50s sniper rocket reload (1.5x Charge/shot)
+Constants.ROCKET_SPEED_REF = 1350             -- Reference speed (px/s) for 1.0x warhead energy (~530 px)
+Constants.ROCKET_SPEED_DMG_EXP = 1.5          -- Kinetic warhead power exponent (v / ROCKET_SPEED_REF)^1.5
+Constants.ROCKET_SPEED_DMG_MIN = 0.20         -- Point-blank dud floor (20% warhead energy)
+Constants.ROCKET_SPEED_DMG_MAX = 2.80         -- Cross-map supersonic sniper cap (280% warhead energy)
 
-Constants.HOMING_MASS = 28                  -- Baseline homing missile mass (kg)
+Constants.HOMING_MASS = 28                    -- Baseline homing missile mass (kg)
+Constants.HOMING_LAUNCH_ENERGY_SHARE = 0.32   -- Launch tube energy share for Homing missiles (decoupled from sniper Rocket)
 Constants.HOMING_BASE_PROPELLANT_SHARE = 0.18 -- Baseline energy share spent on guidance + thrust
 Constants.HOMING_BASE_THRUST_ACCEL = 1950   -- Baseline forward missile thrust accel (px/s^2)
 Constants.HOMING_BASE_TURN_ACCEL = 2400     -- Baseline finite lateral steering accel (px/s^2)

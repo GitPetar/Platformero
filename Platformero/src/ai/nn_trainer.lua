@@ -26,6 +26,7 @@
 
 local ffi = require("ffi")
 local Constants = require("src.config.constants")
+local WeaponComponents = require("src.config.weapon_components")
 local Creatures = require("src.config.creatures")
 local Formulas = require("src.config.formulas")
 local Tiles = require("src.config.tiles")
@@ -69,6 +70,7 @@ local ARCHETYPE_SHORT = {
 }
 
 -- Loaded policy used during live campaign play when toggled via [F8]
+NNTrainer.campaignBundle = nil
 NNTrainer.campaignWeights = nil
 NNTrainer.campaignMeta = nil
 NNTrainer.campaignEnabled = false
@@ -79,13 +81,50 @@ local SCHEMA_META = {
 }
 
 function NNTrainer.reloadCampaignPolicy()
+    local okB, NNComponentBundle = pcall(require, "src.ai.nn_component_bundle")
+    local loadedAny = false
+    if okB and NNComponentBundle then
+        local b, bMeta = NNComponentBundle.load()
+        if b then
+            NNTrainer.campaignBundle = b
+            NNTrainer.campaignMeta = bMeta or { version = 3 }
+            loadedAny = true
+        end
+    end
     local w, meta = NNEngine.loadCheckpoint(NNSensors.INPUT_CHANNELS, NNSensors.OUTPUT_CHANNELS)
     if w then
         NNTrainer.campaignWeights = w
-        NNTrainer.campaignMeta = meta or { gen = 0, stage = 1 }
-        return true, NNTrainer.campaignMeta
+        if not loadedAny then
+            NNTrainer.campaignMeta = meta or { gen = 0, stage = 1 }
+        end
+        loadedAny = true
     end
-    return false, nil
+    return loadedAny, NNTrainer.campaignMeta
+end
+
+function NNTrainer.hasCampaignPolicy()
+    return (NNTrainer.campaignBundle ~= nil) or (NNTrainer.campaignWeights ~= nil)
+end
+
+-- Shared coiled ballistic pounce controller for neural-driven melee creatures (Stalker).
+function NNTrainer.stepNeuralStalkerPounce(actor, cmd, dt)
+    local isMelee = (actor.aiBehavior == "melee_leap" or actor.kind == "stalker")
+    if not isMelee or actor.flying then return end
+    actor.pounceCd = math.max(0, (actor.pounceCd or 0) - dt)
+    if (actor.pounceWindup or 0) > 0 then
+        actor.pounceWindup = actor.pounceWindup - dt
+        if actor.pounceWindup <= 0 then
+            actor.pounceWindup = 0
+            actor.pounceCd = Constants.AI_POUNCE_COOLDOWN
+            local jv = actor.jumpVel or Constants.JUMP_SPEED_BASE
+            local maxLeap = (actor.speed or Constants.WALK_SPEED_BASE) * 1.45
+            actor.vx = math.cos(actor.aimAngle or 0) * maxLeap
+            actor.vy = math.min(-jv * 0.65, math.sin(actor.aimAngle or 0) * jv * 1.25 - jv * 0.35)
+            actor.onGround = false
+        end
+    elseif actor.onGround and (cmd.crouch or cmd.fire) and actor.pounceCd <= 0 then
+        actor.pounceWindup = Constants.AI_POUNCE_WINDUP
+    end
 end
 
 -- =============================================================================
@@ -411,7 +450,7 @@ local function spawnArenaFighter(world, x, y, faction, seed, withGear, morphOver
     local stats = randomStatTokens(level, rng)
 
     if isGuardMorph then
-        def = Creatures.get("humanoid")
+        def = Creatures.get("guard")
         isBomber = false; isFlying = false; isMelee = false; isGeared = true
     elseif isHybrid then
         -- Procedural synthetic creature (simulates future unannounced species & bred hybrids!)
@@ -643,6 +682,12 @@ end
 -- Exact arena physical blast wave matching src/entities/explosions.lua 1:1.
 -- IMPORTANT: Self-damage applies to target.damageTaken + upward impulse, NEVER owner.damageDealt!
 local function detonateArenaBlast(world, ctx, fighters, bx, by, totalEnergy, radius, radiusScale, pen, owner, damageAll, sourceEntity, sourceProj)
+    if sourceProj and sourceProj.accelRocket then
+        local spd = math.sqrt((sourceProj.vx or 0) ^ 2 + (sourceProj.vy or 0) ^ 2)
+        local spdScale = Formulas.rocketSpeedDamageScale(spd)
+        totalEnergy = math.max(0, totalEnergy or 0) * spdScale
+        radius = math.max(16, radius or Constants.BLAST_BASE_RADIUS) * Formulas.rocketBlastRadiusScale(spdScale)
+    end
     local effRadius = math.max(16, radius or Constants.BLAST_BASE_RADIUS)
     local effScale = math.max(0.3, radiusScale or 1.0)
     local intensity = math.min(1.35, 1.0 / math.sqrt(effScale))
@@ -749,7 +794,8 @@ local function detonateArenaBlast(world, ctx, fighters, bx, by, totalEnergy, rad
     end
 end
 
--- Exact arena continuous Beam Laser matching PlayerCombat.updateContinuousBeam (0 recoil, 0 knockback).
+-- Exact arena continuous Beam Laser matching PlayerCombat.updateContinuousBeam
+-- (big pre-ignition warm-up telegraph -> full-efficiency 1.8x burst, 0 recoil, 0 knockback).
 local function stepArenaBeam(world, ctx, fighters, shooter, weapon, aimAngle, dt)
     local stepDt = math.max(0, dt or 0)
     local maxEnergy = shooter.maxEnergy or Constants.CHARGE_BASE
@@ -759,28 +805,66 @@ local function stepArenaBeam(world, ctx, fighters, shooter, weapon, aimAngle, dt
         else
             shooter.activeBeam = nil
             shooter._beamSpool = 0
+            shooter._beamWarmup = 0
+            shooter._beamIgnited = false
+            shooter.windupTimer = 0
+            shooter.windupTotal = 0
             return false
         end
     end
-    local ratePerSec = weapon.chargePerSec or weapon.energy or (Constants.CHARGE_BASE / Constants.AVERAGE_FIGHT_DURATION)
+    local ratePerSec = weapon.chargePerSec or weapon.energy or ((Constants.CHARGE_BASE / Constants.AVERAGE_FIGHT_DURATION) * Constants.LASER_BEAM_CHARGE_MULT)
     local wantCharge = math.max(0, ratePerSec * stepDt)
     local avail = shooter.energy or 0
-    if wantCharge <= 0 or avail <= 0.5 or avail < wantCharge * 0.5 then
+    if wantCharge <= 0 or avail <= 0.5 or (shooter._beamIgnited and avail < wantCharge * 0.5) then
         shooter._beamOverheated = true
         shooter.activeBeam = nil
         shooter._beamSpool = 0
+        shooter._beamWarmup = 0
+        shooter._beamIgnited = false
+        shooter.windupTimer = 0
+        shooter.windupTotal = 0
         return false
     end
-    local spent = math.min(avail, wantCharge)
-    if not shooter:spendEnergy(spent, 0) then
-        shooter._beamOverheated = true
-        shooter.activeBeam = nil
-        shooter._beamSpool = 0
-        return false
+
+    local windupTotal = (weapon and weapon.beamWindup ~= nil) and weapon.beamWindup or Constants.LASER_BEAM_WINDUP
+    local isCharging = false
+    local chargeFrac = 1.0
+    if not shooter._beamIgnited and windupTotal > 0 then
+        local nextWarmup = (shooter._beamWarmup or 0) + stepDt
+        if nextWarmup < windupTotal then
+            shooter._beamWarmup = nextWarmup
+            shooter.windupTotal = windupTotal
+            shooter.windupTimer = math.max(0, windupTotal - nextWarmup)
+            isCharging = true
+            chargeFrac = math.max(0, math.min(1, nextWarmup / windupTotal))
+        else
+            shooter._beamWarmup = windupTotal
+            shooter._beamIgnited = true
+            shooter.windupTimer = 0
+            shooter.windupTotal = 0
+        end
     end
-    local spoolTime = math.max(0.01, Constants.LASER_BEAM_SPOOL_TIME)
-    shooter._beamSpool = math.min(spoolTime, (shooter._beamSpool or 0) + stepDt)
-    local spoolMult = Constants.LASER_BEAM_SPOOL_MIN + (1.0 - Constants.LASER_BEAM_SPOOL_MIN) * (shooter._beamSpool / spoolTime)
+
+    local spent = 0
+    local spoolMult = 1.0
+    if not isCharging then
+        spent = math.min(avail, wantCharge)
+        if not shooter:spendEnergy(spent, 0) then
+            shooter._beamOverheated = true
+            shooter.activeBeam = nil
+            shooter._beamSpool = 0
+            shooter._beamWarmup = 0
+            shooter._beamIgnited = false
+            shooter.windupTimer = 0
+            shooter.windupTotal = 0
+            return false
+        end
+        local spoolTime = Constants.LASER_BEAM_SPOOL_TIME or 0
+        if spoolTime > 0 then
+            shooter._beamSpool = math.min(spoolTime, (shooter._beamSpool or 0) + stepDt)
+            spoolMult = Constants.LASER_BEAM_SPOOL_MIN + (1.0 - Constants.LASER_BEAM_SPOOL_MIN) * (shooter._beamSpool / spoolTime)
+        end
+    end
 
     local shoulderY = shooter.flying and -12 or AIController.shoulderOffsetY(shooter)
     local muzzleX = WorldGrid.wrapPixelX(shooter.x + math.cos(aimAngle) * 24, world)
@@ -835,6 +919,18 @@ local function stepArenaBeam(world, ctx, fighters, shooter, weapon, aimAngle, dt
         if hitTarget then break end
     end
 
+    if isCharging then
+        shooter.activeBeam = {
+            x1 = muzzleX, y1 = muzzleY, x2 = endX, y2 = endY,
+            color = weapon.elemColor or { 1.0, 0.35, 0.35 },
+            width = 1.0 + 1.8 * chargeFrac,
+            hit = (hitTarget ~= nil or hitProj ~= nil),
+            charging = true,
+            chargeFrac = chargeFrac,
+        }
+        return true
+    end
+
     local atten = 1.0 / (1.0 + (weapon.beamAtten or Constants.LASER_BEAM_ATTENUATION) * hitDist)
     local rawDmg = spent * (Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE) * Constants.LASER_BEAM_EFFICIENCY * spoolMult * atten
     if hitProj then
@@ -848,8 +944,10 @@ local function stepArenaBeam(world, ctx, fighters, shooter, weapon, aimAngle, dt
     shooter.activeBeam = {
         x1 = muzzleX, y1 = muzzleY, x2 = endX, y2 = endY,
         color = weapon.elemColor or { 1.0, 0.35, 0.35 },
-        width = (1.6 + atten * 2.4) * (0.65 + 0.35 * spoolMult),
+        width = (2.8 + atten * 4.2) * (0.75 + 0.25 * spoolMult),
         hit = (hitTarget ~= nil or hitProj ~= nil),
+        charging = false,
+        chargeFrac = 1.0,
     }
     return true
 end
@@ -884,16 +982,20 @@ local function fireArenaShot(world, ctx, shooter, aimAngle)
         return false
     end
     local sub = wpn and wpn.sub or nil
-    local isEnergy = (wpn and (wpn.sub == "plasma" or wpn.sub == "laser" or wpn.projectileType == "energy")) or (not shooter.hasGear and shooter.flying)
-    local isRocket = (sub == "rocket" or sub == "homing")
-    local isGrenade = (sub == "grenade")
-    local isRicochet = (sub == "ricochet")
-    local isMine = (sub == "mine")
+    local isEnergy = (wpn and (WeaponComponents.hasComponent(wpn, "zero_g") or wpn.sub == "plasma" or wpn.sub == "laser" or wpn.projectileType == "energy")) or (not shooter.hasGear and shooter.flying)
+    local hasThruster = (wpn and (WeaponComponents.hasComponent(wpn, "thruster") or sub == "rocket" or sub == "homing")) or false
+    local isHoming = (wpn and (WeaponComponents.hasComponent(wpn, "homing") or sub == "homing")) or false
+    local isAccelRocket = (wpn and wpn.accelRocket == true) or (hasThruster and not isHoming and not (wpn and WeaponComponents.hasComponent(wpn, "thruster")))
+    local isExplosive = (wpn and (WeaponComponents.hasComponent(wpn, "explosive") or wpn.explosive == true or sub == "rocket" or sub == "homing" or sub == "grenade" or sub == "mine")) or false
+    local hasBounce = (wpn and (WeaponComponents.hasComponent(wpn, "bounce") or wpn.bouncesAllSolids == true or sub == "ricochet" or sub == "grenade")) or false
+    local hasFuse = (wpn and (WeaponComponents.hasComponent(wpn, "fuse") or sub == "grenade")) or false
+    local isSticky = (wpn and (WeaponComponents.hasComponent(wpn, "sticky") or sub == "mine")) or false
+    local isRocket = hasThruster
     local cost = (wpn and wpn.energy) or shooter.attackEnergyCost or Constants.WEAPON_CHARGE_PER_SEC
     if not shooter:spendEnergy(cost, 0) then
         return false
     end
-    if isMine and ctx and ctx.projectiles then
+    if isSticky and ctx and ctx.projectiles then
         local owned = {}
         for pi = 1, #ctx.projectiles do
             local pr = ctx.projectiles[pi]
@@ -909,7 +1011,10 @@ local function fireArenaShot(world, ctx, shooter, aimAngle)
     local projMass = (wpn and wpn.projMass) or ((isEnergy and Constants.LASER_MASS or Constants.BALLISTIC_MASS) * (shooter.batteryMult or 1.0))
     local shotDmg = (wpn and wpn.energyPerShot) or shooter.shotEnergy or (cost * Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE)
     local totalShotKE = shotDmg / Constants.DAMAGE_PER_JOULE
-    local launchKE = isRocket and (totalShotKE * Constants.ROCKET_LAUNCH_ENERGY_SHARE) or totalShotKE
+    local launchShare = hasThruster
+        and ((wpn and wpn.launchEnergyShare) or (isHoming and Constants.HOMING_LAUNCH_ENERGY_SHARE or Constants.ROCKET_LAUNCH_ENERGY_SHARE))
+        or 1.0
+    local launchKE = hasThruster and (totalShotKE * launchShare) or totalShotKE
     local braceImpulse = shooter:computeGroundBraceImpulse()
     local launchSpeed, recoilJx, recoilJy = Formulas.solveShotRecoilAndSpeed(
         launchKE, pellets * projMass, Physics.getMass(shooter), aimAngle, shooter.onGround and not shooter.flying, braceImpulse
@@ -923,7 +1028,7 @@ local function fireArenaShot(world, ctx, shooter, aimAngle)
     local worldGrav = (world and world.gravity) or Constants.GRAVITY
     local gravScale = (wpn and wpn.gravityScale ~= nil) and wpn.gravityScale or (isEnergy and 0.0 or 1.0)
     local effGrav = worldGrav * gravScale
-    local drag = (wpn and wpn.drag) or (isEnergy and Constants.LASER_DRAG_COEFF or Constants.BALLISTIC_DRAG_COEFF)
+    local drag = (wpn and wpn.drag ~= nil) and wpn.drag or (isEnergy and Constants.LASER_DRAG_COEFF or Constants.BALLISTIC_DRAG_COEFF)
     local baseCol = (wpn and wpn.elemColor) or ((Factions.get(shooter) == Factions.ID.HOSTILE) and { 1.0, 0.35, 0.25 } or { 0.35, 0.96, 1.0 })
     for k = 1, pellets do
         local ang = aimAngle + (pellets > 1 and ((k - (pellets + 1) * 0.5) * math.max(0.04, spread)) or 0)
@@ -939,67 +1044,64 @@ local function fireArenaShot(world, ctx, shooter, aimAngle)
             dmg = critDmg,
             isCrit = isCrit,
             critMult = critMult,
-            kineticSpeedDamage = not (isRocket or isGrenade or isMine),
+            kineticSpeedDamage = not isExplosive,
             pen = shooter.penetration or Constants.PENETRATION_BASE,
             projMass = projMass,
             grav = effGrav,
             drag = drag,
             pierce = wpn and wpn.pierce or false,
             hitIds = (wpn and wpn.pierce) and {} or nil,
-            r = isCrit and 5.0 or (isEnergy and 3.5 or 4.0),
+            r = isCrit and 5.0 or (hasBounce and 5.0 or (isEnergy and 3.5 or 4.0)),
             bounces = 0,
-            life = isMine and Constants.MINE_LIFETIME or Constants.PROJECTILE_MAX_LIFE,
+            life = isSticky and Constants.MINE_LIFETIME or Constants.PROJECTILE_MAX_LIFE,
             pelletCount = pellets,
             minOppDist = math.huge,
             color = isCrit and { 1.0, 0.94, 0.30 } or baseCol,
         }
-        if isRocket then
+        if isExplosive then
             proj.explosive = true
-            proj.detonateOnSolid = true
-            proj.shootable = true
-            proj.warheadEnergy = critDmg * (wpn.warheadShare or 0.85)
-            proj.blastRadius = wpn.blastRadius or Constants.ROCKET_BASE_RADIUS
-            proj.blastRadiusScale = wpn.blastRadiusScale or 1.0
-            proj.rocketThrust = wpn.rocketAccel or Constants.ROCKET_BASE_THRUST_ACCEL
-            proj.rocketFuel = wpn.rocketFuel or Constants.ROCKET_BASE_FUEL_SEC
+            proj.shootable = (wpn and wpn.shootable ~= false)
+            proj.detonateOnSolid = (not wpn or wpn.detonateOnSolid ~= false) and (not hasBounce) and (not isSticky)
+            proj.detonateOnCreature = (not wpn or wpn.detonateOnCreature ~= false)
+            proj.warheadEnergy = critDmg * ((wpn and (wpn.warheadShare or wpn.payloadShare)) or 1.0)
+            proj.blastRadius = (wpn and (wpn.blastRadius or wpn.blast)) or Constants.BLAST_BASE_RADIUS
+            proj.blastRadiusScale = (wpn and wpn.blastRadiusScale) or 1.0
+            proj.r = math.max(proj.r, 5.5)
+        end
+        if hasThruster then
+            proj.rocketThrust = (wpn and wpn.rocketAccel) or (isHoming and Constants.HOMING_BASE_THRUST_ACCEL or Constants.ROCKET_BASE_THRUST_ACCEL)
+            proj.rocketFuel = (wpn and wpn.rocketFuel) or (isHoming and Constants.HOMING_BASE_FUEL_SEC or Constants.ROCKET_BASE_FUEL_SEC)
             proj.stabilized = true
+            proj.gyroLiftRatio = (wpn and wpn.gyroLiftRatio) or Constants.ROCKET_GYRO_LIFT_RATIO
             proj.thrustDirX = cDirX
             proj.thrustDirY = cDirY
-            proj.r = 5.5
-            if sub == "homing" then
-                proj.homing = true
-                proj.turnAccel = wpn.turnAccel or Constants.HOMING_BASE_TURN_ACCEL
-                proj.armTimer = Constants.HOMING_ARM_DELAY
-                proj.r = 5.0
-            end
-        elseif isGrenade then
-            proj.explosive = true
+            proj.accelRocket = isAccelRocket or nil
+            proj.r = math.max(proj.r, 5.5)
+        end
+        if isHoming then
+            proj.homing = true
+            proj.turnAccel = (wpn and wpn.turnAccel) or Constants.HOMING_BASE_TURN_ACCEL
+            proj.armTimer = (wpn and wpn.homingArmDelay) or Constants.HOMING_ARM_DELAY
+            proj.r = math.max(proj.r, 5.0)
+        end
+        if hasBounce then
             proj.bouncesAllSolids = true
-            proj.restitution = wpn.restitution or Constants.GRENADE_BASE_RESTITUTION
-            proj.fuse = wpn.fuseTime or Constants.GRENADE_BASE_FUSE
-            proj.detonateOnCreature = true
-            proj.shootable = true
-            proj.warheadEnergy = critDmg
-            proj.blastRadius = wpn.blastRadius or Constants.GRENADE_BASE_RADIUS
-            proj.blastRadiusScale = wpn.blastRadiusScale or 1.0
-            proj.r = 5.5
-        elseif isRicochet then
-            proj.bouncesAllSolids = true
-            proj.maxBounces = wpn.maxBounces or Constants.RICOCHET_BASE_BOUNCES
-            proj.restitution = wpn.restitution or Constants.RICOCHET_RESTITUTION
-            proj.r = 5.0
-        elseif isMine then
+            proj.maxBounces = (not isExplosive or not hasFuse) and ((wpn and wpn.maxBounces) or Constants.RICOCHET_BASE_BOUNCES) or nil
+            proj.restitution = (wpn and wpn.restitution) or (hasFuse and Constants.GRENADE_BASE_RESTITUTION or Constants.RICOCHET_RESTITUTION)
+            proj.r = math.max(proj.r, 5.0)
+        end
+        if hasFuse then
+            proj.fuse = (wpn and wpn.fuseTime) or Constants.GRENADE_BASE_FUSE
+            proj.r = math.max(proj.r, 5.5)
+        end
+        if isSticky then
             proj.isMine = true
             proj.sticksToSolid = true
             proj.detonateOnCreature = true
-            proj.explosive = true
             proj.shootable = true
-            proj.armTimer = wpn.armDelay or Constants.MINE_BASE_ARM_DELAY
-            proj.triggerRadius = wpn.triggerRadius or Constants.MINE_BASE_TRIGGER_RADIUS
-            proj.warheadEnergy = critDmg
-            proj.blastRadius = wpn.blastRadius or Constants.MINE_BASE_RADIUS
-            proj.blastRadiusScale = wpn.blastRadiusScale or 1.0
-            proj.r = 6.0
+            proj.armTimer = (wpn and wpn.armDelay) or Constants.MINE_BASE_ARM_DELAY
+            proj.triggerRadius = (wpn and wpn.triggerRadius) or Constants.MINE_BASE_TRIGGER_RADIUS
+            proj.r = math.max(proj.r, 6.0)
         end
         ctx.projectiles[#ctx.projectiles + 1] = proj
     end
@@ -1066,10 +1168,10 @@ local function stepArenaProjectiles(world, ctx, fighters, dt)
                 local dirX = spdNow > 1e-3 and (p.vx / spdNow) or 1
                 local dirY = spdNow > 1e-3 and (p.vy / spdNow) or 0
                 if p.stabilized then
-                    p.vy = p.vy - (p.grav or 0) * Constants.ROCKET_GYRO_LIFT_RATIO * dt
+                    p.vy = p.vy - (p.grav or 0) * (p.gyroLiftRatio or Constants.ROCKET_GYRO_LIFT_RATIO) * dt
                 end
-                local tDirX = (not p.homing and p.stabilized and p.thrustDirX) or dirX
-                local tDirY = (not p.homing and p.stabilized and p.thrustDirY) or dirY
+                local tDirX = (not p.homing and not p.bouncesAllSolids and p.stabilized and p.thrustDirX) or dirX
+                local tDirY = (not p.homing and not p.bouncesAllSolids and p.stabilized and p.thrustDirY) or dirY
                 p.vx = p.vx + tDirX * p.rocketThrust * dt
                 p.vy = p.vy + tDirY * p.rocketThrust * dt
                 if p.homing then
@@ -1306,18 +1408,23 @@ local function stepArenaActorWeapons(world, ctx, fighters, actor, target, hasLOS
     end
     if actor.aiBehavior == "melee_leap" or actor.kind == "stalker" then return end
     if actor.weapon and actor.weapon.continuous then
-        actor.windupTimer = 0
         if fireFlag then
             local fired = stepArenaBeam(world, ctx, fighters, actor, actor.weapon, actor.aimAngle or 0, dt)
             if fired and countShots then actor.shotsFiredCount = (actor.shotsFiredCount or 0) + 1 end
         else
+            if (actor._beamWarmup or 0) > 0 then actor.windupTimer = 0; actor.windupTotal = 0 end
             actor.activeBeam = nil
             actor._beamSpool = 0
+            actor._beamWarmup = 0
+            actor._beamIgnited = false
         end
         return
     end
+    if (actor._beamWarmup or 0) > 0 then actor.windupTimer = 0; actor.windupTotal = 0 end
     actor.activeBeam = nil
     actor._beamSpool = 0
+    actor._beamWarmup = 0
+    actor._beamIgnited = false
     local rate = (actor.weapon and actor.weapon.rate) or actor.baseShootCd or Constants.TARGET_HIT_INTERVAL
     AIController.updateWeaponWindup(actor, fireFlag, dt, rate, function()
         local fired = fireArenaShot(world, ctx, actor, actor.aimAngle or 0)
@@ -1433,27 +1540,7 @@ function NNTrainer.stepActorWithNN(world, actor, ctx, target, hasLOS, dx, dy, di
     end
     actor.aimAngle = cmd.aimAngle
 
-    -- Stalker coiled ballistic pounce when controlled by neural brain
-    local isMelee = (actor.aiBehavior == "melee_leap" or actor.kind == "stalker")
-    if isMelee and not actor.flying then
-        actor.pounceCd = math.max(0, (actor.pounceCd or 0) - dt)
-        if (actor.pounceWindup or 0) > 0 then
-            actor.pounceWindup = actor.pounceWindup - dt
-            if actor.pounceWindup <= 0 then
-                actor.pounceWindup = 0
-                actor.pounceCd = Constants.AI_POUNCE_COOLDOWN
-                local jv = actor.jumpVel or Constants.JUMP_SPEED_BASE
-                local maxLeap = (actor.speed or Constants.WALK_SPEED_BASE) * 1.45
-                local aimCos = math.cos(actor.aimAngle or 0)
-                local aimSin = math.sin(actor.aimAngle or 0)
-                actor.vx = aimCos * maxLeap
-                actor.vy = math.min(-jv * 0.65, aimSin * jv * 1.25 - jv * 0.35)
-                actor.onGround = false
-            end
-        elseif actor.onGround and (cmd.crouch or cmd.fire) and actor.pounceCd <= 0 then
-            actor.pounceWindup = Constants.AI_POUNCE_WINDUP
-        end
-    end
+    NNTrainer.stepNeuralStalkerPounce(actor, cmd, dt)
 
     local contact
     if actor.flying then
@@ -1467,12 +1554,8 @@ function NNTrainer.stepActorWithNN(world, actor, ctx, target, hasLOS, dx, dy, di
     return cmd, contact
 end
 
--- Shared campaign [F8] neural brain runner (used by both CreatureAI and GuardAI — zero duplication).
+-- Shared campaign [F8] neural brain runner (prefers v3 modular component bundle, falls back to v2 monolith).
 function NNTrainer.resolveCampaignStep(ctx, actor, player, target, hasLOS, dx, dy, dist, dt)
-    if not actor.nnBrain or actor.nnBrain.weights ~= NNTrainer.campaignWeights then
-        actor.nnBrain = NNEngine.newBrain(NNTrainer.campaignWeights)
-        NNEngine.resetBrain(actor.nnBrain)
-    end
     local nnTarget, nnHasLOS, nnDx, nnDy, nnDist = target, hasLOS, dx, dy, dist
     if not nnTarget then
         local cand = nil
@@ -1507,6 +1590,37 @@ function NNTrainer.resolveCampaignStep(ctx, actor, player, target, hasLOS, dx, d
             nnDist = math.sqrt(cDx * cDx + cDy * cDy)
             nnHasLOS = AIPerception.hasLineOfSight(ctx.world, actor.x, actor.y - centerOffY, cand.x, cand.y - (cand.h or 52) * 0.5)
         end
+    end
+
+    if NNTrainer.campaignBundle then
+        local NNComponentBundle = require("src.ai.nn_component_bundle")
+        local NNComponentSensors = require("src.ai.nn_component_sensors")
+        if not actor.nnComposite or actor.nnComposite.bundle ~= NNTrainer.campaignBundle then
+            actor.nnComposite = NNComponentBundle.newCompositeBrain(actor, NNTrainer.campaignBundle)
+        end
+        local info = {
+            target = nnTarget,
+            visible = (nnTarget ~= nil),
+            hasLOS = nnHasLOS,
+            dx = nnDx or 0,
+            dy = nnDy or 0,
+            dist = nnDist or Constants.NN_SIGHT_RADIUS,
+        }
+        local cmd = NNComponentSensors.stepCompositeCommand(ctx.world, actor, ctx, info, actor.nnComposite, dt)
+        actor.aimAngle = cmd.aimAngle or actor.aimAngle
+        NNTrainer.stepNeuralStalkerPounce(actor, cmd, dt)
+        local contact
+        if actor.flying then
+            contact = AIController.executeFlying(ctx.world, actor, cmd, dt, 1.0)
+        else
+            contact = AIController.executeGround(ctx.world, actor, cmd, dt, 1.0, Constants.CREATURE_GROUND_ACCEL)
+        end
+        return cmd, contact, nnTarget, nnHasLOS, nnDx, nnDy, nnDist
+    end
+
+    if not actor.nnBrain or actor.nnBrain.weights ~= NNTrainer.campaignWeights then
+        actor.nnBrain = NNEngine.newBrain(NNTrainer.campaignWeights)
+        NNEngine.resetBrain(actor.nnBrain)
     end
     local cmd, contact = NNTrainer.stepActorWithNN(ctx.world, actor, ctx, nnTarget, nnHasLOS, nnDx, nnDy, nnDist, actor.nnBrain, dt, { skipTimers = true, skipDamage = true })
     return cmd, contact, nnTarget, nnHasLOS, nnDx, nnDy, nnDist
@@ -2351,10 +2465,22 @@ function NNTrainer.queryTeacherAction(world, actor, ctx, target, hasLOS, dx, dy,
             local pellets = math.max(1, (wpn and wpn.pellets) or actor.pellets or 1)
             local launchSpeed
             local grav
-            if wpn and (wpn.sub == "rocket" or wpn.sub == "homing") then
-                launchSpeed = Physics.projectileSpeedFromEnergy((shotDmg * Constants.ROCKET_LAUNCH_ENERGY_SHARE) / pellets, projMass)
-                    + 0.5 * (wpn.rocketAccel or Constants.ROCKET_BASE_THRUST_ACCEL) * 0.35
-                grav = ((world and world.gravity) or Constants.GRAVITY) * 0.35
+            if wpn and (WeaponComponents.hasComponent(wpn, "thruster") or wpn.sub == "rocket" or wpn.sub == "homing") then
+                local isHm = WeaponComponents.hasComponent(wpn, "homing") or wpn.sub == "homing"
+                if wpn.accelRocket or (not isHm and wpn.sub == "rocket") then
+                    local a = wpn.rocketAccel or Constants.ROCKET_BASE_THRUST_ACCEL
+                    local ls = wpn.launchEnergyShare or Constants.ROCKET_LAUNCH_ENERGY_SHARE
+                    local v0 = Physics.projectileSpeedFromEnergy((shotDmg * ls) / pellets, projMass)
+                    local distR = math.max(1, math.sqrt(dx * dx + dy * dy))
+                    local tFlight = (-v0 + math.sqrt(v0 * v0 + 2 * a * distR)) / math.max(1, a)
+                    launchSpeed = distR / math.max(0.05, tFlight)
+                    grav = 0
+                else
+                    local ls = wpn.launchEnergyShare or Constants.HOMING_LAUNCH_ENERGY_SHARE
+                    launchSpeed = Physics.projectileSpeedFromEnergy((shotDmg * ls) / pellets, projMass)
+                        + 0.5 * (wpn.rocketAccel or Constants.HOMING_BASE_THRUST_ACCEL) * 0.35
+                    grav = ((world and world.gravity) or Constants.GRAVITY) * 0.35
+                end
             else
                 launchSpeed = Physics.projectileSpeedFromEnergy(shotDmg / pellets, projMass)
                 grav = isEnergy and 0 or ((world and world.gravity) or Constants.GRAVITY)
@@ -3243,8 +3369,8 @@ function NNTrainer.drawWatchLab(lab)
         if f.activeBeam then
             local b = f.activeBeam
             local bc = b.color or { 1.0, 0.35, 0.35 }
-            lg.setLineWidth(b.width or 3)
-            lg.setColor(bc[1], bc[2], bc[3], 0.9)
+            lg.setLineWidth(b.charging and 1.5 or (b.width or 3))
+            lg.setColor(bc[1], bc[2], bc[3], b.charging and 0.45 or 0.9)
             lg.line(b.x1, b.y1, b.x2, b.y2)
             lg.setLineWidth(1)
         end
@@ -3348,5 +3474,33 @@ function NNTrainer.drawWatchLab(lab)
     lg.setColor(0.74, 0.80, 0.88, 1)
     lg.print("[SPACE] Speed  |  [1/2/3] Stage  |  [B] Cycle Biome  |  [V] Vision Rays  |  [R] Reset Gen 0  |  [S] Save  |  [ESC] Quit", 18, 50)
 end
+
+-- Exported simulation helpers shared cleanly by src/ai/nn_component_trainer.lua
+NNTrainer.ArenaSim = {
+    buildArenaWorld = NNTrainer.buildArenaWorld,
+    cloneArenaWorld = cloneArenaWorld,
+    findSafeFloorY = findSafeFloorY,
+    pickSafeSpawn = pickSafeSpawn,
+    spawnArenaFighter = spawnArenaFighter,
+    registerArenaFighter = registerArenaFighter,
+    buildArenaScenario = buildArenaScenario,
+    stepArenaProjectiles = stepArenaProjectiles,
+    stepArenaActorWeapons = stepArenaActorWeapons,
+    applyArenaTileDamage = applyArenaTileDamage,
+    resolveArenaBodyContact = resolveArenaBodyContact,
+    fireArenaShot = fireArenaShot,
+    detonateArenaBlast = detonateArenaBlast,
+    stepSparringBot = stepSparringBot,
+    stepArenaExtraUnits = stepArenaExtraUnits,
+    findBestGrappleAnchor = findBestGrappleAnchor,
+    queryTeacherAction = NNTrainer.queryTeacherAction,
+    initEpisodeTracking = NNTrainer.initEpisodeTracking,
+    stepEpisodeTracking = NNTrainer.stepEpisodeTracking,
+    computeEpisodeReward = NNTrainer.computeEpisodeReward,
+    getShapingScale = NNTrainer.getShapingScale,
+    getAdaptiveDeathPenalty = NNTrainer.getAdaptiveDeathPenalty,
+    randomStatTokens = randomStatTokens,
+    stepNeuralStalkerPounce = NNTrainer.stepNeuralStalkerPounce,
+}
 
 return NNTrainer

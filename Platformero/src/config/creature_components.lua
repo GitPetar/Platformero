@@ -46,8 +46,9 @@ CreatureComponents.SCHEMAS = {
             groundAccelMult = 1.0,
             fuelMult = 1.0,
             canCrouch = true,
+            brainId = false, -- optional override; false = auto ("loco_walk" | "loco_fly")
         },
-        structuralKeys = { mode = true, canCrouch = true },
+        structuralKeys = { mode = true, canCrouch = true, brainId = true },
     },
     equipment = {
         slot = "loadout",
@@ -58,8 +59,9 @@ CreatureComponents.SCHEMAS = {
             allowPack = false,
             pellets = 1,
             shootCdMult = 1.0,
+            brainId = false, -- optional override; false = auto ("combat_ranged")
         },
-        structuralKeys = { weaponPref = true, allowArmor = true, allowGrapple = true, allowPack = true, pellets = true },
+        structuralKeys = { weaponPref = true, allowArmor = true, allowGrapple = true, allowPack = true, pellets = true, brainId = true },
     },
     natural_attack = {
         slot = "loadout",
@@ -69,8 +71,9 @@ CreatureComponents.SCHEMAS = {
             attackMult = 1.0,
             pellets = 1,
             shootCdMult = 1.0,
+            brainId = false, -- optional override; false = auto by style
         },
-        structuralKeys = { style = true, weaponPref = true, pellets = true },
+        structuralKeys = { style = true, weaponPref = true, pellets = true, brainId = true },
     },
     explosive_core = {
         slot = nil, -- additive
@@ -78,8 +81,9 @@ CreatureComponents.SCHEMAS = {
             blastRadiusMult = 1.0,
             blastDamageMult = 1.0,
             proximityFuse = true,
+            brainId = false, -- optional override; false = auto ("combat_bomber")
         },
-        structuralKeys = { proximityFuse = true },
+        structuralKeys = { proximityFuse = true, brainId = true },
     },
     post_regeneration = {
         slot = nil, -- additive
@@ -97,8 +101,10 @@ CreatureComponents.SCHEMAS = {
             behavior = "ranged_kite",
             faction = Factions.ID.HOSTILE,
             leashRangeMult = 1.0,
+            rewardProfile = "standard", -- "standard" | "guard" | "bomber"
+            brainOverrides = false, -- optional { loco = "...", combat = "..." }
         },
-        structuralKeys = { profile = true, behavior = true, faction = true },
+        structuralKeys = { profile = true, behavior = true, faction = true, rewardProfile = true, brainOverrides = true },
     },
     boss_aura = {
         slot = nil, -- additive
@@ -206,16 +212,40 @@ local function deriveCreatureFields(def)
     def.faction = def.faction or ai.faction or Factions.ID.HOSTILE
     def.leashRangeMult = ai.leashRangeMult or 1.0
 
+    local canJump = (not isFlying) and ((move.jumpSpeedMult or 1.0) > 0)
+    local overrides = (type(ai.brainOverrides) == "table") and ai.brainOverrides or nil
+    local locoId = (overrides and overrides.loco)
+        or (move.brainId and move.brainId ~= false and move.brainId)
+        or (isFlying and "loco_fly" or "loco_walk")
+    local combatId = nil
+    if overrides and overrides.combat ~= nil then
+        combatId = overrides.combat or nil
+    elseif c.explosive_core then
+        combatId = (c.explosive_core.brainId and c.explosive_core.brainId ~= false and c.explosive_core.brainId) or "combat_bomber"
+    elseif equip then
+        combatId = (equip.brainId and equip.brainId ~= false and equip.brainId) or "combat_ranged"
+    elseif nat and nat.style == "melee" then
+        combatId = (nat.brainId and nat.brainId ~= false and nat.brainId) or "combat_melee"
+    elseif nat and nat.style == "ranged" then
+        combatId = (nat.brainId and nat.brainId ~= false and nat.brainId) or "combat_ranged"
+    end
+    def.brains = {
+        loco = locoId,
+        combat = combatId,
+        rewardProfile = ai.rewardProfile or "standard",
+    }
+
     def.tags = {
         humanoid = isGeared,
         canWalk = not isFlying,
-        canJump = not isFlying,
+        canJump = canJump,
         canFly = isFlying,
         canCrouch = (not isFlying) and (move.canCrouch == true) and (not isBoss),
         isBoss = isBoss,
         isOmega = isOmega,
         hasExplosiveCore = (c.explosive_core ~= nil),
         hasPostRegen = (c.post_regeneration ~= nil),
+        hasCombatBrain = (combatId ~= nil),
     }
 
     return def

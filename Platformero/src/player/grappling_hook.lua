@@ -71,12 +71,15 @@ function GrapplingHook.release(player, giveJumpBoost, assets)
     end
 end
 
-function GrapplingHook.beginRetract(player, assets)
+function GrapplingHook.beginRetract(player, assets, giveJumpBoost)
     local grapple = player.grapple
     local tether = player.tether
     if not grapple then return end
+    local wasLatched = (grapple.state == "latched")
+    local wasTaut = (tether and tether.isTaut) or grapple.isTaut
+    local wasOnGround = player.onGround
     if not tether or not tether.hookBody then
-        GrapplingHook.release(player, false, assets)
+        GrapplingHook.release(player, giveJumpBoost, assets)
         return
     end
     local hook = tether.hookBody
@@ -95,6 +98,13 @@ function GrapplingHook.beginRetract(player, assets)
     grapple.state = "retracting"
     grapple.targetBody = nil
     grapple.isTaut = false
+
+    if wasLatched and giveJumpBoost and (wasTaut or wasOnGround) then
+        player.vy = math.min(player.vy, 0) - player.jumpVel * Constants.GRAPPLE_RELEASE_JUMP_FACTOR
+        player.onGround = false
+        player.jumpsUsed = 1
+        AssetLoader.playSound(assets, "jump")
+    end
 end
 
 function GrapplingHook.fireOrRelease(ctx, gameState, player, aimAngle, assets)
@@ -384,7 +394,7 @@ local function updateLatchedControls(world, player, hookItem, input, assets)
 
     -- Release if latched enemy died
     if tether.targetBody and tether.targetBody.hp ~= nil and tether.targetBody.hp <= 0 then
-        GrapplingHook.release(player, false, assets)
+        GrapplingHook.beginRetract(player, assets, false)
         return false
     end
 
@@ -399,14 +409,15 @@ local function updateLatchedControls(world, player, hookItem, input, assets)
     end
 
     -- Space is reserved strictly for jumping/vaulting (W/Up strictly reels in!)
+    -- Hook visibly unhooks & retracts smoothly back to shoulder instead of vanishing.
     if input.jumpPressed then
-        GrapplingHook.release(player, true, assets)
+        GrapplingHook.beginRetract(player, assets, true)
         return true
     end
 
     local totalDist = Physics.computeRopeLength(player, tether, world)
     if totalDist > hookItem.range * Constants.GRAPPLE_SNAP_RANGE_MULT then
-        GrapplingHook.release(player, false, assets)
+        GrapplingHook.beginRetract(player, assets, false)
         return false
     end
 

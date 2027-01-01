@@ -323,6 +323,21 @@ function Formulas.xpForNextLevel(level)
     return math.floor(100 * math.pow(2, math.max(0, (level or 1) - 1) / 5.0) + 0.5)
 end
 
+-- Non-Newtonian sniper rocket speed-to-warhead scaling (weak close-range dud, devastating supersonic snipe):
+--   M(v) = clamp((v / ROCKET_SPEED_REF)^ROCKET_SPEED_DMG_EXP, ROCKET_SPEED_DMG_MIN, ROCKET_SPEED_DMG_MAX).
+function Formulas.rocketSpeedDamageScale(speed)
+    local v = math.max(0, speed or 0)
+    local ratio = v / math.max(1, Constants.ROCKET_SPEED_REF)
+    local raw = math.pow(ratio, Constants.ROCKET_SPEED_DMG_EXP)
+    return math.max(Constants.ROCKET_SPEED_DMG_MIN, math.min(Constants.ROCKET_SPEED_DMG_MAX, raw))
+end
+
+-- Sniper rocket blast radius scale derived from warhead speed multiplier (compact close, wide supersonic).
+function Formulas.rocketBlastRadiusScale(speedScale)
+    local s = math.max(0, speedScale or 1.0)
+    return 0.65 + 0.35 * math.min(1.6, s)
+end
+
 -- Unbounded continuous Pareto heavy-tail roll from uniform u in (0, 1]:
 --   Bonus = max(minBonus, u^(-1 / GEAR_DROP_TAIL_EXPONENT))  -> P(Bonus >= b) = b^-2.
 function Formulas.paretoBonus(u, minBonus)

@@ -91,8 +91,8 @@ local function nextGaussian(state)
     return math.sqrt(-2.0 * math.log(u1)) * math.cos(6.283185307179586 * u2)
 end
 
-function NNEngine.newWeights(seed)
-    local layout = NNEngine.getLayout()
+function NNEngine.newWeightsForLayout(layout, seed, initOpts)
+    layout = layout or NNEngine.getLayout()
     local w = ffi.new("float[?]", layout.totalParams)
     local rng = { (seed and seed ~= 0) and seed or 2463534242 }
 
@@ -112,11 +112,19 @@ function NNEngine.newWeights(seed)
     for i = 0, layout.nIn * layout.nOut - 1 do
         w[layout.wSkip + i] = 0.0
     end
-    -- Gentle initial fire bias (out[7]), grounded jump bias (out[2]), and safe off-state for utility/gadgets (out[11+])
-    if layout.nOut > 7 then w[layout.bOut + 7] = 0.20 end
-    if layout.nOut > 2 then w[layout.bOut + 2] = -0.05 end
-    for j = 11, layout.nOut - 1 do
-        w[layout.bOut + j] = -0.65
+    if initOpts and initOpts.outBiases then
+        for j, b in pairs(initOpts.outBiases) do
+            if j >= 0 and j < layout.nOut then
+                w[layout.bOut + j] = b
+            end
+        end
+    elseif layout == NNEngine.getLayout() then
+        -- Legacy monolithic defaults: fire (out[7]), jump (out[2]), safe off-state for utility/gadgets (out[11+])
+        if layout.nOut > 7 then w[layout.bOut + 7] = 0.20 end
+        if layout.nOut > 2 then w[layout.bOut + 2] = -0.05 end
+        for j = 11, layout.nOut - 1 do
+            w[layout.bOut + j] = -0.65
+        end
     end
     -- RMSNorm learned gain initialized to 1.0
     for j = 0, layout.nHid - 1 do
@@ -129,8 +137,12 @@ function NNEngine.newWeights(seed)
     return w, layout
 end
 
-function NNEngine.cloneWeights(src)
-    local layout = NNEngine.getLayout()
+function NNEngine.newWeights(seed)
+    return NNEngine.newWeightsForLayout(NNEngine.getLayout(), seed)
+end
+
+function NNEngine.cloneWeights(src, layout)
+    layout = layout or NNEngine.getLayout()
     local dst = ffi.new("float[?]", layout.totalParams)
     ffi.copy(dst, src, layout.totalParams * 4)
     return dst
@@ -306,9 +318,9 @@ end
 -- =============================================================================
 -- Neuron-aligned BLX-alpha row crossover + sparse Gaussian mutation so offspring
 -- inherit intact functional circuits (detectors, gates, motor channels) from both parents.
-function NNEngine.breedWeights(parentA, parentB, seed, opts)
+function NNEngine.breedWeights(parentA, parentB, seed, opts, layout)
     opts = opts or {}
-    local layout = NNEngine.getLayout()
+    layout = layout or NNEngine.getLayout()
     local n = layout.totalParams
     local child = ffi.new("float[?]", n)
     local rng = { (seed and seed ~= 0) and seed or 5551234 }
@@ -641,15 +653,16 @@ end
 -- =============================================================================
 -- OPENAI EVOLUTION STRATEGIES (ES) + ADAMW + GRADIENT CLIP + PFSP LEAGUE
 -- =============================================================================
-function NNEngine.newESOptimizer(initWeights, seed)
-    local layout = NNEngine.getLayout()
+function NNEngine.newESOptimizer(initWeights, seed, layout)
+    layout = layout or NNEngine.getLayout()
     local n = layout.totalParams
-    local mean = initWeights and NNEngine.cloneWeights(initWeights) or NNEngine.newWeights(seed)
+    local mean = initWeights and NNEngine.cloneWeights(initWeights, layout) or NNEngine.newWeightsForLayout(layout, seed)
     return {
+        layout = layout,
         n = n,
         mean = mean,
-        best = NNEngine.cloneWeights(mean),
-        anchorWeights = initWeights and NNEngine.cloneWeights(initWeights) or nil,
+        best = NNEngine.cloneWeights(mean, layout),
+        anchorWeights = initWeights and NNEngine.cloneWeights(initWeights, layout) or nil,
         bestFitness = -math.huge,
         bestScore = -math.huge,
         m = ffi.new("float[?]", n),
@@ -664,7 +677,7 @@ function NNEngine.newESOptimizer(initWeights, seed)
         emaDmgFrac = 0,
         emaWinRate = 0,
         rng = { (seed and seed ~= 0) and seed or 133791 },
-        hallOfFame = { NNEngine.cloneWeights(mean) },
+        hallOfFame = { NNEngine.cloneWeights(mean, layout) },
         hofStats = { { wins = 1, games = 2 } }, -- Prior 50% win rate for PFSP
     }
 end
@@ -860,7 +873,7 @@ function NNEngine.applyESUpdate(opt, results)
 
     opt.gen = opt.gen + 1
     if opt.gen % Constants.NN_HOF_SAVE_INTERVAL == 0 then
-        opt.hallOfFame[#opt.hallOfFame + 1] = NNEngine.cloneWeights(opt.mean)
+        opt.hallOfFame[#opt.hallOfFame + 1] = NNEngine.cloneWeights(opt.mean, opt.layout)
         opt.hofStats = opt.hofStats or {}
         opt.hofStats[#opt.hofStats + 1] = { wins = 1, games = 2 }
         if #opt.hallOfFame > Constants.NN_HOF_MAX_SIZE then

@@ -3,7 +3,7 @@ local Constants = require("src.config.constants")
 
 local Sounds = {}
 
-local function makeSynthSound(durationSeconds, sampleFn, gain)
+local function makeSynthSound(durationSeconds, sampleFn, gain, envelopeFn)
     local sampleRate = 16000
     local sampleCount = math.floor(sampleRate * durationSeconds)
     local soundData = love.sound.newSoundData(sampleCount, sampleRate, 16, 1)
@@ -11,7 +11,8 @@ local function makeSynthSound(durationSeconds, sampleFn, gain)
     for i = 0, sampleCount - 1 do
         local timeSec = i / sampleRate
         local progress = i / sampleCount
-        local value = sampleFn(timeSec, progress) * (1 - progress) * scale
+        local env = envelopeFn and envelopeFn(progress) or (1 - progress)
+        local value = sampleFn(timeSec, progress) * env * scale
         soundData:setSample(i, math.max(-1, math.min(1, value)))
     end
     local source = love.audio.newSource(soundData, "static")
@@ -27,6 +28,13 @@ function Sounds.loadAll(assets)
     local sfx = assets.sfx
     sfx.shoot         = makeSynthSound(0.11, function(t, p) return math.sin(2 * math.pi * (880 - 520 * p) * t) end, 0.80)
     sfx.laser         = makeSynthSound(0.10, function(t, p) return math.sin(2 * math.pi * (1050 - 630 * p) * t) end, 0.60)
+    sfx.beam_charge   = makeSynthSound(0.68, function(t, p)
+        local freq = 150 + 540 * math.pow(p, 1.6)
+        return math.sin(2 * math.pi * freq * t) * 0.68 + math.sin(4 * math.pi * freq * t) * 0.32
+    end, 0.50, function(p)
+        return (0.14 + 0.86 * p * p) * math.min(1, p * 8) * math.min(1, (1 - p) * 14)
+    end)
+    sfx.beam_ignite   = makeSynthSound(0.16, function(t, p) return math.sin(2 * math.pi * (960 - 780 * p) * t) * 0.65 + math.sin(2 * math.pi * 115 * t) * 0.35 end, 0.68)
     sfx.beam          = makeSynthSound(0.11, function(t, p) return math.sin(2 * math.pi * 260 * t) * math.sin(math.pi * p) end, 0.32)
     sfx.target_hit    = makeSynthSound(0.14, function(t) return math.sin(2 * math.pi * 1040 * t) * 0.7 + math.sin(2 * math.pi * 1560 * t) * 0.3 end, 0.58)
     sfx.warp          = makeSynthSound(0.26, function(t, p) return math.sin(2 * math.pi * (260 + 520 * p) * t) end, 0.65)

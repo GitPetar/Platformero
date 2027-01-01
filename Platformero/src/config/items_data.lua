@@ -3,6 +3,7 @@
 -- ArmorQuality + Mass), force-limited grappling hooks, packs, and loaners.
 -- NO discrete rarity tiers: gear is ranked strictly by continuous Power Rating.
 local Constants = require("src.config.constants")
+local WeaponComponents = require("src.config.weapon_components")
 
 local ItemsData = {}
 
@@ -65,152 +66,137 @@ ItemsData.PREFIXES = {
     "Hyper", "Aegis", "Apex", "Solar", "Quantum",
 }
 
--- Eight ranged physics weapon archetypes (zero melee, zero alt attacks; strict 1:1 Charge -> Joules):
---   1. Gun          (gun):        ballistic slug under gravity + drag.
---   2. Plasma       (plasma):     0G energy bolt, higher drag (renamed from legacy "laser").
---   3. Beam Laser   (laser_beam): continuous instant line, distance attenuation, 0 recoil/knockback.
---   4. Ricochet     (ricochet):   high-restitution disk bouncing off ALL solid walls.
---   5. Grenade      (grenade):    bouncing timed/impact explosive shell.
---   6. Rocket       (rocket):     low-recoil launch + onboard Newtonian thruster (~85% warhead).
---   7. Homing       (homing):     forward-cone lock + finite lateral thrust steering (~70% warhead).
---   8. Mine Layer   (mine):       sticky proximity explosive (max 4 active per owner, shootable).
-ItemsData.RANGED_TYPES = {
+-- Eight ranged physics weapon archetypes resolved from composable WeaponComponents:
+--   gun (1.0x baseline) = projectile + cyclic + kinetic_impact.
+--   Every utility component pays real tradeoffs (carry mass, rate, windup, drag, energy share).
+ItemsData.RAW_RANGED_TYPES = {
     {
         sub = "gun",
         name = "Gun",
         projectileType = "ballistic",
-        bulk = 2,
-        pen = Constants.PENETRATION_BASE,
-        projMass = Constants.BALLISTIC_MASS,
-        rate = 1.0,
-        pellets = 1,
-        spread = 0.03,
-        pierce = false,
-        blast = 0,
-        gravityScale = 1.0,
-        drag = Constants.BALLISTIC_DRAG_COEFF,
-        linearDrag = 0,
+        components = {
+            projectile = true,
+            cyclic = true,
+            kinetic_impact = true,
+        },
     },
     {
         sub = "plasma",
         name = "Plasma Blaster",
+        extends = "gun",
         projectileType = "energy",
-        bulk = 2,
-        pen = Constants.PENETRATION_BASE,
-        projMass = Constants.LASER_MASS,
-        rate = 1.0,
-        pellets = 1,
-        spread = 0.015,
-        pierce = false,
-        blast = 0,
-        gravityScale = 0.0,
-        drag = Constants.LASER_DRAG_COEFF,
-        linearDrag = 0,
+        components = {
+            zero_g = true,
+        },
     },
     {
         sub = "laser_beam",
         name = "Beam Laser",
         projectileType = "beam",
-        continuous = true,
-        bulk = 2,
-        pen = Constants.PENETRATION_BASE,
-        projMass = 0,
-        rate = 0,
-        pellets = 1,
-        spread = 0,
-        pierce = false,
-        blast = 0,
-        gravityScale = 0.0,
-        drag = 0,
-        linearDrag = 0,
+        components = {
+            beam = true,
+            warmup_continuous = true,
+        },
     },
     {
         sub = "ricochet",
         name = "Ricochet Launcher",
+        extends = "gun",
         projectileType = "ricochet",
-        bouncesAllSolids = true,
-        bulk = 2,
-        pen = Constants.PENETRATION_BASE,
-        projMass = Constants.RICOCHET_MASS,
-        rate = 1.05,
-        pellets = 1,
-        spread = 0.02,
-        pierce = false,
-        blast = 0,
-        gravityScale = 1.0,
-        drag = Constants.RICOCHET_DRAG_COEFF,
-        linearDrag = 0,
+        components = {
+            bounce = true,
+        },
     },
     {
         sub = "grenade",
         name = "Grenade Launcher",
+        extends = "gun",
+        remove = { "kinetic_impact" },
         projectileType = "grenade",
-        explosive = true,
-        bouncesAllSolids = true,
-        bulk = 3,
-        pen = Constants.PENETRATION_BASE,
-        projMass = Constants.GRENADE_MASS,
-        rate = 1.35,
-        pellets = 1,
-        spread = 0.03,
-        pierce = false,
-        blast = Constants.GRENADE_BASE_RADIUS,
-        gravityScale = 1.0,
-        drag = Constants.GRENADE_DRAG_COEFF,
-        linearDrag = 0,
+        components = {
+            projectile = {
+                projMassMult = Constants.GRENADE_MASS / Constants.BALLISTIC_MASS,
+            },
+            explosive = {
+                radiusMult = Constants.GRENADE_BASE_RADIUS / Constants.BLAST_BASE_RADIUS,
+                detonateOnSolid = false,
+                projMassMult = 1.0,
+            },
+            bounce = {
+                restitutionBase = 0.25,
+                restitutionStep = 0.1375,
+                dragMult = Constants.GRENADE_DRAG_COEFF / Constants.BALLISTIC_DRAG_COEFF,
+                projMassMult = 1.0,
+                spreadMult = 1.0,
+                rateMult = 1.0,
+                rollMassScale = false,
+            },
+            fuse = true,
+        },
     },
     {
         sub = "rocket",
         name = "Rocket Launcher",
+        extends = "gun",
+        remove = { "kinetic_impact" },
         projectileType = "rocket",
-        explosive = true,
-        bulk = 3,
-        pen = Constants.PENETRATION_BASE,
-        projMass = Constants.ROCKET_MASS,
-        rate = 1.12,
-        pellets = 1,
-        spread = 0.02,
-        pierce = false,
-        blast = Constants.ROCKET_BASE_RADIUS,
-        gravityScale = 1.0,
-        drag = Constants.BALLISTIC_DRAG_COEFF,
-        linearDrag = 0,
+        components = {
+            projectile = {
+                projMassMult = Constants.ROCKET_MASS / Constants.BALLISTIC_MASS,
+            },
+            explosive = {
+                radiusMult = Constants.ROCKET_BASE_RADIUS / Constants.BLAST_BASE_RADIUS,
+                projMassMult = 1.0,
+            },
+            thruster = true,
+        },
     },
     {
         sub = "homing",
         name = "Homing Launcher",
+        extends = "rocket",
         projectileType = "homing",
-        explosive = true,
-        bulk = 3,
-        pen = Constants.PENETRATION_BASE,
-        projMass = Constants.HOMING_MASS,
-        rate = 1.35,
-        pellets = 1,
-        spread = 0.03,
-        pierce = false,
-        blast = Constants.HOMING_BASE_RADIUS,
-        gravityScale = 1.0,
-        drag = Constants.BALLISTIC_DRAG_COEFF,
-        linearDrag = 0,
+        components = {
+            projectile = {
+                projMassMult = Constants.HOMING_MASS / Constants.BALLISTIC_MASS,
+            },
+            explosive = {
+                radiusMult = (Constants.HOMING_BASE_RADIUS / Constants.BLAST_BASE_RADIUS) / 0.85,
+                projMassMult = 1.0,
+            },
+            thruster = {
+                accelMult = Constants.HOMING_BASE_THRUST_ACCEL / Constants.ROCKET_BASE_THRUST_ACCEL,
+                fuelMult = Constants.HOMING_BASE_FUEL_SEC / Constants.ROCKET_BASE_FUEL_SEC,
+                launchShare = Constants.HOMING_LAUNCH_ENERGY_SHARE,
+                accelSpeedScaling = false,
+                zeroG = false,
+                zeroDrag = false,
+                spreadMult = 1.0,
+                rateMult = 1.0,
+            },
+            homing = true,
+        },
     },
     {
         sub = "mine",
         name = "Mine Layer",
+        extends = "gun",
+        remove = { "kinetic_impact" },
         projectileType = "mine",
-        explosive = true,
-        bulk = 2,
-        pen = Constants.PENETRATION_BASE,
-        projMass = Constants.MINE_MASS,
-        rate = 1.12,
-        pellets = 1,
-        spread = 0.02,
-        pierce = false,
-        blast = Constants.MINE_BASE_RADIUS,
-        gravityScale = 1.0,
-        drag = Constants.GRENADE_DRAG_COEFF,
-        linearDrag = 0,
+        components = {
+            explosive = {
+                radiusMult = Constants.MINE_BASE_RADIUS / Constants.BLAST_BASE_RADIUS,
+                detonateOnSolid = false,
+                rateMult = 1.0,
+                bulkDelta = 0,
+                projMassMult = 1.0,
+            },
+            sticky = true,
+        },
     },
 }
+
+ItemsData.RANGED_TYPES, ItemsData.RANGED_BY_SUB = WeaponComponents.resolveAll(ItemsData.RAW_RANGED_TYPES)
 
 -- Weight-classed armor profiles:
 -- Armor Rating = TotalMass * ArmorQuality, where ArmorQuality scales with armor value.

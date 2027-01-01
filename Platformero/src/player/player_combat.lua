@@ -5,6 +5,7 @@
 -- =============================================================================
 
 local Constants = require("src.config.constants")
+local WeaponComponents = require("src.config.weapon_components")
 local Factions = require("src.config.factions")
 local Formulas = require("src.config.formulas")
 local WorldGrid = require("src.world.world_grid")
@@ -84,7 +85,7 @@ end
 PlayerCombat.rollPostMitigation = Creature.rollPostMitigation
 PlayerCombat.rollCrit = Creature.rollCrit
 
--- Starts symmetric pre-shot windup (0.5 * weapon.rate before shot, 0.5 * weapon.rate recovery after).
+-- Starts per-weapon pre-shot windup (0.5 * weapon.rate default; Beam Laser uses its own warm-up in updateContinuousBeam).
 function PlayerCombat.beginPrimaryAttack(ctx, gameState, player, weapon, aimAngle, assets)
     if not weapon or (player.windupTimer or 0) > 0 or (player.attackCd or 0) > 0 then
         return false
@@ -95,7 +96,8 @@ function PlayerCombat.beginPrimaryAttack(ctx, gameState, player, weapon, aimAngl
         return false
     end
     local rate = weapon.rate or Constants.TARGET_HIT_INTERVAL
-    local windup = rate * Constants.WEAPON_WINDUP_FRACTION
+    local windupFrac = weapon.windupFraction or Constants.WEAPON_WINDUP_FRACTION
+    local windup = rate * windupFrac
     player.windupTimer = windup
     player.windupTotal = windup
     player.pendingFireWeapon = weapon
@@ -125,49 +127,20 @@ end
 
 function PlayerCombat.clearContinuousBeam(shooter)
     if not shooter then return end
+    if (shooter._beamWarmup or 0) > 0 and not shooter.pendingFireWeapon then
+        shooter.windupTimer = 0
+        shooter.windupTotal = 0
+    end
     shooter.activeBeam = nil
     shooter._beamAccum = 0
     shooter._beamShownDmg = 0
     shooter._beamSpool = 0
+    shooter._beamWarmup = 0
+    shooter._beamIgnited = false
     shooter._beamCritPending = false
 end
 
--- Continuous Beam Laser: drains Charge smoothly along an instant raycast line with
--- optical efficiency, thermal spool-up, steep distance attenuation, capacitor overheat
--- lockout, zero recoil, and zero knockback. Works identically for Players, Raiders, and Guards.
-function PlayerCombat.updateContinuousBeam(ctx, gameState, shooter, weapon, dt, aimAngle, assets, damageCreatureFn)
-    local world = ctx and ctx.world
-    local stepDt = math.max(0, dt or 0)
-    local maxEnergy = shooter.maxEnergy or Constants.CHARGE_BASE
-    if shooter._beamOverheated then
-        if (shooter.energy or 0) >= maxEnergy * Constants.LASER_BEAM_RESTART_CHARGE_RATIO then
-            shooter._beamOverheated = false
-        else
-            PlayerCombat.clearContinuousBeam(shooter)
-            return false
-        end
-    end
-
-    local ratePerSec = weapon.chargePerSec or weapon.energy or (Constants.CHARGE_BASE / Constants.AVERAGE_FIGHT_DURATION)
-    local wantCharge = math.max(0, ratePerSec * stepDt)
-    local avail = shooter.energy or 0
-    if wantCharge <= 0 or avail <= 0.5 or avail < wantCharge * 0.5 then
-        shooter._beamOverheated = true
-        PlayerCombat.clearContinuousBeam(shooter)
-        return false
-    end
-    local spent = math.min(avail, wantCharge)
-    if not shooter:spendEnergy(spent, 0) then
-        shooter._beamOverheated = true
-        PlayerCombat.clearContinuousBeam(shooter)
-        return false
-    end
-
-    local spoolTime = math.max(0.01, Constants.LASER_BEAM_SPOOL_TIME)
-    shooter._beamSpool = math.min(spoolTime, (shooter._beamSpool or 0) + stepDt)
-    local spoolFrac = shooter._beamSpool / spoolTime
-    local spoolMult = Constants.LASER_BEAM_SPOOL_MIN + (1.0 - Constants.LASER_BEAM_SPOOL_MIN) * spoolFrac
-
+local function raycastBeamLine(world, ctx, gameState, shooter, aimAngle)
     local sOffY = shoulderOffsetY(shooter)
     local muzzleX = WorldGrid.wrapPixelX(shooter.x + math.cos(aimAngle) * 24, world)
     local muzzleY = shooter.y + sOffY + math.sin(aimAngle) * 24
@@ -270,11 +243,95 @@ function PlayerCombat.updateContinuousBeam(ctx, gameState, shooter, weapon, dt, 
         end
     end
 
+    return endX, endY, hitDist, hitTarget, hitState, hitKind, hitProj, muzzleX, muzzleY
+end
+
+-- Continuous Beam Laser: big pre-ignition warm-up telegraph (zero Charge / zero damage)
+-- followed by a full-efficiency 1.8x Charge-burst instant raycast beam while held, with
+-- Gun-parity distance attenuation, overheat lockout, zero recoil, and zero knockback.
+-- Works identically for Players, Raiders, and Guards.
+function PlayerCombat.updateContinuousBeam(ctx, gameState, shooter, weapon, dt, aimAngle, assets, damageCreatureFn)
+    local world = ctx and ctx.world
+    local stepDt = math.max(0, dt or 0)
+    local maxEnergy = shooter.maxEnergy or Constants.CHARGE_BASE
+    if shooter._beamOverheated then
+        if (shooter.energy or 0) >= maxEnergy * Constants.LASER_BEAM_RESTART_CHARGE_RATIO then
+            shooter._beamOverheated = false
+        else
+            PlayerCombat.clearContinuousBeam(shooter)
+            return false
+        end
+    end
+
+    local ratePerSec = weapon.chargePerSec or weapon.energy or ((Constants.CHARGE_BASE / Constants.AVERAGE_FIGHT_DURATION) * Constants.LASER_BEAM_CHARGE_MULT)
+    local wantCharge = math.max(0, ratePerSec * stepDt)
+    local avail = shooter.energy or 0
+    if wantCharge <= 0 or avail <= 0.5 or (shooter._beamIgnited and avail < wantCharge * 0.5) then
+        shooter._beamOverheated = true
+        PlayerCombat.clearContinuousBeam(shooter)
+        return false
+    end
+
+    local beamColor = weapon.elemColor or { 1.0, 0.35, 0.35 }
+    local windupTotal = (weapon and weapon.beamWindup ~= nil) and weapon.beamWindup or Constants.LASER_BEAM_WINDUP
+    if not shooter._beamIgnited and windupTotal > 0 then
+        local prevWarmup = shooter._beamWarmup or 0
+        local nextWarmup = prevWarmup + stepDt
+        if prevWarmup == 0 and shooter.isPlayer then
+            AssetLoader.playSound(assets, "beam_charge")
+        end
+        if nextWarmup < windupTotal then
+            shooter._beamWarmup = nextWarmup
+            shooter.windupTotal = windupTotal
+            shooter.windupTimer = math.max(0, windupTotal - nextWarmup)
+            local endX, endY, _, hitTarget, _, _, hitProj, muzzleX, muzzleY = raycastBeamLine(world, ctx, gameState, shooter, aimAngle)
+            local cf = math.max(0, math.min(1, nextWarmup / windupTotal))
+            shooter.activeBeam = {
+                x1 = muzzleX, y1 = muzzleY,
+                x2 = endX, y2 = endY,
+                color = beamColor,
+                width = 1.0 + 1.8 * cf,
+                hit = (hitTarget ~= nil or hitProj ~= nil),
+                charging = true,
+                chargeFrac = cf,
+            }
+            return true
+        else
+            shooter._beamWarmup = windupTotal
+            shooter._beamIgnited = true
+            shooter.windupTimer = 0
+            shooter.windupTotal = 0
+            shooter.muzzleFlash = 0.14
+            local _, _, _, _, _, _, _, mx, my = raycastBeamLine(world, ctx, gameState, shooter, aimAngle)
+            if ctx and ctx.particles then
+                Effects.spawnParticles(ctx, mx, my, beamColor, 10, 175)
+            end
+            AssetLoader.playSound(assets, "beam_ignite", 0.90)
+        end
+    end
+
+    local spent = math.min(avail, wantCharge)
+    if not shooter:spendEnergy(spent, 0) then
+        shooter._beamOverheated = true
+        PlayerCombat.clearContinuousBeam(shooter)
+        return false
+    end
+
+    local spoolTime = Constants.LASER_BEAM_SPOOL_TIME or 0
+    local spoolMult
+    if spoolTime <= 0 then
+        spoolMult = 1.0
+    else
+        shooter._beamSpool = math.min(spoolTime, (shooter._beamSpool or 0) + stepDt)
+        local spoolFrac = shooter._beamSpool / spoolTime
+        spoolMult = Constants.LASER_BEAM_SPOOL_MIN + (1.0 - Constants.LASER_BEAM_SPOOL_MIN) * spoolFrac
+    end
+
+    local endX, endY, hitDist, hitTarget, hitState, hitKind, hitProj, muzzleX, muzzleY = raycastBeamLine(world, ctx, gameState, shooter, aimAngle)
     local atten = 1.0 / (1.0 + (weapon.beamAtten or Constants.LASER_BEAM_ATTENUATION) * hitDist)
     local rawDmg = spent * (Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE) * Constants.LASER_BEAM_EFFICIENCY * spoolMult * atten
     local pen = Constants.PENETRATION_BASE + (weapon.penetration or 0)
     local didHit = (hitTarget ~= nil or hitProj ~= nil)
-    local beamColor = weapon.elemColor or { 1.0, 0.35, 0.35 }
 
     if hitProj then
         hitProj.forceDetonate = true
@@ -336,8 +393,10 @@ function PlayerCombat.updateContinuousBeam(ctx, gameState, shooter, weapon, dt, 
         x1 = muzzleX, y1 = muzzleY,
         x2 = endX, y2 = endY,
         color = beamColor,
-        width = (1.6 + atten * 2.4) * (0.65 + 0.35 * spoolMult),
+        width = (2.8 + atten * 4.2) * (0.75 + 0.25 * spoolMult),
         hit = didHit,
+        charging = false,
+        chargeFrac = 1.0,
     }
     return true
 end
@@ -355,11 +414,15 @@ function PlayerCombat.fireWeaponForCreature(ctx, shooter, weapon, aimAngle, asse
     local projEnergy = shotEnergy / pellets
     local pen = Constants.PENETRATION_BASE + (weapon.penetration or 0)
     local sub = weapon.sub or "gun"
-    local isEnergy = (weapon.projectileType == "energy" or sub == "plasma" or sub == "laser")
-    local isRocket = (sub == "rocket" or sub == "homing")
-    local isGrenade = (sub == "grenade")
-    local isRicochet = (sub == "ricochet")
-    local isMine = (sub == "mine")
+    local isEnergy = WeaponComponents.hasComponent(weapon, "zero_g") or (weapon.projectileType == "energy" or sub == "plasma" or sub == "laser")
+    local hasThruster = WeaponComponents.hasComponent(weapon, "thruster") or (sub == "rocket" or sub == "homing")
+    local isHoming = WeaponComponents.hasComponent(weapon, "homing") or (sub == "homing")
+    local isAccelRocket = (weapon.accelRocket == true) or (hasThruster and not isHoming and not WeaponComponents.hasComponent(weapon, "thruster"))
+    local isExplosive = WeaponComponents.hasComponent(weapon, "explosive") or (weapon.explosive == true) or (sub == "rocket" or sub == "homing" or sub == "grenade" or sub == "mine")
+    local hasBounce = WeaponComponents.hasComponent(weapon, "bounce") or (weapon.bouncesAllSolids == true) or (sub == "ricochet" or sub == "grenade")
+    local hasFuse = WeaponComponents.hasComponent(weapon, "fuse") or (sub == "grenade")
+    local isSticky = WeaponComponents.hasComponent(weapon, "sticky") or (sub == "mine")
+    local isRocket = hasThruster
     local projMass = weapon.projMass or (isEnergy and Constants.LASER_MASS or Constants.BALLISTIC_MASS)
     local sOffY = shooter.flying and -12 or shoulderOffsetY(shooter)
     local muzzleX = WorldGrid.wrapPixelX(shooter.x + math.cos(aimAngle) * 24, ctx and ctx.world)
@@ -371,8 +434,8 @@ function PlayerCombat.fireWeaponForCreature(ctx, shooter, weapon, aimAngle, asse
         end
     end
 
-    -- Enforce MINE_MAX_ACTIVE_PER_OWNER by detonating oldest active mine
-    if isMine and ctx and ctx.projectiles then
+    -- Enforce MINE_MAX_ACTIVE_PER_OWNER by detonating oldest active sticky explosive
+    if isSticky and ctx and ctx.projectiles then
         local maxMines = Constants.MINE_MAX_ACTIVE_PER_OWNER
         local owned = {}
         for pi = 1, #ctx.projectiles do
@@ -387,7 +450,10 @@ function PlayerCombat.fireWeaponForCreature(ctx, shooter, weapon, aimAngle, asse
     end
 
     local totalShotKE = shotEnergy / Constants.DAMAGE_PER_JOULE
-    local launchKE = isRocket and (totalShotKE * Constants.ROCKET_LAUNCH_ENERGY_SHARE) or totalShotKE
+    local launchShare = hasThruster
+        and (weapon.launchEnergyShare or (isHoming and Constants.HOMING_LAUNCH_ENERGY_SHARE or Constants.ROCKET_LAUNCH_ENERGY_SHARE))
+        or 1.0
+    local launchKE = hasThruster and (totalShotKE * launchShare) or totalShotKE
     local launchSpeed, recoilJx, recoilJy
     if opts.isRing then
         launchSpeed = Physics.projectileSpeedFromEnergy(launchKE * Constants.DAMAGE_PER_JOULE / pellets, projMass)
@@ -403,7 +469,7 @@ function PlayerCombat.fireWeaponForCreature(ctx, shooter, weapon, aimAngle, asse
     local worldGrav = (ctx and ctx.world and ctx.world.gravity) or Constants.GRAVITY
     local gravScale = weapon.gravityScale ~= nil and weapon.gravityScale or (isEnergy and 0.0 or 1.0)
     local projGrav = worldGrav * gravScale
-    local projDrag = weapon.drag or (isEnergy and Constants.LASER_DRAG_COEFF or Constants.BALLISTIC_DRAG_COEFF)
+    local projDrag = (weapon.drag ~= nil) and weapon.drag or (isEnergy and Constants.LASER_DRAG_COEFF or Constants.BALLISTIC_DRAG_COEFF)
     local projLinearDrag = 0
     local inherit = Constants.PROJECTILE_INHERIT_VELOCITY
     local fromPlayer = (opts.fromPlayer ~= nil) and opts.fromPlayer or (shooter.isPlayer == true)
@@ -436,7 +502,7 @@ function PlayerCombat.fireWeaponForCreature(ctx, shooter, weapon, aimAngle, asse
             dmg = shotDmg,
             isCrit = isCrit,
             critMult = critMult,
-            kineticSpeedDamage = not (isRocket or isGrenade or isMine),
+            kineticSpeedDamage = not isExplosive,
             pen = pen,
             projMass = projMass,
             elem = weapon.element,
@@ -448,57 +514,55 @@ function PlayerCombat.fireWeaponForCreature(ctx, shooter, weapon, aimAngle, asse
             drag = projDrag,
             linearDrag = projLinearDrag,
             minSpeed = Constants.PROJECTILE_MIN_SPEED,
-            life = isMine and Constants.MINE_LIFETIME or Constants.PROJECTILE_MAX_LIFE,
-            r = isRicochet and 5 or (isEnergy and (isCrit and 5 or 3.5) or (isCrit and 5 or 4)),
+            life = isSticky and Constants.MINE_LIFETIME or Constants.PROJECTILE_MAX_LIFE,
+            r = hasBounce and 5 or (isEnergy and (isCrit and 5 or 3.5) or (isCrit and 5 or 4)),
         }
 
-        if isRocket then
+        -- Additive component attachment (arbitrary combos work identically with zero special cases!)
+        if isExplosive then
             proj.explosive = true
-            proj.detonateOnSolid = true
-            proj.shootable = true
-            proj.warheadEnergy = shotDmg * (weapon.warheadShare or 0.85)
-            proj.blastRadius = weapon.blastRadius or Constants.ROCKET_BASE_RADIUS
+            proj.shootable = (weapon.shootable ~= false)
+            proj.detonateOnSolid = (weapon.detonateOnSolid ~= false) and (not hasBounce) and (not isSticky)
+            proj.detonateOnCreature = (weapon.detonateOnCreature ~= false)
+            proj.warheadEnergy = shotDmg * (weapon.warheadShare or weapon.payloadShare or 1.0)
+            proj.blastRadius = weapon.blastRadius or weapon.blast or Constants.BLAST_BASE_RADIUS
             proj.blastRadiusScale = weapon.blastRadiusScale or 1.0
-            proj.rocketThrust = weapon.rocketAccel or Constants.ROCKET_BASE_THRUST_ACCEL
-            proj.rocketFuel = weapon.rocketFuel or Constants.ROCKET_BASE_FUEL_SEC
+            proj.r = math.max(proj.r, 5.5)
+        end
+        if hasThruster then
+            proj.rocketThrust = weapon.rocketAccel or (isHoming and Constants.HOMING_BASE_THRUST_ACCEL or Constants.ROCKET_BASE_THRUST_ACCEL)
+            proj.rocketFuel = weapon.rocketFuel or (isHoming and Constants.HOMING_BASE_FUEL_SEC or Constants.ROCKET_BASE_FUEL_SEC)
             proj.stabilized = true
+            proj.gyroLiftRatio = weapon.gyroLiftRatio or Constants.ROCKET_GYRO_LIFT_RATIO
             proj.thrustDirX = math.cos(shotAngle)
             proj.thrustDirY = math.sin(shotAngle)
-            proj.r = 5.5
-            if sub == "homing" then
-                proj.homing = true
-                proj.turnAccel = weapon.turnAccel or Constants.HOMING_BASE_TURN_ACCEL
-                proj.armTimer = Constants.HOMING_ARM_DELAY
-                proj.r = 5.0
-            end
-        elseif isGrenade then
-            proj.explosive = true
+            proj.accelRocket = isAccelRocket or nil
+            proj.r = math.max(proj.r, 5.5)
+        end
+        if isHoming then
+            proj.homing = true
+            proj.turnAccel = weapon.turnAccel or Constants.HOMING_BASE_TURN_ACCEL
+            proj.armTimer = weapon.homingArmDelay or Constants.HOMING_ARM_DELAY
+            proj.r = math.max(proj.r, 5.0)
+        end
+        if hasBounce then
             proj.bouncesAllSolids = true
-            proj.restitution = weapon.restitution or Constants.GRENADE_BASE_RESTITUTION
+            proj.maxBounces = (not isExplosive or not hasFuse) and (weapon.maxBounces or Constants.RICOCHET_BASE_BOUNCES) or nil
+            proj.restitution = weapon.restitution or (hasFuse and Constants.GRENADE_BASE_RESTITUTION or Constants.RICOCHET_RESTITUTION)
+            proj.r = math.max(proj.r, 5.0)
+        end
+        if hasFuse then
             proj.fuse = weapon.fuseTime or Constants.GRENADE_BASE_FUSE
-            proj.detonateOnCreature = true
-            proj.shootable = true
-            proj.warheadEnergy = shotDmg
-            proj.blastRadius = weapon.blastRadius or Constants.GRENADE_BASE_RADIUS
-            proj.blastRadiusScale = weapon.blastRadiusScale or 1.0
-            proj.r = 5.5
-        elseif isRicochet then
-            proj.bouncesAllSolids = true
-            proj.maxBounces = weapon.maxBounces or Constants.RICOCHET_BASE_BOUNCES
-            proj.restitution = weapon.restitution or Constants.RICOCHET_RESTITUTION
-            proj.r = 5.0
-        elseif isMine then
+            proj.r = math.max(proj.r, 5.5)
+        end
+        if isSticky then
             proj.isMine = true
             proj.sticksToSolid = true
             proj.detonateOnCreature = true
-            proj.explosive = true
             proj.shootable = true
             proj.armTimer = weapon.armDelay or Constants.MINE_BASE_ARM_DELAY
             proj.triggerRadius = weapon.triggerRadius or Constants.MINE_BASE_TRIGGER_RADIUS
-            proj.warheadEnergy = shotDmg
-            proj.blastRadius = weapon.blastRadius or Constants.MINE_BASE_RADIUS
-            proj.blastRadiusScale = weapon.blastRadiusScale or 1.0
-            proj.r = 6.0
+            proj.r = math.max(proj.r, 6.0)
         end
 
         ctx.projectiles[#ctx.projectiles + 1] = proj
@@ -516,7 +580,8 @@ function PlayerCombat.firePrimary(ctx, gameState, player, weapon, aimAngle, asse
         return PlayerCombat.updateContinuousBeam(ctx, gameState, player, weapon, 0.05, aimAngle, assets, damageCreatureFn)
     end
     local rate = weapon.rate or Constants.TARGET_HIT_INTERVAL
-    local recovery = fromWindup and (rate * Constants.WEAPON_RECOVERY_FRACTION) or rate
+    local recovFrac = weapon.recoveryFraction or Constants.WEAPON_RECOVERY_FRACTION
+    local recovery = fromWindup and (rate * recovFrac) or rate
 
     if not PlayerCombat.fireWeaponForCreature(ctx, player, weapon, aimAngle, assets, { fromPlayer = true }) then
         if ctx and ctx.onToast then ctx.onToast("Low Charge!") end

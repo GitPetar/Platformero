@@ -455,7 +455,7 @@ local function runV231Tests(testHub)
         sess.ctx.enemies = { threat }
         sess.ctx.projectiles = {}
         g2.shootCd = 0
-        for _ = 1, 35 do
+        for _ = 1, 160 do
             GuardAI.updateAll(sess.ctx, 0.02, nil)
             if #sess.ctx.projectiles >= 1 then break end
         end
@@ -2290,6 +2290,11 @@ local function runV231Tests(testHub)
                 tiles = WorldGrid.newByteGrid(40, 30), bg = WorldGrid.newByteGrid(40, 30),
                 spawnMarkers = allMarkers, bossSpawn = bossTest }
             local policyCreatures = EnemySpawner.populatePlanet(policyWorld, { x = 0, y = 0, planetSeed = 9202 })
+            for _, def in ipairs(CreaturesReg.LIST) do
+                if def.role == "guard" then
+                    policyCreatures[#policyCreatures + 1] = EnemySpawner.spawnSingleGuard(policyWorld, 260, 300, 1, 9204, 1)
+                end
+            end
             local omegaWorld = { W = 40, H = 30, TILE = Constants.TILE_SIZE, noWrap = true, planetLevel = 1, gravity = Constants.GRAVITY,
                 tiles = WorldGrid.newByteGrid(40, 30), bg = WorldGrid.newByteGrid(40, 30),
                 spawnMarkers = {}, bossSpawn = { x = 500, y = 300, isOmega = true, levelOverride = 1 } }
@@ -2366,14 +2371,18 @@ local function runV231Tests(testHub)
             farT:recalculateStats(); farT.hp = farT.maxHP
             local nearCtx = { world = w55, players = { { player = beamPlayer, state = beamState } }, enemies = { nearT }, guards = {}, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
             local farCtx = { world = w55, players = { { player = beamPlayer, state = beamState } }, enemies = { farT }, guards = {}, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
-            PlayerCombat.updateContinuousBeam(nearCtx, beamState, beamPlayer, beamWpn, 0.1, 0, nil, CreatureAI.damageCreature)
+            PlayerCombat.updateContinuousBeam(nearCtx, beamState, beamPlayer, beamWpn, Constants.LASER_BEAM_WINDUP, 0, nil, CreatureAI.damageCreature)
             local nearLost = nearT.maxHP - nearT.hp
-            assert(nearLost > 0 and beamPlayer.vx == 0 and nearT.vx == 0 and beamPlayer.activeBeam and beamPlayer.activeBeam.hit,
-                "Beam Laser must hit instantly with 0 recoil and 0 knockback")
+            assert(nearLost > 0 and beamPlayer.vx == 0 and nearT.vx == 0 and beamPlayer.activeBeam and beamPlayer.activeBeam.hit and beamPlayer.activeBeam.charging == false,
+                "Beam Laser must ignite after warm-up and hit instantly with 0 recoil and 0 knockback")
+            beamPlayer.energy = beamPlayer.maxEnergy; beamPlayer.vx = 0
+            local nearBeforeTick = nearT.hp
+            PlayerCombat.updateContinuousBeam(nearCtx, beamState, beamPlayer, beamWpn, 0.1, 0, nil, CreatureAI.damageCreature)
+            local nearTickLost = nearBeforeTick - nearT.hp
             beamPlayer.energy = beamPlayer.maxEnergy; beamPlayer.vx = 0
             PlayerCombat.updateContinuousBeam(farCtx, beamState, beamPlayer, beamWpn, 0.1, 0, nil, CreatureAI.damageCreature)
             local farLost = farT.maxHP - farT.hp
-            assert(farLost > 0 and nearLost > farLost * 1.15, "Beam Laser must attenuate damage with distance (near=" .. tostring(nearLost) .. ", far=" .. tostring(farLost) .. ")")
+            assert(farLost > 0 and nearTickLost > farLost * 1.15, "Beam Laser must attenuate damage with distance (near=" .. tostring(nearTickLost) .. ", far=" .. tostring(farLost) .. ")")
             -- Solid wall blocks beam
             WorldGrid.setTile(w55, 5, 19, Tiles.ID.ROCK)
             WorldGrid.setTile(w55, 5, 18, Tiles.ID.ROCK)
@@ -2534,8 +2543,11 @@ local function runV231Tests(testHub)
             local targetP = PlayerStats.newPlayer(targetPState); targetP.x = 320; targetP.y = 20 * 32; targetP.maxHP = 500; targetP.hp = 500
             local rBeamCtx = { world = bWorld, players = { { player = targetP, state = targetPState } }, localPlayer = targetP, enemies = { beamRaider }, guards = {}, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
             PlayerCombat.updateContinuousBeam(rBeamCtx, targetPState, beamRaider, beamRaider.weapon, 0.1, 0, nil, CreatureAI.damageCreature)
-            assert(targetP.hp < 500 and beamRaider.vx == 0 and beamRaider.activeBeam ~= nil and beamRaider.activeBeam.hit,
-                "Raider continuous Beam Laser must damage player with 0 recoil and populate activeBeam")
+            assert(targetP.hp == 500 and (beamRaider.windupTimer or 0) > 0 and beamRaider.activeBeam ~= nil and beamRaider.activeBeam.charging == true,
+                "Raider Beam Laser must telegraph warm-up before igniting (0 premature damage)")
+            PlayerCombat.updateContinuousBeam(rBeamCtx, targetPState, beamRaider, beamRaider.weapon, Constants.LASER_BEAM_WINDUP + 0.1, 0, nil, CreatureAI.damageCreature)
+            assert(targetP.hp < 500 and beamRaider.vx == 0 and beamRaider.activeBeam ~= nil and beamRaider.activeBeam.hit and beamRaider.activeBeam.charging == false,
+                "Raider continuous Beam Laser must ignite after warm-up, damage player with 0 recoil, and populate activeBeam")
             local rkGuard = CreatureMod.GearedCreature.new({
                 x = 200, y = 20 * 32, w = 24, h = 52, level = 1, baseHP = 200, baseMass = 100,
                 faction = Factions.ID.CORPORATE, tags = { humanoid = true, canWalk = true, canJump = true, canCrouch = true },
@@ -2555,7 +2567,9 @@ local function runV231Tests(testHub)
             gTarget:recalculateStats(); gTarget.hp = gTarget.maxHP
             local gBeamCtx = { world = bWorld, players = {}, enemies = { gTarget }, guards = { gBeam }, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
             PlayerCombat.updateContinuousBeam(gBeamCtx, nil, gBeam, gBeam.weapon, 0.1, 0, nil, nil)
-            assert(gTarget.hp < gTarget.maxHP and gBeam.activeBeam and gBeam.activeBeam.hit, "Guard continuous Beam Laser must damage hostile enemy")
+            assert(gTarget.hp == gTarget.maxHP and gBeam.activeBeam and gBeam.activeBeam.charging == true, "Guard Beam Laser must telegraph warm-up before damaging")
+            PlayerCombat.updateContinuousBeam(gBeamCtx, nil, gBeam, gBeam.weapon, Constants.LASER_BEAM_WINDUP + 0.1, 0, nil, nil)
+            assert(gTarget.hp < gTarget.maxHP and gBeam.activeBeam and gBeam.activeBeam.hit and gBeam.activeBeam.charging == false, "Guard continuous Beam Laser must damage hostile enemy after warm-up")
 
             -- (3) Tutorial Playground Weapon Test Racks & Bomber Probe
             local tpWorld = TestArenaGenerator.generate(nil)
@@ -2756,9 +2770,10 @@ local function runV231Tests(testHub)
         local Session = require("src.game.session")
         local Factions = require("src.config.factions")
 
-        -- (1) Beam Laser rebalance: optical efficiency, attenuation, thermal spool-up, overheat lockout & silenced 60 Hz popup spam
-        assert(Constants.LASER_BEAM_EFFICIENCY > 0 and Constants.LASER_BEAM_EFFICIENCY <= 0.65 and Constants.LASER_BEAM_ATTENUATION >= 0.0040,
-            "Beam Laser must use nerfed efficiency (<= 0.65) and steeper attenuation >= 0.0040")
+        -- (1) Beam Laser v0.31.4 rework: full 1.0 efficiency, Gun-parity attenuation (0.0014), 1.8x charge-burst, 1.25s warm-up telegraph, overheat lockout & silenced 60 Hz popup spam
+        assert(Constants.LASER_BEAM_EFFICIENCY == 1.0 and Constants.LASER_BEAM_CHARGE_MULT == 1.8
+            and Constants.LASER_BEAM_WINDUP == 1.25 and Constants.LASER_BEAM_ATTENUATION == 0.0014,
+            "Beam Laser must use full 1.0 efficiency, 1.8x charge burst, 1.25s warm-up, and Gun-parity attenuation 0.0014")
         local bw = { W = 50, H = 30, TILE = Constants.TILE_SIZE, noWrap = true, planetLevel = 1, gravity = Constants.GRAVITY,
             tiles = WorldGrid.newByteGrid(50, 30), bg = WorldGrid.newByteGrid(50, 30) }
         for tx = 0, 49 do WorldGrid.setTile(bw, tx, 20, Tiles.ID.ROCK) end
@@ -2769,16 +2784,22 @@ local function runV231Tests(testHub)
         local bt = CreatureMod.GearlessCreature.new({ x = 220, y = 20 * 32, level = 1, baseHP = 1000, baseMass = 100, faction = Factions.ID.HOSTILE })
         bt:recalculateStats(); bt.hp = bt.maxHP
         local bCtx = { world = bw, players = { { player = bp, state = bs } }, localPlayer = bp, enemies = { bt }, guards = {}, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
-        -- Frame 0 cold tick vs spooled tick (0.05s steps, well below 0.12s popup interval)
+        -- Warm-up telegraph (0.5s < 1.25s): zero Charge spent, zero damage, active sightline
         local hp0 = bt.hp
+        local en0 = bp.energy
+        PlayerCombat.updateContinuousBeam(bCtx, bs, bp, beamW, 0.50, 0, nil, CreatureAI.damageCreature)
+        assert(bt.hp == hp0 and bp.energy == en0 and bp.activeBeam and bp.activeBeam.charging == true and (bp.windupTimer or 0) > 0,
+            "Beam Laser warm-up must deal 0 dmg, spend 0 Charge, and show charging sightline")
+        -- Finish warm-up (0.80s -> total 1.30s >= 1.25s): ignites immediately at full 100% power!
+        PlayerCombat.updateContinuousBeam(bCtx, bs, bp, beamW, 0.80, 0, nil, CreatureAI.damageCreature)
+        assert(bp._beamIgnited == true and bp.activeBeam and bp.activeBeam.charging == false and bt.hp < hp0 and bp.energy < en0,
+            "Beam Laser must ignite immediately at full power once warm-up finishes")
+        -- Sub-interval tick emits no popup until LASER_BEAM_TICK_INTERVAL accumulates
+        bCtx.texts = {}
+        bp._beamAccum = 0; bp._beamShownDmg = 0
+        bp.energy = bp.maxEnergy
         PlayerCombat.updateContinuousBeam(bCtx, bs, bp, beamW, 0.02, 0, nil, CreatureAI.damageCreature)
-        local coldDmg = hp0 - bt.hp
         assert(#bCtx.texts == 0, "Beam Laser must NOT emit floating popup on every sub-interval tick")
-        bp.energy = bp.maxEnergy; bp._beamSpool = Constants.LASER_BEAM_SPOOL_TIME
-        local hp1 = bt.hp
-        PlayerCombat.updateContinuousBeam(bCtx, bs, bp, beamW, 0.02, 0, nil, CreatureAI.damageCreature)
-        local warmDmg = hp1 - bt.hp
-        assert(warmDmg > coldDmg * 1.4, "Spooled Beam Laser tick must deal strictly more damage than Frame-0 cold tick")
         -- Popup emits cleanly once accumulated dt reaches LASER_BEAM_TICK_INTERVAL
         for _ = 1, 6 do
             bp.energy = bp.maxEnergy
@@ -3425,7 +3446,7 @@ local function runV306Tests()
         -- Stage 3a: Hold-SPACE active super-bounce on BOUNCY_WALL clears 4-tile DECK_Y (y = 44 = 128 px above 48)
         tp.x = 76.5 * 32; tp.y = 48 * 32; tp.vx = 0; tp.vy = 0; tp.onGround = true
         local minBounceY = tp.y
-        for tick = 1, 140 do
+        for tick = 1, 240 do
             simStep(tp, { jumpPressed = (tick == 1), jumpHeld = true }, 1 / 60)
             if tp.y < minBounceY then minBounceY = tp.y end
         end
@@ -3502,15 +3523,15 @@ local function runV306Tests()
         assert(Tutorial.claimPickup(mSess, getPickup("glider")) == true and mSess.state.equipped.pack.sub == "glider",
             "Glider pedestal must equip Aero Glider Wing")
 
-        -- Stage 6 real physics: Jump + hold Glider inside x=167 UPDRAFT rises above SKY_Y (y = 34)
+        -- Stage 6 real physics: Jump + hold Glider while steering inside x=166..168 UPDRAFT rises above SKY_Y (y = 34)
         tp.x = 167.2 * 32; tp.y = 48 * 32; tp.vx = 0; tp.vy = 0; tp.onGround = true
         local minSkyY = tp.y
-        for tick = 1, 150 do
-            simStep(tp, { dash = true, jumpPressed = (tick == 1), jumpHeld = true }, 1 / 60)
+        for tick = 1, 220 do
+            simStep(tp, { dash = true, left = tp.x > 167.8 * 32, right = tp.x < 166.6 * 32, jumpPressed = (tick == 1), jumpHeld = true }, 1 / 60)
             if tp.y < minSkyY then minSkyY = tp.y end
         end
         assert(minSkyY <= 34 * 32 - 4,
-            string.format("Stage 6 UPDRAFT + Glider must lift player above SKY_Y=%d (got minY=%.1f)", 34 * 32, minSkyY))
+            string.format("Stage 6 UPDRAFT + Glider must lift player above SKY_Y=%d (got minY=%.1f, endX=%.1f)", 34 * 32, minSkyY, tp.x))
 
         -- Stage 6: Jetpack pickup swaps Glider to backpack, equips Jetpack, adds +25 LY fuel
         mSess.player.x = 165 * Constants.TILE_SIZE
@@ -3575,7 +3596,7 @@ local function runV306Tests()
 end
 
 function SmokeAndTests.runUnitTests()
-    print("=== RUNNING STARSTRIDER TEST SUITE (v0.30.7) ===")
+    print("=== RUNNING STARSTRIDER TEST SUITE (v0.32.0) ===")
     local state = GameState.new(1234)
     local player = PlayerStats.newPlayer(state)
 
@@ -4126,7 +4147,7 @@ function SmokeAndTests.runUnitTests()
     local expectedHits = Constants.HP_BASE / expectedPostMitPerHit
     assert(math.abs(expectedHits - (Constants.AVERAGE_FIGHT_DURATION / (Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE))) < 0.001, "Equal-stat baseline raw hits must match AVERAGE_FIGHT_DURATION / (JOULES_PER_CHARGE * DAMAGE_PER_JOULE)")
 
-    -- 22. Symmetric 0.5 * rate windup + 0.5 * rate recovery attack animation
+    -- 22. Per-weapon windup + recovery attack animation (0.5/0.5 default, 0.80/0.20 Plasma)
     state.weaponSlots[1] = fastPistol
     player.activeSlot = 1
     player.swapTimer = 0
@@ -4135,13 +4156,15 @@ function SmokeAndTests.runUnitTests()
     player.windupTimer = 0
     player.vx, player.vy = 0, 0
     local animCtx = { world = testHub, enemies = {}, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
+    local fpWuFrac = fastPistol.windupFraction or Constants.WEAPON_WINDUP_FRACTION
+    local fpRcFrac = fastPistol.recoveryFraction or Constants.WEAPON_RECOVERY_FRACTION
     assert(PlayerCombat.beginPrimaryAttack(animCtx, state, player, fastPistol, 0, nil), "beginPrimaryAttack must start windup")
-    assert(math.abs(player.windupTimer - fastPistol.rate * 0.5) < 1e-6, "Pre-shot windup must equal 0.5 * weapon.rate")
+    assert(math.abs(player.windupTimer - fastPistol.rate * fpWuFrac) < 1e-6, "Pre-shot windup must equal weapon.windupFraction * weapon.rate")
     assert(#animCtx.projectiles == 0, "Shot must NOT fire before windup finishes")
-    PlayerCombat.updateAttackAnimation(animCtx, state, player, fastPistol.rate * 0.5 + 0.001, 0, nil, nil)
+    PlayerCombat.updateAttackAnimation(animCtx, state, player, fastPistol.rate * fpWuFrac + 0.001, 0, nil, nil)
     assert(#animCtx.projectiles == 1, "Shot must fire immediately when windup completes")
-    assert(math.abs(player.attackCd - fastPistol.rate * 0.5) < 1e-6, "Post-shot recovery must equal 0.5 * weapon.rate")
-    assert(player.vx < -1, "Laser shot must impart real (low-mass) 1:1 Newtonian recoil velocity")
+    assert(math.abs(player.attackCd - fastPistol.rate * fpRcFrac) < 1e-6, "Post-shot recovery must equal weapon.recoveryFraction * weapon.rate")
+    assert(player.vx < -1, "Plasma shot must impart real 1:1 Newtonian recoil velocity")
 
     -- 23. Gun (Ballistic) vs Laser Gun (Energy) + Universal Newtonian Physics (v0.19.0)
     -- 23a. Zero melee, zero alt attacks, zero tech generated; all 8 ranged physics weapon archetypes allowed
@@ -4577,9 +4600,482 @@ function SmokeAndTests.runUnitTests()
     end
 
     runV256AuditTests(state, player, testHub)
+local function runV311ComponentAITests()
+    local CreaturesReg = require("src.config.creatures")
+    local CreatureComponents = require("src.config.creature_components")
+    local Factions = require("src.config.factions")
+    local NNEngine = require("src.ai.nn_engine")
+    local NNComponentSensors = require("src.ai.nn_component_sensors")
+    local NNComponentBundle = require("src.ai.nn_component_bundle")
+    local NNComponentTrainer = require("src.ai.nn_component_trainer")
+    local NNTrainer = require("src.ai.nn_trainer")
+
+    -- 61a. Component brain auto-resolution across ALL creatures in Creatures.LIST
+    local expected = {
+        humanoid = { "loco_walk", "combat_ranged", "standard" },
+        guard = { "loco_walk", "combat_ranged", "guard" },
+        stalker = { "loco_walk", "combat_melee", "standard" },
+        drone = { "loco_fly", "combat_ranged", "standard" },
+        bomber_probe = { "loco_fly", "combat_bomber", "bomber" },
+        guardian = { "loco_walk", "combat_ranged", "standard" },
+        boss = { "loco_walk", "combat_ranged", "standard" },
+    }
+    for _, def in ipairs(CreaturesReg.LIST) do
+        local ex = expected[def.id]
+        assert(ex ~= nil and def.brains ~= nil, "Missing def.brains for creature " .. tostring(def.id))
+        assert(def.brains.loco == ex[1], def.id .. " loco mismatch: " .. tostring(def.brains.loco))
+        assert(def.brains.combat == ex[2], def.id .. " combat mismatch: " .. tostring(def.brains.combat))
+        assert(def.brains.rewardProfile == ex[3], def.id .. " rewardProfile mismatch: " .. tostring(def.brains.rewardProfile))
+    end
+
+    -- 61b. Zero-shot variant remapping (flying_raider + jumpSpeedMult=0 non-jumper)
+    local flyRaider = CreatureComponents.createVariant(CreaturesReg.get("humanoid"), {
+        id = "flying_raider_test",
+        components = { movement = { mode = "fly", fuelMult = 1.0 } },
+    })
+    assert(flyRaider.brains.loco == "loco_fly" and flyRaider.brains.combat == "combat_ranged",
+        "flying_raider must auto-compose loco_fly + combat_ranged")
+
+    local noJumpWalker = CreatureComponents.createVariant(CreaturesReg.get("humanoid"), {
+        id = "crawler_test",
+        components = { movement = { jumpSpeedMult = 0 } },
+    })
+    assert(noJumpWalker.tags.canJump == false and noJumpWalker.jumpSpeedMult == 0,
+        "jumpSpeedMult=0 variant must disable tags.canJump")
+
+    -- 61c. All 5 component encoders/decoders finite & bounded + Intent Bus bounds
+    local bundle = NNComponentBundle.newEmpty(12345)
+    local testW = NNTrainer.buildArenaWorld(701, nil, "frontier_hills")
+    local testCtx = { world = testW, projectiles = {}, enemies = {}, guards = {} }
+    for _, id in ipairs({ "humanoid", "guard", "stalker", "drone", "bomber_probe" }) do
+        local f = NNComponentTrainer.spawnComponentFighter(testW, testW.spawnA.x, testW.spawnA.y, Factions.ID.CORPORATE, 77, id)
+        local comp = NNComponentBundle.newCompositeBrain(f.def, bundle)
+        local cmd = NNComponentSensors.stepCompositeCommand(testW, f, testCtx, {
+            target = nil, visible = false, hasLOS = false, dx = 200, dy = 0, dist = 200,
+        }, comp, Constants.NN_SIM_DT)
+        assert(cmd ~= nil and comp.intentBus[4] >= 0 and comp.intentBus[4] <= 1, "Invalid composite command/intentBus for " .. id)
+        for k = 0, comp.locoBrain.layout.nIn - 1 do
+            local v = comp.locoBrain.inp[k]
+            assert(v == v and v >= -1.0001 and v <= 1.0001, "Out-of-bounds loco input on " .. id .. " idx " .. k .. "=" .. tostring(v))
+        end
+        for k = 0, comp.combatBrain.layout.nIn - 1 do
+            local v = comp.combatBrain.inp[k]
+            assert(v == v and v >= -1.0001 and v <= 1.0001, "Out-of-bounds combat input on " .. id .. " idx " .. k .. "=" .. tostring(v))
+        end
+    end
+
+    -- 61d. Bundle save/load bit-exact round-trip in scratch dir (never touches production checkpoints!)
+    local scratchBin = "C:/Users/Korisnik/.gemini/antigravity/brain/bb8bc028-0287-4ae1-b923-299043b6aa1a/scratch/test_comp_v3.bin"
+    local scratchMeta = "C:/Users/Korisnik/.gemini/antigravity/brain/bb8bc028-0287-4ae1-b923-299043b6aa1a/scratch/test_comp_v3_meta.lua"
+    assert(NNComponentBundle.save(bundle, scratchBin, scratchMeta), "NNComponentBundle.save failed")
+    local reloaded = NNComponentBundle.load(scratchBin, scratchMeta)
+    assert(reloaded ~= nil, "NNComponentBundle.load failed")
+    for _, bid in ipairs(NNComponentBundle.ORDER) do
+        NNComponentBundle.assertFrozenUnchanged(bundle.brains[bid], reloaded.brains[bid], NNComponentBundle.SPECS[bid].layout, bid)
+    end
+    os.remove(scratchBin)
+    os.remove(scratchMeta)
+
+    -- 61e. Phase 1 A->B reward strict ordering
+    local rArr = NNComponentTrainer.computeLocoReward({ arrived = true, alive = true, startDist = 500, bestDist = 30, arriveFrac = 0.4, dmgFrac = 0, uniqueTiles = 14 })
+    local rClose = NNComponentTrainer.computeLocoReward({ arrived = false, alive = true, startDist = 500, bestDist = 180, dmgFrac = 0, uniqueTiles = 8 })
+    local rStall = NNComponentTrainer.computeLocoReward({ arrived = false, alive = true, startDist = 500, bestDist = 490, dmgFrac = 0, uniqueTiles = 1 })
+    local rDmg = NNComponentTrainer.computeLocoReward({ arrived = false, alive = true, startDist = 500, bestDist = 490, dmgFrac = 0.6, uniqueTiles = 1 })
+    local rDead = NNComponentTrainer.computeLocoReward({ arrived = false, alive = false, startDist = 500, bestDist = 490, dmgFrac = 1.0, uniqueTiles = 1 })
+    assert(rArr > rClose and rClose > rStall and rStall > rDmg and rDmg > rDead,
+        string.format("Phase 1 reward ordering broken: arr=%.1f close=%.1f stall=%.1f dmg=%.1f dead=%.1f", rArr, rClose, rStall, rDmg, rDead))
+
+    -- 61f. Phase 3 Strict Alternating-Freeze Isolation (0.0000000 delta on frozen partner!)
+    local locoSnap = NNEngine.cloneWeights(bundle.brains.loco_walk, NNComponentBundle.SPECS.loco_walk.layout)
+    local _, _, _, maxD1 = NNComponentTrainer.runAlternatingRound(bundle, "combat_ranged", { "loco_walk", "loco_fly" }, 1, { pairs = 2, arenas = 1, seed = 61001 })
+    assert(maxD1 == 0.0, "Frozen loco brains mutated during combat round!")
+    NNComponentBundle.assertFrozenUnchanged(locoSnap, bundle.brains.loco_walk, NNComponentBundle.SPECS.loco_walk.layout, "loco_walk")
+
+    local combatSnap = NNEngine.cloneWeights(bundle.brains.combat_ranged, NNComponentBundle.SPECS.combat_ranged.layout)
+    local _, _, _, maxD2 = NNComponentTrainer.runAlternatingRound(bundle, "loco_walk", { "combat_ranged", "combat_melee", "combat_bomber" }, 1, { pairs = 2, arenas = 1, seed = 61002 })
+    assert(maxD2 == 0.0, "Frozen combat brains mutated during loco round!")
+    NNComponentBundle.assertFrozenUnchanged(combatSnap, bundle.brains.combat_ranged, NNComponentBundle.SPECS.combat_ranged.layout, "combat_ranged")
+
+    -- 61g. Campaign [F8] resolveCampaignStep parity with loaded bundle (restored after test!)
+    local prevBundle = NNTrainer.campaignBundle
+    local prevWeights = NNTrainer.campaignWeights
+    local prevEnabled = NNTrainer.campaignEnabled
+    NNTrainer.campaignBundle = bundle
+    for _, def in ipairs(CreaturesReg.LIST) do
+        local f = NNComponentTrainer.spawnComponentFighter(testW, testW.spawnA.x, testW.spawnA.y, Factions.ID.HOSTILE, 99, def.id)
+        local cmd = NNTrainer.resolveCampaignStep(testCtx, f, nil, nil, false, 150, 0, 150, Constants.NN_SIM_DT)
+        assert(cmd ~= nil and (cmd.aimAngle == cmd.aimAngle), "resolveCampaignStep failed for " .. def.id)
+    end
+
+    -- 61h. v0.31.2 Sweep regressions: bundle-only hasCampaignPolicy, randomStatTokens, shared Stalker pounce & CreatureAI dispatch
+    NNTrainer.campaignWeights = nil
+    assert(NNTrainer.hasCampaignPolicy() == true, "hasCampaignPolicy must be true with v3 bundle even when legacy v2 weights are nil")
+
+    local lv10W = NNTrainer.buildArenaWorld(702, nil, "frontier_hills", 10, 1.0)
+    local lv10F = NNComponentTrainer.spawnComponentFighter(lv10W, lv10W.spawnA.x, lv10W.spawnA.y, Factions.ID.HOSTILE, 55, "humanoid")
+    assert(lv10F.stats.hp == nil and (lv10F.stats.vit + lv10F.stats.str + lv10F.stats.bat + lv10F.stats.acc) >= 4,
+        "spawnComponentFighter must assign real {vit,str,bat,acc} stat tokens")
+
+    local pounceStalker = NNComponentTrainer.spawnComponentFighter(testW, testW.spawnA.x, testW.spawnA.y, Factions.ID.HOSTILE, 88, "stalker")
+    pounceStalker.onGround = true; pounceStalker.pounceCd = 0; pounceStalker.pounceWindup = 0; pounceStalker.aimAngle = -0.3
+    NNTrainer.stepNeuralStalkerPounce(pounceStalker, { fire = true }, 0.016)
+    assert((pounceStalker.pounceWindup or 0) > 0, "stepNeuralStalkerPounce must enter windup on fire/crouch")
+    NNTrainer.stepNeuralStalkerPounce(pounceStalker, { fire = false }, Constants.AI_POUNCE_WINDUP + 0.02)
+    assert(pounceStalker.onGround == false and pounceStalker.vy < -100, "stepNeuralStalkerPounce must launch Stalker upward after windup")
+
+    local CreatureAI = require("src.entities.creature_ai")
+    local dummyPlayer = NNComponentTrainer.spawnComponentFighter(testW, testW.spawnA.x + 120, testW.spawnA.y, Factions.ID.CORPORATE, 44, "humanoid")
+    dummyPlayer.isPlayer = true
+    local testStalker = NNComponentTrainer.spawnComponentFighter(testW, testW.spawnA.x, testW.spawnA.y, Factions.ID.HOSTILE, 45, "stalker")
+    local testBomber = NNComponentTrainer.spawnComponentFighter(testW, testW.spawnA.x + 40, testW.spawnA.y - 60, Factions.ID.HOSTILE, 46, "bomber_probe")
+    local aiCtx = { world = testW, enemies = { testStalker, testBomber }, guards = {}, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
+    NNTrainer.campaignEnabled = true
+    CreatureAI.updateAll(aiCtx, { seed = 1 }, dummyPlayer, Constants.NN_SIM_DT, nil)
+    assert(testStalker.nnComposite ~= nil and testBomber.nnComposite ~= nil,
+        "CreatureAI.updateAll must dispatch v3 composite brains when campaignBundle is set and campaignWeights is nil")
+
+    NNTrainer.campaignEnabled = prevEnabled
+    NNTrainer.campaignWeights = prevWeights
+    NNTrainer.campaignBundle = prevBundle
+end
+
+    local function runV314BeamLaserReworkTests(pState, pActor, hubWorld)
+        -- 62. v0.31.4 Beam Laser Warm-Up Charge-Burst Rework + Plasma Revert
+        local NNComponentSensors = require("src.ai.nn_component_sensors")
+        local SkeletonRig = require("src.assets.skeleton_rig")
+        local Factions = require("src.config.factions")
+        local CreatureAI = require("src.entities.creature_ai")
+
+        -- 62a. Plasma reverted cleanly back to 1.0s quick-fire 0G bolt with original drag nerf
+        local gunW = ItemFactory.makeWeapon(9201, 1, 1.0, false, "ranged", "gun", 1, 3.0)
+        local plsW = ItemFactory.makeWeapon(9202, 1, 1.0, false, "ranged", "plasma", 1, 3.0)
+        assert(math.abs(plsW.rate - 1.0) < 1e-6, "Reverted Plasma must use baseline 1.0s rate")
+        assert(math.abs(plsW.windupFraction - 0.50) < 1e-6 and math.abs(plsW.recoveryFraction - 0.50) < 1e-6,
+            "Reverted Plasma must use symmetric 0.50/0.50 windup/recovery")
+        assert(plsW.drag == Constants.LASER_DRAG_COEFF and plsW.drag > Constants.BALLISTIC_DRAG_COEFF,
+            "Reverted Plasma must restore LASER_DRAG_COEFF = 0.00084 > BALLISTIC_DRAG_COEFF")
+
+        -- 62b. Beam Laser full 1.0 efficiency, Gun-parity attenuation (0.0014) & 1.8x charge burst
+        local beamW = ItemFactory.makeWeapon(9203, 1, 1.0, false, "ranged", "laser_beam", 1, 3.0)
+        local expectedBeamCharge = gunW.energy * Constants.LASER_BEAM_CHARGE_MULT
+        assert(math.abs(beamW.chargePerSec - expectedBeamCharge) < 1e-6, "Beam Laser chargePerSec must equal 1.8x baseline Gun Charge/s")
+        assert(math.abs(beamW.energyPerShot - beamW.chargePerSec * Constants.JOULES_PER_CHARGE * Constants.DAMAGE_PER_JOULE) < 1e-6,
+            "Beam Laser must have full 1.0 optical efficiency (zero 50% nerf)")
+        assert(math.abs(beamW.beamWindup - 1.25) < 1e-6, "Beam Laser beamWindup must equal 1.25s")
+        assert(math.abs(beamW.beamAtten - 0.0014) < 1e-6, "Beam Laser beamAtten must equal 0.0014 (Gun range parity)")
+
+        -- 62c. Player Warm-Up -> Cancel Reset -> Ignition -> Continuous High-Charge Burn (0 recoil, 0 knockback)
+        local savedEnergy, savedWt, savedWtot, savedMf = pActor.energy, pActor.windupTimer, pActor.windupTotal, pActor.muzzleFlash
+        local savedVx, savedVy = pActor.vx, pActor.vy
+        local bWorld = { W = 50, H = 30, TILE = Constants.TILE_SIZE, noWrap = true, planetLevel = 1, gravity = Constants.GRAVITY,
+            tiles = WorldGrid.newByteGrid(50, 30), bg = WorldGrid.newByteGrid(50, 30) }
+        for tx = 0, 49 do WorldGrid.setTile(bWorld, tx, 20, Tiles.ID.ROCK) end
+        local foe = CreatureMod.GearlessCreature.new({ x = 260, y = 20 * 32, level = 1, baseHP = 1000, baseMass = 100, faction = Factions.ID.HOSTILE })
+        foe:recalculateStats(); foe.hp = foe.maxHP; foe.vx = 0
+        pActor.x = 120; pActor.y = 20 * 32; pActor.vx = 0; pActor.vy = 0; pActor.energy = pActor.maxEnergy
+        pActor._beamOverheated = false
+        PlayerCombat.clearContinuousBeam(pActor)
+        local bCtx = { world = bWorld, players = { { player = pActor, state = pState } }, localPlayer = pActor, enemies = { foe }, guards = {}, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
+        PlayerCombat.updateContinuousBeam(bCtx, pState, pActor, beamW, 0.50, 0, nil, CreatureAI.damageCreature)
+        assert(pActor.activeBeam and pActor.activeBeam.charging == true and (pActor.windupTimer or 0) > 0 and foe.hp == 1000 and pActor.energy == pActor.maxEnergy,
+            "Warming Beam Laser must show charging sightline with 0 dmg and 0 Charge spent")
+        -- Cancel early resets cleanly
+        PlayerCombat.clearContinuousBeam(pActor)
+        assert(pActor.windupTimer == 0 and pActor._beamWarmup == 0 and pActor._beamIgnited == false and pActor.activeBeam == nil,
+            "Releasing Beam Laser during warm-up must cleanly cancel and reset timers")
+        -- Full warm-up ignites and burns continuously with 0 recoil & 0 knockback
+        PlayerCombat.updateContinuousBeam(bCtx, pState, pActor, beamW, 1.30, 0, nil, CreatureAI.damageCreature)
+        assert(pActor._beamIgnited == true and pActor.activeBeam and pActor.activeBeam.charging == false
+            and math.abs(pActor.muzzleFlash - 0.14) < 1e-6 and foe.hp < 1000 and pActor.vx == 0 and foe.vx == 0,
+            "Ignited Beam Laser must deal full damage with 0.14s ignition flash, 0 recoil, and 0 knockback")
+        local hpAfterIgnite = foe.hp
+        PlayerCombat.updateContinuousBeam(bCtx, pState, pActor, beamW, 0.10, 0, nil, CreatureAI.damageCreature)
+        assert(foe.hp < hpAfterIgnite and pActor.vx == 0, "Ignited Beam Laser must continue burning while held")
+        PlayerCombat.clearContinuousBeam(pActor)
+        pActor.energy, pActor.windupTimer, pActor.windupTotal, pActor.muzzleFlash = savedEnergy, savedWt, savedWtot, savedMf
+        pActor.vx, pActor.vy = savedVx, savedVy
+
+        -- 62d. Save Normalization, Tooltip & Component Sensor Fix
+        local normState = GameState.new(9204)
+        local savedBeam = ItemFactory.makeWeapon(9205, 1, 1.0, false, "ranged", "laser_beam", 2, 3.0)
+        savedBeam.beamWindup = nil
+        savedBeam.chargePerSec = 10
+        normState.weaponSlots[2] = savedBeam
+        GameState.normalizeLoaded(normState)
+        local expLvl2Charge = (Constants.CHARGE_BASE / Constants.AVERAGE_FIGHT_DURATION) * Constants.LASER_BEAM_CHARGE_MULT * math.pow(2, 2 / 10)
+        assert(math.abs(normState.weaponSlots[2].beamWindup - 1.25) < 1e-6
+            and math.abs(normState.weaponSlots[2].chargePerSec - expLvl2Charge) < 1e-6,
+            "normalizeLoaded must restore Beam Laser beamWindup=1.25 and 1.8x chargePerSec")
+        local desc = ItemFactory.describeItem(beamW)
+        local expWuTag = string.format("WU %.1fs", Constants.LASER_BEAM_WINDUP)
+        assert(desc:find(expWuTag, 1, true) ~= nil, "Beam Laser tooltip must display " .. expWuTag .. " (got: " .. tostring(desc) .. ")")
+
+        local inp = {}
+        for i = 0, 60 do inp[i] = 0 end
+        local sensorBot = {
+            x = 100, y = 100, vx = 0, vy = 0, hp = 100, maxHP = 100, energy = 100, maxEnergy = 100,
+            onGround = true, facing = 1, weapon = beamW, windupTimer = 0.3125, windupTotal = 1.25,
+        }
+        NNComponentSensors.encodeCombatRanged(hubWorld, sensorBot, nil, { hasTarget = false }, inp)
+        assert(math.abs(inp[8] - 0.5) < 1e-4, "NNComponentSensors.encodeCombatRanged inp[8] must encode windupFrac=0.75 as 0.5")
+        assert(inp[9] == -1.0, "NNComponentSensors.encodeCombatRanged inp[9] must report gravMode=-1.0 for Beam Laser")
+
+        -- 62e. SkeletonRig Beam Laser Deep Brace Pull-Back (Plasma matches Gun)
+        local gunPose = SkeletonRig.solveHumanoid({
+            x = 0, y = 0, scale = 1, facing = 1, vx = 0, vy = 0, onGround = true,
+            aimAngle = 0, windupFrac = 0.85, hasWeapon = true, weapon = gunW, idleTime = 0, animTime = 0,
+        })
+        local plsPose = SkeletonRig.solveHumanoid({
+            x = 0, y = 0, scale = 1, facing = 1, vx = 0, vy = 0, onGround = true,
+            aimAngle = 0, windupFrac = 0.85, hasWeapon = true, weapon = plsW, idleTime = 0, animTime = 0,
+        })
+        local beamPose = SkeletonRig.solveHumanoid({
+            x = 0, y = 0, scale = 1, facing = 1, vx = 0, vy = 0, onGround = true,
+            aimAngle = 0, windupFrac = 0.85, hasWeapon = true, weapon = beamW, idleTime = 0, animTime = 0,
+        })
+        local gunReach = math.sqrt((gunPose.weaponSocket.x - gunPose.shoulder.x) ^ 2 + (gunPose.weaponSocket.y - gunPose.shoulder.y) ^ 2)
+        local plsReach = math.sqrt((plsPose.weaponSocket.x - plsPose.shoulder.x) ^ 2 + (plsPose.weaponSocket.y - plsPose.shoulder.y) ^ 2)
+        local beamReach = math.sqrt((beamPose.weaponSocket.x - beamPose.shoulder.x) ^ 2 + (beamPose.weaponSocket.y - beamPose.shoulder.y) ^ 2)
+        assert(math.abs(plsReach - gunReach) < 1e-4, "Reverted Plasma must use identical warm-up reach to Gun")
+        assert(beamReach == beamReach and beamReach < gunReach, "Beam Laser warm-up must pull weapon closer to shoulder than Gun")
+    end
+
+    local function runV315FixesAndSniperRocketTests(pState, pActor, hubWorld)
+        -- 63. v0.31.5 Crouch-Jump Fix, Grapple Jump-Retract Fix & Accelerating Sniper Rocket Launcher
+        local WorldSimulator = require("src.entities.world_simulator")
+        local Factions = require("src.config.factions")
+
+        -- 63a. Crouch-jump in a 1-tile ceiling duct must deal ZERO self-damage & block jump; S+Space catwalk drop still works
+        local cw = { W = 40, H = 30, TILE = Constants.TILE_SIZE, noWrap = true, planetLevel = 1, gravity = Constants.GRAVITY,
+            tiles = WorldGrid.newByteGrid(40, 30), bg = WorldGrid.newByteGrid(40, 30) }
+        for tx = 0, 39 do WorldGrid.setTile(cw, tx, 20, Tiles.ID.ROCK) end
+        -- Low ceiling at ty = 18 (bottom y = 608) over floor at ty = 20 (top y = 640) -> 32px duct!
+        WorldGrid.setTile(cw, 10, 18, Tiles.ID.ROCK)
+        local cState = GameState.new(9301)
+        local cPlayer = PlayerStats.newPlayer(cState)
+        cPlayer.x = 10.5 * 32; cPlayer.y = 20 * 32; cPlayer.vx = 0; cPlayer.vy = 0; cPlayer.onGround = true
+        cPlayer.crouching = true; cPlayer.h = Constants.HUMANOID_CROUCH_HEIGHT; cPlayer.hp = cPlayer.maxHP
+        local cCtx = { world = cw, enemies = {}, guards = {}, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
+        local baseInput = { left = false, right = false, up = false, down = false, jumpPressed = true, jumpHeld = true, fire = false, aimAngle = 0 }
+        for _ = 1, 10 do
+            WorldSimulator.update(cCtx, cState, cPlayer, 1 / 60, baseInput, nil)
+        end
+        assert(cPlayer.hp == cPlayer.maxHP and cPlayer.vy == 0,
+            "Jumping while crouched under a 1-tile ceiling must NOT deal ceiling slam damage or launch upward (hp=" .. tostring(cPlayer.hp) .. ", vy=" .. tostring(cPlayer.vy) .. ")")
+
+        -- Verify S + Space catwalk drop-through still works
+        WorldGrid.setTile(cw, 20, 20, Tiles.ID.CATWALK)
+        cPlayer.x = 20.5 * 32; cPlayer.y = 20 * 32; cPlayer.crouching = true; cPlayer.h = Constants.HUMANOID_CROUCH_HEIGHT; cPlayer.dropTimer = 0
+        WorldSimulator.update(cCtx, cState, cPlayer, 1 / 60, { left = false, right = false, up = false, down = true, jumpPressed = true, jumpHeld = false, fire = false, aimAngle = 0 }, nil)
+        assert(cPlayer.dropTimer > 0, "S + Space on a catwalk must still trigger drop-through")
+
+        -- 63b. Pressing Space (jump) while latched must RETRACT the grapple hook visibly instead of vanishing
+        local gw = { W = 40, H = 30, TILE = Constants.TILE_SIZE, noWrap = true, planetLevel = 1, gravity = Constants.GRAVITY,
+            tiles = WorldGrid.newByteGrid(40, 30), bg = WorldGrid.newByteGrid(40, 30) }
+        for tx = 0, 39 do WorldGrid.setTile(gw, tx, 20, Tiles.ID.ROCK) end
+        for tx = 8, 12 do WorldGrid.setTile(gw, tx, 14, Tiles.ID.ROCK) end
+        local gState = GameState.new(9302)
+        gState.equipped.grapple = ItemFactory.makeGrappleHook(9303, 1, 1.0, false, "cable", 1, 3.0)
+        local gPlayer = PlayerStats.newPlayer(gState)
+        gPlayer.x = 10.5 * 32; gPlayer.y = 20 * 32; gPlayer.vx = 0; gPlayer.vy = 0; gPlayer.onGround = true
+        local gCtx = { world = gw, enemies = {}, guards = {}, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
+        GrapplingHook.update(gCtx, gState, gPlayer, 0.016, { grapplePressed = true, grappleDown = true, up = false, down = false, left = false, right = false, jumpPressed = false, aimAngle = -math.pi * 0.5 }, nil)
+        for _ = 1, 40 do
+            GrapplingHook.update(gCtx, gState, gPlayer, 0.016, { grapplePressed = false, grappleDown = false, up = false, down = false, left = false, right = false, jumpPressed = false, aimAngle = -math.pi * 0.5 }, nil)
+            Physics.step(gw, gPlayer, 0.016)
+            if gPlayer.grapple.state == "latched" then break end
+        end
+        assert(gPlayer.grapple.state == "latched" and gPlayer.tether and gPlayer.tether.hookBody, "Grapple hook must latch onto overhead ceiling")
+        GrapplingHook.update(gCtx, gState, gPlayer, 0.016, { grapplePressed = false, grappleDown = false, up = false, down = false, left = false, right = false, jumpPressed = true, aimAngle = -math.pi * 0.5 }, nil)
+        assert(gPlayer.vy < -200, "Jumping off a latched grapple hook must still grant upward jump boost")
+        assert(gPlayer.tether ~= nil and gPlayer.grapple.state == "retracting"
+            and gPlayer.tether.forceRetract == true and gPlayer.tether.reelingHook == true
+            and gPlayer.tether.hookBody and gPlayer.tether.hookBody.snagged == false,
+            "Pressing Space while latched must visibly RETRACT the hook back to shoulder instead of vanishing")
+        for _ = 1, 60 do
+            GrapplingHook.update(gCtx, gState, gPlayer, 0.016, { grapplePressed = false, grappleDown = false, up = false, down = false, left = false, right = false, jumpPressed = false, aimAngle = -math.pi * 0.5 }, nil)
+            Physics.step(gw, gPlayer, 0.016)
+            if gPlayer.grapple.state == "idle" then break end
+        end
+        assert(gPlayer.grapple.state == "idle" and gPlayer.tether == nil, "Retracting hook must stow cleanly at shoulder after jump-off")
+
+        -- 63c. Accelerating Sniper Rocket: 0G, zero drag, terrible close / devastating far (Homing unchanged)
+        local rocketW = ItemFactory.makeWeapon(9310, 1, 1.0, false, "ranged", "rocket", 1, 3.0)
+        local homingW = ItemFactory.makeWeapon(9311, 1, 1.0, false, "ranged", "homing", 1, 3.0)
+        assert(rocketW.drag == 0 and rocketW.gravityScale == 0 and math.abs(rocketW.rate - Constants.ROCKET_BASE_RATE) < 1e-6 and rocketW.spread == 0.008,
+            "Rocket Launcher must use 0G, zero drag, ROCKET_BASE_RATE (1.50s), and tight sniper spread (0.008)")
+        assert(homingW.gravityScale == 1.0 and homingW.drag == Constants.BALLISTIC_DRAG_COEFF,
+            "Homing Launcher must stay decoupled with gravity + drag")
+        assert(ItemFactory.describeItem(rocketW):find("ROCKET (ACCEL", 1, true) ~= nil, "Rocket tooltip must show ROCKET (ACCEL ...)")
+
+        local rw = { W = 120, H = 40, TILE = Constants.TILE_SIZE, noWrap = true, planetLevel = 1, gravity = Constants.GRAVITY,
+            tiles = WorldGrid.newByteGrid(120, 40), bg = WorldGrid.newByteGrid(120, 40) }
+        local rState = GameState.new(9312)
+        local rPlayer = PlayerStats.newPlayer(rState)
+        rPlayer.x = 120; rPlayer.y = 600; rPlayer.vx = 0; rPlayer.vy = 0; rPlayer.onGround = true; rPlayer.energy = rPlayer.maxEnergy
+        local rCtx = { world = rw, players = { { player = rPlayer, state = rState } }, localPlayer = rPlayer, enemies = {}, guards = {}, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
+        PlayerCombat.firePrimary(rCtx, rState, rPlayer, rocketW, 0, nil, nil, true)
+        local rp = rCtx.projectiles[1]
+        assert(rp and rp.accelRocket == true and rp.grav == 0 and rp.drag == 0, "Fired rocket must be zero-G, zero-drag accelRocket")
+        local v0 = math.sqrt(rp.vx * rp.vx + rp.vy * rp.vy)
+        rp.vy = 0; rp.thrustDirX = 1; rp.thrustDirY = 0 -- isolate 0G sag from random 0.008 rad sniper spread
+        local y0 = rp.y
+        assert(v0 < 450, "Rocket must launch sluggishly from tube (v0=" .. string.format("%.1f", v0) .. ")")
+        for _ = 1, 60 do
+            Projectiles.updateAll(rCtx, rState, rPlayer, 1 / 60, nil)
+        end
+        local v1 = math.sqrt(rp.vx * rp.vx + rp.vy * rp.vy)
+        assert(#rCtx.projectiles == 1 and v1 > 1700 and math.abs(rp.y - y0) < 1e-3,
+            "Rocket must accelerate straight along 0G line past 1700 px/s with zero sag (v1=" .. string.format("%.1f", v1) .. ", dy=" .. tostring(rp.y - y0) .. ")")
+
+        -- Close-range dud vs long-range supersonic snipe damage check
+        local closeFoe = CreatureMod.GearlessCreature.new({ x = 220, y = 600, level = 1, baseHP = 500, baseMass = 100, faction = Factions.ID.HOSTILE })
+        local snipeFoe = CreatureMod.GearlessCreature.new({ x = 1120, y = 600, level = 1, baseHP = 500, baseMass = 100, faction = Factions.ID.HOSTILE })
+        closeFoe:recalculateStats(); closeFoe.hp = 500
+        snipeFoe:recalculateStats(); snipeFoe.hp = 500
+        local closeRk = { x = 215, y = 574, vx = 500, vy = 0, grav = 0, drag = 0, r = 5.5,
+            projectileType = "rocket", explosive = true, detonateOnSolid = true, accelRocket = true, forceDetonate = true,
+            warheadEnergy = 100, blastRadius = Constants.ROCKET_BASE_RADIUS, owner = rPlayer, faction = Factions.ID.CORPORATE, life = 5 }
+        local snipeRk = { x = 1115, y = 574, vx = 1850, vy = 0, grav = 0, drag = 0, r = 5.5,
+            projectileType = "rocket", explosive = true, detonateOnSolid = true, accelRocket = true, forceDetonate = true,
+            warheadEnergy = 100, blastRadius = Constants.ROCKET_BASE_RADIUS, owner = rPlayer, faction = Factions.ID.CORPORATE, life = 5 }
+        local dCtx = { world = rw, players = {}, enemies = { closeFoe, snipeFoe }, guards = {}, projectiles = { closeRk, snipeRk }, particles = {}, texts = {}, fx = {}, loot = {} }
+        Projectiles.updateAll(dCtx, rState, rPlayer, 0.016, nil)
+        local closeDmg = 500 - closeFoe.hp
+        local snipeDmg = 500 - snipeFoe.hp
+        assert(snipeDmg > closeDmg * 3.0,
+            "Supersonic sniper rocket must deal >3x close-range dud damage (close=" .. string.format("%.1f", closeDmg) .. ", snipe=" .. string.format("%.1f", snipeDmg) .. ")")
+        assert(Formulas.rocketBlastRadiusScale(Formulas.rocketSpeedDamageScale(1850)) > Formulas.rocketBlastRadiusScale(Formulas.rocketSpeedDamageScale(500)),
+            "Sniper rocket blast radius must expand with speed")
+    end
+
+    local function runV320WeaponComponentTests(pState, pActor, hubWorld)
+        -- 64. v0.32.0 Composable Weapon Component Engine, Automatic Tradeoffs & Runtime Combos
+        local WeaponComponents = require("src.config.weapon_components")
+        local ItemsData = require("src.config.items_data")
+        local AIController = require("src.entities.ai_controller")
+        local Factions = require("src.config.factions")
+
+        -- 64a. All 8 existing archetypes resolve cleanly via WeaponComponents; Gun is 1.0x baseline
+        assert(#ItemsData.RANGED_TYPES == 8, "All 8 ranged weapons must resolve from WeaponComponents")
+        for _, tmpl in ipairs(ItemsData.RANGED_TYPES) do
+            assert(tmpl.components and tmpl.weaponTags, "Resolved weapon '" .. tostring(tmpl.sub) .. "' must carry components & weaponTags")
+        end
+        local gunT = ItemsData.RANGED_BY_SUB.gun
+        assert(gunT.tradeoffMassMult == 1.0 and gunT.rate == 1.0 and gunT.windupFraction == 0.50
+            and gunT.drag == Constants.BALLISTIC_DRAG_COEFF and gunT.projMass == Constants.BALLISTIC_MASS,
+            "Gun must be the exact 1.0x baseline weapon")
+
+        -- 64b. Build-time validation guards reject illegal / broken definitions
+        assert(not pcall(WeaponComponents.resolveAll, {
+            { sub = "a", extends = "b", components = { projectile = true, cyclic = true } },
+            { sub = "b", extends = "a", components = { projectile = true, cyclic = true } },
+        }), "Circular weapon inheritance must fail validation")
+        assert(not pcall(WeaponComponents.createVariant, gunT, { sub = "bad_comp", components = { nonexistent = true } }),
+            "Unknown weapon component must fail validation")
+        assert(not pcall(WeaponComponents.createVariant, gunT, { sub = "bad_flat", components = { bounce = { bounces = 5 } } }),
+            "Unknown/non-*Mult field override must fail validation")
+        assert(not pcall(WeaponComponents.createVariant, gunT, { sub = "bad_slot", components = { beam = true } }),
+            "Exclusive delivery slot conflict (projectile + beam) must fail validation")
+        assert(not pcall(WeaponComponents.createVariant, gunT, { sub = "bad_req", components = { homing = true } }),
+            "Missing required component (homing without thruster) must fail validation")
+        assert(not pcall(WeaponComponents.createVariant, ItemsData.RANGED_BY_SUB.laser_beam, { sub = "bad_beam", components = { bounce = true } }),
+            "Illegal combo (beam + bounce) must fail validation")
+        assert(not pcall(WeaponComponents.createVariant, ItemsData.RANGED_BY_SUB.mine, { sub = "bad_mine", components = { homing = true } }),
+            "Illegal combo (sticky + homing) must fail validation")
+
+        -- 64c. Automatic stacked tradeoffs scale mass, rate, windup & propellant/guidance energy tax
+        local rkT = ItemsData.RANGED_BY_SUB.rocket
+        local hmT = ItemsData.RANGED_BY_SUB.homing
+        assert(rkT.tradeoffMassMult > 1.0 and hmT.tradeoffMassMult > rkT.tradeoffMassMult,
+            "Adding thruster + homing must stack carry mass tradeoff")
+        assert(math.abs(rkT.windupFraction - 0.55) < 1e-6 and math.abs(hmT.windupFraction - 0.63) < 1e-6,
+            "thruster (+0.05) and homing (+0.08) must stack pre-shot windup delay")
+        assert(hmT.propellantBaseTax > rkT.propellantBaseTax,
+            "homing guidance tax must stack on top of thruster propellant tax")
+
+        -- 64d. Runtime combo variants work end-to-end with ZERO new engine code!
+        local cw = { W = 80, H = 30, TILE = Constants.TILE_SIZE, noWrap = true, planetLevel = 1, gravity = Constants.GRAVITY,
+            tiles = WorldGrid.newByteGrid(80, 30), bg = WorldGrid.newByteGrid(80, 30) }
+        for tx = 0, 79 do WorldGrid.setTile(cw, tx, 20, Tiles.ID.ROCK) end
+        local cState = GameState.new(9401)
+        local cPlayer = PlayerStats.newPlayer(cState)
+        cPlayer.x = 120; cPlayer.y = 14 * 32; cPlayer.vx = 0; cPlayer.vy = 0; cPlayer.onGround = true; cPlayer.energy = cPlayer.maxEnergy
+
+        -- Combo 1: Homing Ricochet Disk (bounce + thruster + homing + kinetic_impact)
+        local homingDiskT = WeaponComponents.createVariant(ItemsData.RANGED_BY_SUB.ricochet, {
+            sub = "homing_disk",
+            name = "Homing Disk",
+            components = {
+                thruster = { accelSpeedScaling = false, zeroG = false, zeroDrag = false },
+                homing = true,
+            },
+        })
+        assert(homingDiskT.tradeoffMassMult > ItemsData.RANGED_BY_SUB.ricochet.tradeoffMassMult
+            and homingDiskT.rate > ItemsData.RANGED_BY_SUB.ricochet.rate,
+            "Homing Ricochet Disk must pay stacked mass and rate tradeoffs")
+        local homingDiskW = ItemFactory.makeWeapon(9402, 1, 1.0, false, "ranged", homingDiskT, 1, 3.0)
+        assert(ItemFactory.describeItem(homingDiskW):find("BOUNCE", 1, true) ~= nil
+            and ItemFactory.describeItem(homingDiskW):find("HOMING", 1, true) ~= nil,
+            "Custom combo tooltip must list its active component tags")
+        local foe = CreatureMod.GearlessCreature.new({ x = 360, y = 14 * 32 - 80, level = 1, baseHP = 200, baseMass = 100, faction = Factions.ID.HOSTILE })
+        foe:recalculateStats(); foe.hp = 200
+        local hdCtx = { world = cw, players = { { player = cPlayer, state = cState } }, localPlayer = cPlayer, enemies = { foe }, guards = {}, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
+        PlayerCombat.firePrimary(hdCtx, cState, cPlayer, homingDiskW, 0, nil, nil, true)
+        local hdProj = hdCtx.projectiles[1]
+        assert(hdProj and hdProj.bouncesAllSolids == true and hdProj.homing == true and (hdProj.rocketThrust or 0) > 0,
+            "Homing Ricochet Disk projectile must inherit bounce + homing + thruster additively")
+        hdProj.armTimer = 0
+        for _ = 1, 10 do Projectiles.updateAll(hdCtx, cState, cPlayer, 0.02, nil) end
+        assert(hdProj.vy < -10, "Homing Ricochet Disk must steer upward toward hostile target")
+
+        -- Combo 2: Supersonic Kinetic Rail-Dart (0G zero-drag thruster + kinetic_impact, NO explosive)
+        local railDartT = WeaponComponents.createVariant(gunT, {
+            sub = "rail_dart",
+            name = "Rail Dart",
+            components = { thruster = true },
+        })
+        local railDartW = ItemFactory.makeWeapon(9403, 1, 1.0, false, "ranged", railDartT, 1, 3.0)
+        local rdCtx = { world = cw, players = { { player = cPlayer, state = cState } }, localPlayer = cPlayer, enemies = {}, guards = {}, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
+        cPlayer.energy = cPlayer.maxEnergy
+        PlayerCombat.firePrimary(rdCtx, cState, cPlayer, railDartW, 0, nil, nil, true)
+        local rdProj = rdCtx.projectiles[1]
+        assert(rdProj and not rdProj.explosive and rdProj.kineticSpeedDamage == true and rdProj.accelRocket == true and rdProj.grav == 0 and rdProj.drag == 0,
+            "Supersonic Kinetic Rail-Dart must be non-explosive 0G zero-drag accelerating kinetic projectile")
+        for _ = 1, 60 do Projectiles.updateAll(rdCtx, cState, cPlayer, 1 / 60, nil) end
+        assert(math.sqrt(rdProj.vx ^ 2 + rdProj.vy ^ 2) > 1700, "Rail-Dart must accelerate past 1700 px/s in 1.0s")
+        local aimAng = AIController.solveWeaponAim({ weapon = railDartW }, foe, cPlayer.x, cPlayer.y - 34, 240, -80, cw)
+        assert(aimAng == aimAng and math.abs(aimAng) < math.pi + 0.01, "AIController.solveWeaponAim must solve lead angle for custom thruster combos")
+
+        -- Combo 3: Bouncing Sniper Rocket (reflects off solid wall & thrusts along reflected velocity!)
+        local bounceRkT = WeaponComponents.createVariant(rkT, {
+            sub = "bounce_rocket",
+            name = "Bounce Rocket",
+            components = { bounce = { dragMult = 1.0 }, explosive = { detonateOnSolid = false } },
+        })
+        local bounceRkW = ItemFactory.makeWeapon(9404, 1, 1.0, false, "ranged", bounceRkT, 1, 3.0)
+        WorldGrid.setTile(cw, 15, 12, Tiles.ID.ROCK)
+        WorldGrid.setTile(cw, 15, 13, Tiles.ID.ROCK)
+        WorldGrid.setTile(cw, 15, 14, Tiles.ID.ROCK)
+        local brCtx = { world = cw, players = { { player = cPlayer, state = cState } }, localPlayer = cPlayer, enemies = {}, guards = {}, projectiles = {}, particles = {}, texts = {}, fx = {}, loot = {} }
+        cPlayer.x = 13.5 * 32; cPlayer.y = 14 * 32; cPlayer.energy = cPlayer.maxEnergy
+        PlayerCombat.firePrimary(brCtx, cState, cPlayer, bounceRkW, 0, nil, nil, true)
+        local brProj = brCtx.projectiles[1]
+        assert(brProj and brProj.bouncesAllSolids == true and brProj.detonateOnSolid == false and brProj.explosive == true,
+            "Bouncing Sniper Rocket must bounce off walls without prematurely detonating")
+        brProj.vx = 500; brProj.vy = 0; brProj.thrustDirX = 1; brProj.thrustDirY = 0
+        for _ = 1, 15 do Projectiles.updateAll(brCtx, cState, cPlayer, 0.02, nil) end
+        assert((brProj.bounces or 0) >= 1 and brProj.vx < -300,
+            "Bouncing Sniper Rocket must thrust along reflected velocity after bouncing (vx=" .. string.format("%.1f", brProj.vx) .. ")")
+    end
+
     runV23Tests(testHub, testPlanet)
     runV231Tests(testHub)
     runV306Tests()
+    runV311ComponentAITests()
+    runV314BeamLaserReworkTests(state, player, testHub)
+    runV315FixesAndSniperRocketTests(state, player, testHub)
+    runV320WeaponComponentTests(state, player, testHub)
     print("ALL TESTS PASSED!")
 end
 

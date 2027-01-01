@@ -71,12 +71,11 @@ function GuardAI.updateAll(ctx, dt, assets)
             local brain = ensureGuardBrain(guard)
             local target, hasLOS, dx, dy, dist = brain:updatePerception(guard, ctx, nil, dt)
             local contact
-            if NNTrainer.campaignEnabled and NNTrainer.campaignWeights then
+            if NNTrainer.campaignEnabled and NNTrainer.hasCampaignPolicy() then
                 local nnCmd
                 nnCmd, contact = NNTrainer.resolveCampaignStep(ctx, guard, nil, target, hasLOS, dx, dy, dist, dt)
                 guard.cmd = nnCmd
                 if guard.weapon and guard.weapon.continuous then
-                    guard.windupTimer = 0
                     if nnCmd.fire then
                         PlayerCombat.updateContinuousBeam(ctx, nil, guard, guard.weapon, dt, guard.aimAngle, assets, nil)
                     else
@@ -225,7 +224,6 @@ function GuardAI.updateAll(ctx, dt, assets)
             cmd.crouch = cmd.crouch or AIController.shouldCrouch(guard, ctx, cmd, cmd.fire)
             contact = AIController.executeGround(ctx.world, guard, cmd, dt, 1.0, Constants.CREATURE_GROUND_ACCEL)
             if guard.weapon and guard.weapon.continuous then
-                guard.windupTimer = 0
                 if cmd.fire then
                     PlayerCombat.updateContinuousBeam(ctx, nil, guard, guard.weapon, dt, guard.aimAngle, assets, nil)
                 else

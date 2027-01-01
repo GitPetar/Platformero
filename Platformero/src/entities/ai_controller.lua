@@ -10,6 +10,7 @@
 -- =============================================================================
 
 local Constants = require("src.config.constants")
+local WeaponComponents = require("src.config.weapon_components")
 local Factions = require("src.config.factions")
 local WorldGrid = require("src.world.world_grid")
 local Physics = require("src.world.physics")
@@ -129,6 +130,28 @@ function AIController.shoulderOffsetY(actor)
     return Constants.HUMANOID_STANDING_SHOULDER_Y
 end
 
+-- Smoothly unhooks and retracts an AI creature's weighted grapple hook back to shoulder (never vanishes).
+local function beginAIGrappleRetract(actor)
+    local tether = actor and actor.tether
+    if not tether or not tether.hookBody then
+        actor.tether = nil
+        return
+    end
+    local hook = tether.hookBody
+    hook.snagged = false
+    hook.snagKind = nil
+    tether.targetBody = nil
+    tether.targetOffsetX = nil
+    tether.targetOffsetY = nil
+    tether.isTaut = false
+    tether.reelSpeed = 0
+    tether.tangentialForce = 0
+    tether.clawOpen = false
+    tether.slackMode = true
+    tether.forceRetract = true
+    tether.reelingHook = true
+end
+
 -- Executes a virtual ground movement command through Platformero's unified Physics engine.
 function AIController.executeGround(world, actor, cmd, dt, slowMult, groundAccelBase)
     local isCrouching = AIController.applyCrouch(world, actor, cmd.crouch)
@@ -152,7 +175,7 @@ function AIController.executeGround(world, actor, cmd, dt, slowMult, groundAccel
     local didTetherJump = false
     if actor.tether and jumpEdge and (cmd.tetherReel or 0) <= 0 and (actor.tether.isTaut or actor.onGround) then
         local jv = actor.jumpVel or Constants.JUMP_SPEED_BASE
-        actor.tether = nil
+        beginAIGrappleRetract(actor)
         actor.aiGrappleTimer = 0
         actor.aiGrappleCd = Constants.AI_GRAPPLE_COOLDOWN * 0.5
         actor.vy = math.min(actor.vy or 0, 0) - jv * Constants.GRAPPLE_RELEASE_JUMP_FACTOR
@@ -429,6 +452,11 @@ function AIController.updateGrapple(world, actor, cmd, dt)
 
         -- In-flight / hauling-back physical hook management (exact mirror of Player 3-button mechanics!)
         if tether.hookBody and not tether.hookBody.snagged and not tether.targetBody then
+            if tether.forceRetract then
+                tether.reelingHook = true
+                tether.clawOpen = false
+                return
+            end
             local hb = tether.hookBody
             actor.aiGrappleFlyTimer = (actor.aiGrappleFlyTimer or 0) + dt
             if not tether.clawOpen then
@@ -493,7 +521,7 @@ function AIController.updateGrapple(world, actor, cmd, dt)
         if reelCmd == nil and actor.aiGrappleTimer > 0.15 and shoulderY <= activeY + 28 and activeDist <= Constants.GRAPPLE_MIN_ROPE_LENGTH + 28 then
             local jv = actor.jumpVel or Constants.JUMP_SPEED_BASE
             local vaultDir = (cmd and cmd.climbTargetX) and ((WorldGrid.shortestHorizontalDistance(cmd.climbTargetX, actor.x, world) >= 0) and 1 or -1) or (actor.facing or 1)
-            actor.tether = nil
+            beginAIGrappleRetract(actor)
             actor.aiGrappleTimer = 0
             actor.aiGrappleFlyTimer = 0
             actor._aiWallTopY = nil
@@ -573,6 +601,9 @@ end
 --   - Losing LOS/fire intent mid-windup cleanly cancels the windup
 function AIController.updateWeaponWindup(actor, wantFire, dt, fireRate, fireFn)
     local rate = math.max(0.25, fireRate or Constants.TARGET_HIT_INTERVAL)
+    local wpn = actor and actor.weapon
+    local windupScale = (wpn and wpn.windupFraction) or Constants.AI_WINDUP_SCALE
+    local recoveryScale = (wpn and wpn.recoveryFraction) or (1.0 - windupScale)
     if (actor.windupTimer or 0) > 0 then
         if not wantFire then
             actor.windupTimer = 0
@@ -585,7 +616,7 @@ function AIController.updateWeaponWindup(actor, wantFire, dt, fireRate, fireFn)
             actor.windupTotal = 0
             local fired = fireFn()
             if fired ~= false then
-                local recovery = math.max(0.14, rate * (1.0 - Constants.AI_WINDUP_SCALE))
+                local recovery = math.max(0.14, rate * recoveryScale)
                 actor.shootCd = math.max(0.20, recovery)
                 actor.shootAnimTimer = recovery
                 actor.shootAnimTotal = recovery
@@ -600,7 +631,7 @@ function AIController.updateWeaponWindup(actor, wantFire, dt, fireRate, fireFn)
 
     actor.shootCd = math.max(0, (actor.shootCd or 0) - dt)
     if wantFire and actor.shootCd <= 0 then
-        local windup = math.max(Constants.AI_MIN_WINDUP, rate * Constants.AI_WINDUP_SCALE)
+        local windup = math.max(Constants.AI_MIN_WINDUP, rate * windupScale)
         actor.windupTimer = windup
         actor.windupTotal = windup
     end
@@ -833,11 +864,25 @@ function AIController.solveWeaponAim(actor, target, muzzleX, muzzleY, fallbackDx
         or (actor and (actor.shotEnergy or actor.dmg)) or 16
     local pellets = math.max(1, (wpn and wpn.pellets) or (actor and actor.pellets) or 1)
     local launchSpeed, effGrav
-    if sub == "rocket" or sub == "homing" then
-        local launchE = (shotDmg * Constants.ROCKET_LAUNCH_ENERGY_SHARE) / pellets
-        launchSpeed = Physics.projectileSpeedFromEnergy(launchE, projMass)
-            + 0.5 * ((wpn and wpn.rocketAccel) or Constants.ROCKET_BASE_THRUST_ACCEL) * 0.35
-        effGrav = worldGrav * 0.35
+    if wpn and (WeaponComponents.hasComponent(wpn, "thruster") or sub == "rocket" or sub == "homing") then
+        local isHm = WeaponComponents.hasComponent(wpn, "homing") or sub == "homing"
+        if wpn.accelRocket or (not isHm and sub == "rocket") then
+            local a = wpn.rocketAccel or Constants.ROCKET_BASE_THRUST_ACCEL
+            local ls = wpn.launchEnergyShare or Constants.ROCKET_LAUNCH_ENERGY_SHARE
+            local v0 = Physics.projectileSpeedFromEnergy((shotDmg * ls) / pellets, projMass)
+            local dx = WorldGrid.shortestHorizontalDistance(target.x or 0, muzzleX, world)
+            local dy = ((target.y or 0) - (target.h or 32) * 0.5) - muzzleY
+            local d = math.max(1, math.sqrt(dx * dx + dy * dy))
+            local tFlight = (-v0 + math.sqrt(v0 * v0 + 2 * a * d)) / math.max(1, a)
+            launchSpeed = d / math.max(0.05, tFlight)
+            effGrav = 0
+        else
+            local ls = wpn.launchEnergyShare or Constants.HOMING_LAUNCH_ENERGY_SHARE
+            local launchE = (shotDmg * ls) / pellets
+            launchSpeed = Physics.projectileSpeedFromEnergy(launchE, projMass)
+                + 0.5 * (wpn.rocketAccel or Constants.HOMING_BASE_THRUST_ACCEL) * 0.35
+            effGrav = worldGrav * 0.35
+        end
     else
         launchSpeed = Physics.projectileSpeedFromEnergy(shotDmg / pellets, projMass)
         effGrav = worldGrav * gravScale

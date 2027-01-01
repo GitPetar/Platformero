@@ -54,8 +54,6 @@ local function stepSinglePlayer(ctx, gameState, player, dt, input, assets)
     local weapon = PlayerStats.activeWeapon(gameState, player)
     if weapon and player.swapTimer <= 0 then
         if weapon.continuous then
-            player.windupTimer = 0
-            player.windupTotal = 0
             player.pendingFireWeapon = nil
             if input.fire then
                 PlayerCombat.updateContinuousBeam(ctx, gameState, player, weapon, dt, input.aimAngle or 0, assets, CreatureAI.damageCreature)

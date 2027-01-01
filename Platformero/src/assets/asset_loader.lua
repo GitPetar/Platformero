@@ -11,6 +11,8 @@ local SFX_MIN_INTERVAL = {
     beam = 0.11,
     explosion = 0.08,
     target_hit = 0.05,
+    beam_charge = 0.25,
+    beam_ignite = 0.20,
 }
 
 function AssetLoader.buildAll()

@@ -96,11 +96,14 @@ local function drawLimb(limb, thickness, boneCol, jointCol, mult, alpha)
     drawJoint(limb.jx, limb.jy, thickness * 0.42, jr, jg, jb, ja)
 end
 
-function SkeletonRenderer.drawWeaponBones(weapon, socket, scale, windupFrac, muzzleFlash, alpha)
+function SkeletonRenderer.drawWeaponBones(weapon, socket, scale, windupFrac, muzzleFlash, alpha, time)
     if not weapon or not socket then return end
-    local wb = SkeletonRig.solveWeaponBones(weapon, socket, scale or 1.0)
+    local s = scale or 1.0
+    local wb = SkeletonRig.solveWeaponBones(weapon, socket, s)
     local elemCol = wb.elemColor
     local a = alpha or 1
+    local t = time or ((love and love.timer and love.timer.getTime) and love.timer.getTime() or 0)
+    local isBeamLaser = (wb.sub == "laser_beam" or (weapon and weapon.continuous == true))
 
     love.graphics.push()
     love.graphics.translate(socket.x, socket.y)
@@ -115,25 +118,97 @@ function SkeletonRenderer.drawWeaponBones(weapon, socket, scale, windupFrac, muz
         drawCapsuleBone(wb.barrel.x1, wb.barrel.y1, wb.barrel.x2, wb.barrel.y2, wb.barrel.t, 0.56, 0.64, 0.74, a)
         drawCapsuleBone(wb.core.x1, wb.core.y1, wb.core.x2, wb.core.y2, wb.core.t, elemCol[1], elemCol[2], elemCol[3], a)
 
-        -- Pre-shot windup charge glow (0.5 * weapon.rate telegraph)
+        -- Pre-shot windup charge glow (Beam Laser gets a big unmistakable capacitor warm-up animation)
         if (windupFrac or 0) > 0 then
-            love.graphics.setColor(elemCol[1], elemCol[2], elemCol[3], (0.30 + 0.55 * windupFrac) * a)
-            love.graphics.circle("fill", wb.muzzle.x, wb.muzzle.y, 2.5 + 6.5 * windupFrac)
-            love.graphics.setColor(1, 0.98, 0.85, (0.55 + 0.45 * windupFrac) * a)
-            love.graphics.circle("fill", wb.muzzle.x, wb.muzzle.y, 1.2 + 2.8 * windupFrac)
+            local w = math.max(0, math.min(1, windupFrac))
+            if isBeamLaser then
+                local w2 = w * w
+                local mx, my = wb.muzzle.x, wb.muzzle.y
+                local pulse = 0.86 + 0.14 * math.sin(t * 28)
+
+                -- Superheated glowing core rails along the barrel
+                local cr = elemCol[1] + (1 - elemCol[1]) * 0.65 * w
+                local cg = elemCol[2] + (1 - elemCol[2]) * 0.65 * w
+                local cb = elemCol[3] + (1 - elemCol[3]) * 0.65 * w
+                drawCapsuleBone(wb.core.x1, wb.core.y1, wb.core.x2, wb.core.y2, wb.core.t * (1.2 + 1.5 * w), cr, cg, cb, (0.45 + 0.50 * w) * a)
+
+                -- Two contracting energy-gathering rings pulling inward to the muzzle
+                local ringR1 = (26 - 16 * w) * s
+                love.graphics.setLineWidth(1.2 + 1.8 * w)
+                love.graphics.setColor(elemCol[1], elemCol[2], elemCol[3], (0.28 + 0.68 * w) * a)
+                love.graphics.circle("line", mx, my, ringR1)
+                local cyc = (w * 2.4) % 1.0
+                local ringR2 = (22 * (1 - cyc) + 4) * s
+                love.graphics.setColor(1, 0.98, 0.90, (0.20 + 0.55 * cyc) * a)
+                love.graphics.circle("line", mx, my, ringR2)
+
+                -- 4 swirling converging energy filaments with white tip sparks
+                local outerR = (25 - 11 * w) * s
+                love.graphics.setLineWidth(1.3 + 1.2 * w)
+                for i = 1, 4 do
+                    local ang = t * 5.2 + i * (math.pi * 0.5)
+                    local sx1 = mx + math.cos(ang) * outerR
+                    local sy1 = my + math.sin(ang) * outerR
+                    love.graphics.setColor(elemCol[1], elemCol[2], elemCol[3], (0.40 + 0.52 * w) * a)
+                    love.graphics.line(sx1, sy1, mx, my)
+                    love.graphics.setColor(1, 0.98, 0.90, (0.55 + 0.45 * w) * a)
+                    love.graphics.circle("fill", sx1, sy1, (1.4 + 1.2 * w) * s)
+                end
+                love.graphics.setLineWidth(1)
+
+                -- Growing multi-layered plasma orb at muzzle
+                love.graphics.setColor(elemCol[1], elemCol[2], elemCol[3], (0.18 + 0.32 * w) * a)
+                love.graphics.circle("fill", mx, my, (5.0 + 14.0 * w) * s * pulse)
+                love.graphics.setColor(elemCol[1], elemCol[2], elemCol[3], (0.45 + 0.45 * w) * a)
+                love.graphics.circle("fill", mx, my, (3.5 + 8.5 * w) * s * pulse)
+                love.graphics.setColor(1, 0.98, 0.88, (0.72 + 0.28 * w) * a)
+                love.graphics.circle("fill", mx, my, (1.5 + 5.0 * w2) * s)
+
+                -- Critical-charge 4-point peak flash star right before firing
+                if w > 0.72 then
+                    local flare = ((w - 0.72) / 0.28) * 16 * s
+                    love.graphics.setColor(1, 0.98, 0.92, (0.55 + 0.45 * ((w - 0.72) / 0.28)) * a)
+                    love.graphics.setLineWidth(2.0 * s)
+                    love.graphics.line(mx - flare, my, mx + flare, my)
+                    love.graphics.line(mx, my - flare, mx, my + flare)
+                    love.graphics.setLineWidth(1)
+                end
+            else
+                love.graphics.setColor(elemCol[1], elemCol[2], elemCol[3], (0.30 + 0.55 * w) * a)
+                love.graphics.circle("fill", wb.muzzle.x, wb.muzzle.y, 2.5 + 6.5 * w)
+                love.graphics.setColor(1, 0.98, 0.85, (0.55 + 0.45 * w) * a)
+                love.graphics.circle("fill", wb.muzzle.x, wb.muzzle.y, 1.2 + 2.8 * w)
+            end
         end
 
         if (muzzleFlash or 0) > 0 then
-            local f = muzzleFlash / 0.08
-            love.graphics.setColor(elemCol[1], elemCol[2], elemCol[3], 0.55 * f * a)
-            love.graphics.circle("fill", wb.muzzle.x + 2, wb.muzzle.y, 10 * f)
-            love.graphics.setColor(1, 0.98, 0.85, 0.95 * f * a)
-            love.graphics.polygon("fill",
-                wb.muzzle.x + 14 * f, wb.muzzle.y,
-                wb.muzzle.x + 2, wb.muzzle.y - 4 * f,
-                wb.muzzle.x - 2, wb.muzzle.y,
-                wb.muzzle.x + 2, wb.muzzle.y + 4 * f
-            )
+            if isBeamLaser then
+                local f = math.min(1, muzzleFlash / 0.14)
+                love.graphics.setLineWidth(2.2 * s * f + 0.5)
+                love.graphics.setColor(elemCol[1], elemCol[2], elemCol[3], 0.65 * f * a)
+                love.graphics.circle("line", wb.muzzle.x + 2 * s, wb.muzzle.y, (8 + 20 * (1 - f)) * s)
+                love.graphics.setLineWidth(1)
+                love.graphics.setColor(elemCol[1], elemCol[2], elemCol[3], 0.62 * f * a)
+                love.graphics.circle("fill", wb.muzzle.x + 3 * s, wb.muzzle.y, 15 * f * s)
+                love.graphics.setColor(1, 0.98, 0.90, 0.98 * f * a)
+                love.graphics.polygon("fill",
+                    wb.muzzle.x + 26 * f * s, wb.muzzle.y,
+                    wb.muzzle.x + 3 * s, wb.muzzle.y - 7 * f * s,
+                    wb.muzzle.x - 3 * s, wb.muzzle.y,
+                    wb.muzzle.x + 3 * s, wb.muzzle.y + 7 * f * s
+                )
+            else
+                local f = muzzleFlash / 0.08
+                love.graphics.setColor(elemCol[1], elemCol[2], elemCol[3], 0.55 * f * a)
+                love.graphics.circle("fill", wb.muzzle.x + 2, wb.muzzle.y, 10 * f)
+                love.graphics.setColor(1, 0.98, 0.85, 0.95 * f * a)
+                love.graphics.polygon("fill",
+                    wb.muzzle.x + 14 * f, wb.muzzle.y,
+                    wb.muzzle.x + 2, wb.muzzle.y - 4 * f,
+                    wb.muzzle.x - 2, wb.muzzle.y,
+                    wb.muzzle.x + 2, wb.muzzle.y + 4 * f
+                )
+            end
         end
     else
         drawCapsuleBone(wb.shaft.x1, wb.shaft.y1, wb.shaft.x2, wb.shaft.y2, wb.shaft.t, 0.44, 0.50, 0.58, a)
@@ -198,7 +273,7 @@ function SkeletonRenderer.drawHumanoid(pose, paletteKey, opts)
 
     -- Weapon rig attached to weaponSocket (when not swapping)
     if opts.weapon then
-        SkeletonRenderer.drawWeaponBones(opts.weapon, pose.weaponSocket, s, opts.windupFrac, opts.muzzleFlash, a)
+        SkeletonRenderer.drawWeaponBones(opts.weapon, pose.weaponSocket, s, opts.windupFrac, opts.muzzleFlash, a, opts.time)
     end
 
     -- Front aiming arm + hand joint

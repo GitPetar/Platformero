@@ -66,6 +66,7 @@ function SkeletonRig.solveHumanoid(p)
     local recoveryFrac = clamp(p.recoveryFrac or 0, 0, 1)
     local meleeFrac = clamp(p.meleeFrac or 0, 0, 1)
     local hasWeapon = p.hasWeapon and true or false
+    local isBeamLaser = (p.weapon and (p.weapon.sub == "laser_beam" or p.weapon.continuous == true)) and true or false
 
     local moving = onGround and math.abs(vx) > 12
     local runBlend = clamp(math.abs(vx) / 175, 0, 1.4)
@@ -87,6 +88,10 @@ function SkeletonRig.solveHumanoid(p)
         local breathe = math.sin(idleTime * 3.4) * 1.1 * s
         hipY = y - 24 * s + breathe
         spineLean = 0.04 * facing
+    end
+
+    if isBeamLaser and windupFrac > 0 then
+        spineLean = spineLean - windupFrac * 0.14 * facing
     end
 
     local hipX = x
@@ -166,11 +171,22 @@ function SkeletonRig.solveHumanoid(p)
         weaponAngle = aimAngle + swingOffset
     end
 
-    local pullBack = (windupFrac * 4.2 + recoveryFrac * 7.2) * s
+    local pullBack = (isBeamLaser and windupFrac > 0)
+        and ((windupFrac * 7.8 + recoveryFrac * 8.4) * s)
+        or ((windupFrac * 4.2 + recoveryFrac * 7.2) * s)
+    local tremorX, tremorY = 0, 0
+    if isBeamLaser and windupFrac > 0 then
+        local tremorPhase = (idleTime + animTime) * 58
+        local tremor = windupFrac * windupFrac
+        weaponAngle = weaponAngle + math.sin(tremorPhase) * tremor * 0.035
+        local perp = math.cos(tremorPhase * 1.3) * tremor * 1.45 * s
+        tremorX = -math.sin(weaponAngle) * perp
+        tremorY = math.cos(weaponAngle) * perp
+    end
     local reachDist = (hasWeapon and 13.5 or 10.0) * s - pullBack
 
-    local fHandTargetX = shoulderX + math.cos(weaponAngle) * reachDist
-    local fHandTargetY = shoulderY + math.sin(weaponAngle) * reachDist
+    local fHandTargetX = shoulderX + math.cos(weaponAngle) * reachDist + tremorX
+    local fHandTargetY = shoulderY + math.sin(weaponAngle) * reachDist + tremorY
     if not hasWeapon then
         if moving then
             fHandTargetX = shoulderX + math.sin(stridePhase + math.pi) * 8.5 * facing * s

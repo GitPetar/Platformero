@@ -136,7 +136,7 @@ function PlayerMovement.updateVelocity(ctx, gameState, player, dt, input, assets
 
     if input.down and input.jumpPressed then
         player.dropTimer = Constants.CATWALK_DROP_DURATION
-    elseif input.jumpPressed and player.coyote > 0 then
+    elseif input.jumpPressed and player.coyote > 0 and not player.crouching then
         -- Newton's 3rd Law: if standing on a dynamic floating platform, push it down!
         if player._standingPlatform then
             local plat = player._standingPlatform
@@ -150,7 +150,7 @@ function PlayerMovement.updateVelocity(ctx, gameState, player, dt, input, assets
         player.jumpsUsed = 1
         Effects.spawnParticles(ctx, player.x, player.y, { 0.85, 0.82, 0.72 }, 5, 75)
         AssetLoader.playSound(assets, "jump")
-    elseif input.jumpPressed and (player.wallCoyote or 0) > 0 and (player.wallTouchDir or 0) ~= 0 then
+    elseif input.jumpPressed and (player.wallCoyote or 0) > 0 and (player.wallTouchDir or 0) ~= 0 and not player.crouching then
         -- Energy-conserving Wall-Kick: splits exact Jump Work between normal kick and upward lift!
         local hShare = Constants.WALL_KICK_HORIZONTAL_SHARE
         local kickVx = -player.wallTouchDir * player.jumpVel * math.sqrt(hShare)

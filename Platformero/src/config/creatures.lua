@@ -41,7 +41,7 @@ local RAW_CREATURES = {
         components = {
             equipment = { allowGrapple = true, allowPack = true },
             post_regeneration = { hpPerSecMult = 1.0, outOfCombatDelayMult = 1.0, postRadiusMult = 1.0 },
-            ai_profile = { profile = "guard", behavior = "ranged_kite", faction = Factions.ID.CORPORATE, leashRangeMult = 1.0 },
+            ai_profile = { profile = "guard", behavior = "ranged_kite", faction = Factions.ID.CORPORATE, leashRangeMult = 1.0, rewardProfile = "guard" },
         },
         justification = "Security Guard: Inherits 1:1 Humanoid bucket + adds post_regeneration (heals over time when standing on designated post out of combat) and Corporate Guard AI.",
     },
@@ -91,7 +91,7 @@ local RAW_CREATURES = {
             movement = { walkSpeedMult = 1.05 },
             natural_attack = { style = "none", weaponPref = "none" },
             explosive_core = { blastRadiusMult = 1.0, blastDamageMult = 1.0, proximityFuse = true },
-            ai_profile = { profile = "bomber_probe", behavior = "flying_bomber" },
+            ai_profile = { profile = "bomber_probe", behavior = "flying_bomber", rewardProfile = "bomber" },
         },
         justification = "Bomber Probe: Inherits Probe thruster bucket + adds explosive_core. Volatile chassis trades durability and mass (hpMult = 0.65, massMult = 0.65) for dive thrust (walkSpeedMult = 1.05).",
     },

@@ -1,3 +1,119 @@
+## v0.32.0 — Composable Weapon Component Engine, Automatic Tradeoffs & Runtime Combos
+- **Created `src/config/weapon_components.lua` (mirrors `creature_components.lua`)**:
+  - Added 12 orthogonal components across 3 exclusive slots (`delivery`: `projectile` | `beam`, `trigger`: `cyclic` | `warmup_continuous`, `payload`: `kinetic_impact` | `explosive`) plus 6 stackable modifiers (`zero_g`, `bounce`, `fuse`, `thruster`, `homing`, `sticky`).
+  - Build-time validation enforces circular-`extends` detection, unknown component/field rejection, `*Mult` multiplier-only numeric overrides, exclusive slots, `requires` dependencies (`homing` → `thruster`, `fuse`/`sticky` → `explosive`), and `conflicts` (`beam + bounce`, `sticky + homing`, etc.).
+  - Regular `gun` is the exact `1.0×` baseline; every utility component stacks explicit tradeoffs (`weaponMassMult`, `rateMult`, `windupDelta`, `dragMult`, `projMassMult`, `propellantTax`, `guidanceTax`, `bulkDelta`, `blastRadiusMult`).
+- **Refactored All 8 Existing Weapons & Pipeline (`items_data.lua`, `item_factory.lua`, `game_state.lua`)**:
+  - Converted `ItemsData.RANGED_TYPES` to `WeaponComponents.resolveAll(ItemsData.RAW_RANGED_TYPES)` preserving exact 1:1 stats across all 8 archetypes (`gun`, `plasma`, `laser_beam`, `ricochet`, `grenade`, `rocket`, `homing`, `mine`) while exposing `ItemsData.RANGED_BY_SUB` and `WeaponComponents.createVariant`.
+  - Updated `ItemFactory.makeWeapon` to accept string `sub` OR resolved variant tables, apply `tradeoffMassMult`, run orthogonal component roll blocks, attach `.components`/`.weaponTags`/component physics fields, and emit component-tag tooltips for custom combos.
+  - Updated `GameState.normalizeLoaded` to backfill `.components`, `.weaponTags`, windup/recovery fractions, `tradeoffMassMult`, `launchEnergyShare`, and explosive flags while preserving saved randomized rolls.
+- **Component-Driven Combat, Projectiles, Rendering & AI Parity (`player_combat.lua`, `projectiles.lua`, `world_objects_renderer.lua`, `ai_controller.lua`, `nn_trainer.lua`, `nn_sensors.lua`, `nn_component_sensors.lua`)**:
+  - Replaced mutually exclusive `if sub == ... elseif ...` ladders in `PlayerCombat.fireWeaponForCreature` and `NNTrainer.fireArenaShot` with additive per-component projectile assembly so arbitrary combos inherit `bounce + homing + thruster`, `kinetic_impact + thruster`, or `bounce + rocket` seamlessly.
+  - Fixed thruster heading in `projectiles.lua` and `nn_trainer.lua` (`not proj.bouncesAllSolids`) so **Bouncing Rockets** accelerate along their reflected velocity after bouncing off walls, and wired per-projectile `gyroLiftRatio`.
+  - Refactored `world_objects_renderer.lua` projectile drawing into composable layers (thruster exhaust plume, body/nose cone, bounce rim overlay, Mach shock chevron) so custom combos look distinct automatically.
+  - Replaced hardcoded `sub` checks in `AIController.solveWeaponAim`, `NNSensors`, `NNComponentSensors`, and `NNTrainer` with component queries + flat-field mock fallbacks.
+- **Tests & Verification (`src/game/smoke_and_tests.lua`)**:
+  - Bumped banner to `v0.32.0`; added `#64` (`runV320WeaponComponentTests`) verifying all 8 resolved weapons, `gun` `1.0×` baseline, 7 build-time validation guards, stacked mass/rate/windup/tax tradeoffs, and 3 live end-to-end runtime combos (*Homing Ricochet Disk*, *Supersonic Kinetic Rail-Dart*, *Bouncing Sniper Rocket*).
+  - Verified: `lovec.exe --test` (`ALL TESTS PASSED!`, exit `0`), `lovec.exe --smoke-render` (`SMOKE RENDER OK`, exit `0`), `ASSETS=62`, `BAD_CONSTS=0`, `GRAV_RUN=0`, `ai_brain_v2.bin` SHA-256 unchanged (`6A4F427F6B8436FF0C06B948197022B3DCEDA99FE6157087175737C5A1161941`).
+
+## v0.31.5 — Crouch-Jump Fix, Grapple Jump-Retract Fix & Accelerating Sniper Rocket Launcher
+- **Fixed Crouch-Jump Ceiling-Slam Self-Damage (`src/player/player_movement.lua`)**:
+  - Blocked jumping and wall-kicking while `player.crouching == true`, matching `AIController.executeGround` parity so pressing `Space` inside a 1-tile crouch duct never slams the player's head into the ceiling for self-damage. `S + Space` catwalk drop-through continues working identically.
+- **Fixed Grappling Hook Vanishing on `*JUMP` (`src/player/grappling_hook.lua`, `src/entities/ai_controller.lua`)**:
+  - Extended `GrapplingHook.beginRetract(player, assets, giveJumpBoost)` to deliver the exact `GRAPPLE_RELEASE_JUMP_FACTOR` upward vault boost when jumping off a latched hook and visibly retract the hook smoothly back to shoulder (`forceRetract = true`, `reelingHook = true`, `grapple.state = "retracting"`).
+  - Updated latched `*JUMP`, dead-target, and snap-range detach paths to call `beginRetract` instead of `release`. Added matching `beginAIGrappleRetract` in `ai_controller.lua` for AI jump-release and wall-top vaults.
+- **Reworked Rocket Launcher (`sub = "rocket"`) into Accelerating Sniper Missiles (`constants.lua`, `formulas.lua`, `items_data.lua`, `item_factory.lua`, `game_state.lua`, `player_combat.lua`, `projectiles.lua`, `world_objects_renderer.lua`, `ai_controller.lua`, `nn_trainer.lua`, `nn_sensors.lua`, `nn_component_sensors.lua`)**:
+  - Explicitly broke Newtonian drag/deceleration on sniper rockets (user-approved exception): `0G`, `drag = 0`, `spread = 0.008 rad`, `ROCKET_BASE_RATE = 1.50 s`, sluggish `ROCKET_LAUNCH_ENERGY_SHARE = 0.04` (`~301 px/s`), sustained `ROCKET_BASE_THRUST_ACCEL = 1600 px/s²` (`3.5 s` burn), `ROCKET_BASE_RADIUS = 118 px`.
+  - Added pure speed-scaling warhead & blast formulas (`Formulas.rocketSpeedDamageScale`, `Formulas.rocketBlastRadiusScale`): weak dud close (`0.23×` / `16.4 HP` @ `50 px`), overtakes Gun around `500 px`, supersonic Mach sniper long-range (`1.26×` / `92.2 HP` @ `750 px`, `1.56×` / `113.5 HP` @ `1,000 px`, `2.10×` / `152.8 HP` @ `1,500 px`, capped `2.80×`).
+  - Decoupled **Homing Launcher (`sub = "homing"`)** via `HOMING_LAUNCH_ENERGY_SHARE = 0.32` (keeps gravity + drag + tracking intact).
+  - Added speed-scaled dual-layer exhaust plume, rocket nose cone, glowing spark trail, and cyan-white **Mach shock chevron** once `speed >= ROCKET_SPEED_REF (1350 px/s)`; updated AI lead solver (`solveWeaponAim` & `nn_trainer.lua`) to use exact accelerating travel time; mirrored `accelRocket` detonation scaling inside `detonateArenaBlast`.
+- **Tests & Verification (`src/game/smoke_and_tests.lua`)**:
+  - Bumped banner to `v0.31.5`; added `#63` (`runV315FixesAndSniperRocketTests`) verifying crouch-jump zero self-damage + `S+Space` drop-through, grapple `*JUMP` retract-until-stow, sniper rocket `0G` zero-drag acceleration (`v0 < 450` → `v1 = 1906 px/s`), `> 3×` supersonic snipe vs close-range dud damage, expanding blast radius, and Homing decoupling.
+  - Verified: `lovec.exe --test` (`ALL TESTS PASSED!`, exit `0`), `lovec.exe --smoke-render` (`SMOKE RENDER OK`, exit `0`), `ASSETS=62`, `BAD_CONSTS=0`, `GRAV_RUN=0`, `ai_brain_v2.bin` SHA-256 unchanged (`6A4F427F6B8436FF0C06B948197022B3DCEDA99FE6157087175737C5A1161941`).
+
+## v0.31.4 — Beam Laser (`laser_beam`) Warm-Up Charge-Burst Rework & Plasma Revert
+- **Reverted Plasma Blaster (`sub = "plasma"`) to Quick-Fire `1.0 s` 0G Bolt (`constants.lua`, `items_data.lua`, `item_factory.lua`, `game_state.lua`, `player_combat.lua`, `world_objects_renderer.lua`, `sounds.lua`)**:
+  - Restored `LASER_DRAG_COEFF = 0.00084`, `rate = 1.0`, symmetric `0.50/0.50` windup/recovery, bolt radius `3.5 / 5.0`, `muzzleFlash = 0.08`, crisp `sfx.laser`, and standard bolt/rig/muzzle visuals so **Beam Laser** is the signature warm-up burst weapon.
+  - Preserved the genuine shared fixes: Raider/Guardian/Guard `windupFrac` & `time` rendering parity and `NNComponentSensors.encodeCombatRanged` `inp[8..9]` fixes.
+- **Reworked Beam Laser (`sub = "laser_beam"`) — Full Efficiency + Big Pre-Ignition Warm-Up Telegraph (`constants.lua`, `items_data.lua`, `item_factory.lua`, `game_state.lua`)**:
+  - Removed the flat 50% damage nerf (`LASER_BEAM_EFFICIENCY = 0.50 -> 1.0`), steep divergence nerf (`LASER_BEAM_ATTENUATION = 0.0049 -> 0.0014`, Gun range parity), and cold-start spool penalty (`LASER_BEAM_SPOOL_TIME = 0`, `LASER_BEAM_SPOOL_MIN = 1.0`).
+  - Added `LASER_BEAM_WINDUP = 1.25 s` pre-ignition telegraph, `LASER_BEAM_CHARGE_MULT = 1.8` (`60.0 C/s` Lv.0 / `64.3 C/s` Lv.1 high-charge burst while ignited), and `LASER_BEAM_RESTART_CHARGE_RATIO = 0.25`. Tooltips now display `WU 1.2s` / `WU 1.3s` (`string.format("WU %.1fs", beamWindup)`).
+- **Shared Warm-Up State Machine, Targeting Sightline & Full-Parity AI (`player_combat.lua`, `world_simulator.lua`, `creature_ai.lua`, `guard_ai.lua`, `nn_trainer.lua`, `nn_component_trainer.lua`)**:
+  - Extracted `raycastBeamLine` in `player_combat.lua`; `updateContinuousBeam` now runs a zero-Charge / zero-damage `1.25 s` warm-up phase (`activeBeam.charging = true`, `windupTimer > 0`), cancels cleanly via `clearContinuousBeam` on release/LOS loss, and ignites immediately at full 100% power (`muzzleFlash = 0.14`, 10 ignition sparks, `sfx.beam_ignite`) until released or overheated.
+  - Removed `windupTimer = 0` clobbering on continuous weapons across `world_simulator.lua`, `creature_ai.lua`, `guard_ai.lua`, and `nn_trainer.lua`; mirrored warm-up state in `stepArenaBeam` and added dim-sightline rendering in both Watch Labs.
+- **Moved Big "Before" Animation & Audio to Beam Laser (`skeleton_rig.lua`, `skeleton_renderer.lua`, `world_objects_renderer.lua`, `sounds.lua`, `asset_loader.lua`)**:
+  - Deep torso brace lean, `7.8×` arm pull-back, capacitor tremor, superheated core rails, 2 contracting rings, 4 swirling filaments, growing 3-layer emitter orb, peak flash star (`w > 0.72`), and ignition discharge ring now trigger strictly on `laser_beam`.
+  - Upgraded `drawActiveBeam` with a pulsing laser targeting sightline + shrinking lock reticle while `beam.charging == true`, and a thicker blazing 3-layer beam when ignited; renamed `sfx.plasma_charge` → `sfx.beam_charge` and added `sfx.beam_ignite` (`SFX_MIN_INTERVAL`: `0.25` / `0.20`).
+- **Tests & Verification (`src/game/smoke_and_tests.lua`)**:
+  - Bumped banner to `v0.31.4`; reverted `#42` & `#23b` to Plasma `1.0 s` / `0.00084` drag; updated `#55(2)`, `#56`, and `#58(1)` for the `1.25 s` Beam warm-up; replaced `#62` with `runV314BeamLaserReworkTests` (Plasma revert, Beam `1.0` eff / `1.8×` burst / `0.0014` atten, warm-up → cancel → ignite → burn with 0 recoil/KB, `normalizeLoaded`, tooltip, `NNComponentSensors` `inp[8..9]`, and `SkeletonRig` brace parity).
+  - Verified: `lovec.exe --test` (`ALL TESTS PASSED!`, exit `0`), `lovec.exe --smoke-render` (`SMOKE RENDER OK`, exit `0`), `ASSETS=62`, `BAD_CONSTS=0`, `GRAV_RUN=0`, `ai_brain_v2.bin` SHA-256 unchanged (`6A4F427F6B8436FF0C06B948197022B3DCEDA99FE6157087175737C5A1161941`).
+
+## v0.31.3 — Plasma Gun Charge-Burst Rework & Big "Before" Warm-Up Animation
+- **Eliminated Artificial Range Nerf; Rebalanced via High-Commitment Charge Burst (`src/config/constants.lua`, `src/config/items_data.lua`, `src/items/item_factory.lua`, `src/core/game_state.lua`)**:
+  - Lowered `LASER_DRAG_COEFF` from `0.00084` → `0.0005` (exact parity with `BALLISTIC_DRAG_COEFF`, removing the `-18.5% / -33.5% / -45.9%` damage loss at `300 / 600 / 900 px`).
+  - Added `PLASMA_BASE_RATE = 1.8`, `PLASMA_WINDUP_FRACTION = 0.80`, and `PLASMA_RECOVERY_FRACTION = 0.20` — packs `1.8×` Charge & Kinetic Energy (`60.0 C` / `45.0 MJ` at Lv.0; `64.3 C` / `144.7` raw at Lv.1) into each `0G` bolt while conserving exact baseline raw DPS (`75.0 /s`).
+  - Persisted `windupFraction` / `recoveryFraction` on weapons in `ItemFactory.makeWeapon` & `GameState.normalizeLoaded`; updated Plasma item descriptions to display warm-up time (`WU 1.4s`).
+- **Player & AI Windup/Recovery Symmetry + Component Sensor Fix (`src/player/player_combat.lua`, `src/entities/ai_controller.lua`, `src/ai/nn_component_sensors.lua`)**:
+  - Updated `PlayerCombat.beginPrimaryAttack`, `PlayerCombat.firePrimary`, and `AIController.updateWeaponWindup` to honor per-weapon `windupFraction` / `recoveryFraction` (`Player == Creature` symmetry; mock bots with `weapon == nil` keep `AI_WINDUP_SCALE = 0.45`).
+  - Fixed `NNComponentSensors.encodeCombatRanged` to detect `0G` Plasma on `inp[9]` (`-1.0`) and encode true `actor.windupTimer / actor.windupTotal` progress on `inp[8]` (previously checked non-existent `wpn.windup`).
+- **Big "Before" Warm-Up Animation, Audio & Chunkier Plasma Bolt (`src/assets/skeleton_rig.lua`, `src/entities/skeleton_renderer.lua`, `src/entities/world_objects_renderer.lua`, `src/assets/sounds.lua`, `src/assets/asset_loader.lua`)**:
+  - **Pose (`SkeletonRig.solveHumanoid`)**: Plasma warm-up applies rearward torso brace lean, deeper arm pull-back (`7.8×` vs `4.2×`), and progressive high-frequency capacitor tremor (`windupFrac²`).
+  - **Muzzle Charge FX (`SkeletonRenderer.drawWeaponBones`)**: Superheated glowing core rails, two contracting energy-gathering rings, 4 swirling converging energy filaments with white tip sparks, growing 3-layer plasma orb, critical-charge 4-point peak flash star (`w > 0.72`), and enlarged discharge ring + flare (`0.14 s` flash).
+  - **Enemy/Guard Parity & Bolts (`WorldObjectsRenderer`)**: Passed `windupFrac` & `time` into Raider/Guardian/Guard `drawHumanoid` calls (eliminating duplicate fallback glint on humanoids); bumped energy bolt radius (`5.5` / `7.0` crit), added 8 discharge spark particles, longer tail (`46 px`), and 4-layer glowing plasma orb.
+  - **Audio (`Sounds`, `AssetLoader`)**: Added envelope support to `makeSynthSound`, synthesized rising dual-harmonic `sfx.plasma_charge` (`0.68 s`, throttled `0.25 s`), and upgraded `sfx.laser` (`0.16 s` punchy discharge).
+- **Tests & Verification (`src/game/smoke_and_tests.lua`)**:
+  - Bumped banner to `v0.31.3`; updated `#42` (`PLASMA_BASE_RATE`), `#22` (per-weapon `windupFraction`/`recoveryFraction` on legacy `"laser"` alias), `#23b` (ballistic-parity drag & `120 px/s` despawn check), and `#44` (`160` ticks = `3.20 s` so Guards rolling Plasma finish warm-up).
+  - Added `#62` (`runV313PlasmaReworkTests`) covering charge-burst conservation, Player `80%/20%` split, AI symmetry, `normalizeLoaded` + `WU 1.4s` tooltip + `NNComponentSensors` `inp[8..9]`, and `SkeletonRig` deep brace pull-back.
+  - Verified: `lovec.exe --test` (`ALL TESTS PASSED!`, exit `0`), `lovec.exe --smoke-render` (`SMOKE RENDER OK`, exit `0`), `62` assets intact, `0` `PLAYER_*`/`ENEMY_*`, `0` runtime `gravityOverride = 0`, `ai_brain_v2.bin` SHA-256 unchanged (`6A4F427F6B8436FF0C06B948197022B3DCEDA99FE6157087175737C5A1161941`).
+
+## v0.31.2 (Docs) — `WorldGen.md` Procedural Generation & Living Economy Blueprint
+- **Locked Architecture Spec (`WorldGen.md`, zero runtime `.lua` changes)**:
+  - Codified 5 expandability rules (semantic indirection, pure registry auto-discovery, isolated seed sub-streams, immutable gen vs. sparse deltas, unified planet/instance contract).
+  - Defined the 4-layer causal pipeline: Layer 0 `PlanetProfile` (Pareto planet sizes, handcrafted overrides, density→gravity, `resourceWealth`, `civTier`, 2–5 Voronoi factions), Layer 1 stratified auto-matching `Biomes` & gravity-aware spacing, Layer 2 Starbound-style ASCII connector grammar solver + semantic faction/biome palettes emitting `SettlementSpec`, and Layer 3 active-bubble `1 Hz` real-time economy (with lazy catch-up) + deferred ecosystem/evolution spatial hooks.
+  - Added copy-ready pure-Lua schemas (`PlanetProfile`, `BiomeDef`, `FactionDef`, `GrammarPart`, `SettlementSpec`, `EconomicNode`) and a 4-milestone roadmap synced into `AGENTS.md`, `Alignment.md`, and `TODO.md`.
+
+## v0.31.2 — Full 86-File Code Sweep & Modular Campaign `[F8]` Fixes
+- **Fixed Campaign `[F8]` Bundle-Only Dispatch (`src/ai/nn_trainer.lua`, `src/entities/creature_ai.lua`, `src/entities/guard_ai.lua`, `main.lua`)**:
+  - Added `NNTrainer.hasCampaignPolicy()` and replaced `NNTrainer.campaignWeights` gates in `creature_ai.lua` and `guard_ai.lua` so `v3` modular brains run even when legacy `ai_brain_v2.bin` is absent.
+  - Updated `[F8]` toast in `main.lua` to report `MODULAR v3 (5 Brains, Phase X, Cycles Y)` when `campaignBundle` is active.
+- **Fixed Shared Stalker Pounce & Neural Bomber Fuse (`src/ai/nn_trainer.lua`, `src/entities/creature_ai.lua`, `src/ai/nn_component_trainer.lua`)**:
+  - Extracted shared `NNTrainer.stepNeuralStalkerPounce(actor, cmd, dt)` and called it in `stepActorWithNN`, `resolveCampaignStep` (`campaignBundle` branch — previously set `pounceWindup` without ticking/launching), `runJointEpisode`, and `newWatchLab`.
+  - Passed `neuralArmFlag = enemy.nnComposite and (cmd.fire == true) or nil` into `tickBomberFuse` so neural Bomber Probes genuinely own their proximity fuse timing in campaign play.
+- **Fixed `spawnComponentFighter` Stats, Double-Counted Ally Blast Damage & Watch Lab (`src/ai/nn_component_trainer.lua`)**:
+  - Switched `spawnComponentFighter` to `NNTrainer.ArenaSim.randomStatTokens(level, rng)` (replacing wrong `{ hp, mass, charge, speed, damage }` keys with real `{ vit, str, bat, acc }`), initialized `fighter.animTime = 0`, removed duplicate manual `allyDamageDealt` tracking (`detonateArenaBlast` already counts it) & dead `prevDet`/`prevAllyHp2` lines, and wired `Constants.NN_COMP_DAGGER_EPOCHS`/`PHASE1_GENS`/`PHASE2_GENS` defaults.
+  - Upgraded `newWatchLab` with a fixed `NN_SIM_DT` accumulator, viewport-clamped `spawnB` (`260..680 px`), shared Stalker pounce, active laser beam rendering, and pulsing Bomber fuse rings.
+- **Constants Cleanup & Propellant Formula Parity (`src/config/constants.lua`, `src/items/item_factory.lua`, `src/ai/nn_component_bundle.lua`, `src/ai/nn_component_sensors.lua`)**:
+  - Updated `NN_COMP_DAGGER_EPOCHS = 30`, `NN_COMP_PHASE1_GENS = 20`, `NN_COMP_PHASE2_GENS = 20`; removed 5 dead constants (`WORLD_HALF_WIDTH_PIXELS`, `GRAPPLE_SUBSTEPS`, `GRAPPLE_RETRACT_SUBSTEP_PX`, `NN_GRAPPLE_AIM_X`, `NN_GRAPPLE_AIM_Y`).
+  - Wired `Constants.ROCKET_BASE_PROPELLANT_SHARE`, `Constants.HOMING_BASE_PROPELLANT_SHARE`, and `Constants.NN_INTENT_BUS_SIZE`.
+- **Tests & Full Static Audit (`src/game/smoke_and_tests.lua`)**:
+  - Bumped banner to `v0.31.2` and added `#61h` verifying `hasCampaignPolicy()` bundle-only, `randomStatTokens`, `stepNeuralStalkerPounce` windup+launch, and `CreatureAI.updateAll` `v3` dispatch.
+  - Verified: `unusedReq=0`, `unusedFn=0`, `unreqMod=0`, `unusedConst=2` (intentional `WALK_WORK_BASE`, `NET_SNAPSHOT_HZ`), `badConsts=0`, `assets=62`, `--test` `ALL TESTS PASSED!`, `--smoke-render` `SMOKE RENDER OK`, `ai_brain_v2.bin` SHA-256 unchanged (`6A4F427F6B8436FF0C06B948197022B3DCEDA99FE6157087175737C5A1161941`).
+
+## v0.31.1 — Modular Component-Brain AI Architecture & 3-Phase Training Environment
+- **Component-Bound Brain Auto-Resolution (`src/config/creature_components.lua`, `src/config/creatures.lua`, `src/config/constants.lua`)**:
+  - Added structural `brainId`, `rewardProfile` (`"standard" | "guard" | "bomber"`), and `brainOverrides` schema fields (100% compliant with `*Mult` guard) and auto-derived `def.brains = { loco, combat, rewardProfile }` for every creature and runtime `createVariant`.
+  - Setting `movement.jumpSpeedMult = 0` now cleanly disables `tags.canJump` and sets `jumpVel = 0`.
+  - Tagged `guard` with `rewardProfile = "guard"` and `bomber_probe` with `rewardProfile = "bomber"`.
+- **5 Modular Component Brains & 4-Float Intent Bus (`src/ai/nn_engine.lua`, `src/ai/nn_sensors.lua`, `src/ai/nn_component_sensors.lua`, `src/ai/nn_component_bundle.lua`)**:
+  - Generalized `NNEngine` (`newWeightsForLayout`, `cloneWeights`, `newESOptimizer`, `breedWeights`) for arbitrary layouts while preserving legacy monolith behavior.
+  - Built 5 compact RMSNorm-GRU + Skip brains in one versioned bundle (`ai_components_v3.bin`, `24,590` float32 params = `98,360` bytes; each creature evaluates only 2 brains at runtime): `loco_walk` (`90->32->GRU24->8`), `loco_fly` (`74->28->GRU20->4`), `combat_ranged` (`52->28->GRU20->8`), `combat_melee` (`40->20->GRU16->7`), and `combat_bomber` (`44->20->GRU16->7`).
+  - Added Combat → Locomotion 4-float Intent Bus (`want_range`, `want_brace`, `want_strafe`, `combat_urgency`), zero-sensor-shift `goal_dx/dy/dist/los` alignment, per-component Net2Net migration, and bit-exact `assertFrozenUnchanged`.
+- **3-Phase Modular Training Gym, Campaign `[F8]` Integration & Watch Lab (`src/ai/nn_component_trainer.lua`, `src/ai/nn_trainer.lua`, `main.lua`)**:
+  - **Phase 1 (Isolated Locomotion)**: 4-drill `A -> B` curriculum (Obstacle, Live Turret Fire, Moving Ring + Synthetic Intent Bus, Fall/Fuel Recovery) across 8 biomes, `0.50G..1.55G`, randomized `*Mult` (`0.65x..1.40x`), and 10% `jumpSpeedMult = 0` variants; real DAgger warm-start (`beta 0.9 -> 0.0`) + CRN OpenAI ES.
+  - **Phase 2 (Isolated Combat)**: Paired with frozen Phase-1 locomotion across all 8 weapons, Guard+Ally escort, Melee duels, and Bomber+Ally clusters, with true ballistic-energy speed/gravity parity, viewport-range spawns, dense shaping, and fixed `opt.mean` validation.
+  - **Phase 3 (Joint Alternating-Freeze Co-Evolution)**: 3 cycles × 8 gens per half-round (`sigmas 0.020 -> 0.014 -> 0.008`, 12-ep CRN eval), strictly asserting `FROZEN maxDelta=0.000000` on every half-round with prior-anchor pull and 15% Phase-1 `A -> B` retention.
+  - Added CLI flags (`--train-components`, `--fresh-components`, `--train-loco=N`, `--train-combat=N`, `--train-joint=N`, `--eval-components`, `--watch-components`). `[F8]` / `--neural` now prefers `ai_components_v3.bin` and falls back to `ai_brain_v2.bin`.
+- **Measured Clean Training Results (`--train-components --fresh-components`, `171.4s`)**:
+  - `loco_walk`: `BEFORE +81.7 (arr=38%)` → `BEST +130.8 (arr=50%, surv=88%)`; Phase 3 joint climbed `-15.8 → +17.0 → +37.5 → +57.2` while preserving `A->B +130.4`.
+  - `loco_fly`: `BEFORE +13.9 (arr=0%, dmg=14%)` → `DAGGER +160.0 (arr=25%, dmg=0%)` → `BEST +212.1 (arr=50%, surv=100%, dmg=0%)` (peak `63%` arr); Phase 3 preserved exact `A->B +212.1`.
+  - `combat_ranged`: `BEFORE +18.6 (dmg=12%, win=13%)` → `PHASE 2 BEST +196.9 (dmg=32%, win=13%, allySafe=100%)`; Phase 3 climbed `+47.3 → +63.2 → +86.0` (all `FROZEN maxDelta=0.000000`).
+  - `combat_melee` / `combat_bomber`: eliminated flatlines (ES peaks `+81.9` / `+294.3`), `allySafe=100%`, non-regressing guard held clean baselines.
+  - **Zero-Shot Unseen Variants (`0` extra training)**: `flying_raider` (`win=33%`), `heavy_stalker` (`win=17%`), `fast_guard` (`fit=+158.3, win=33%`), `crawler_raider` (`win=33%`).
+- **Fixes & Tests (`src/game/smoke_and_tests.lua`)**:
+  - Fixed pre-existing `#54` Physics Policy Guard (`guard` role added, `7 == 7` inspected) and `#60` Proving Grounds Stage 3 bounce (`240` ticks) + Stage 6 updraft/glider steering inside column.
+  - Added `#61` (`runV311ComponentAITests`) covering component brain resolution, zero-shot variant remapping, finite sensor/Intent Bus bounds, scratch save/load round-trip, Phase 1 reward ordering, Phase 3 strict `0.000000` freeze isolation, and `[F8]` campaign step parity.
+  - Verified: `--eval-components` `EXIT=0`, `--test` `ALL TESTS PASSED!`, `--smoke-render` `SMOKE RENDER OK`, `62` assets intact, `0` `PLAYER_*`/`ENEMY_*`, `0` runtime `gravityOverride = 0`, `ai_brain_v2.bin` SHA-256 unchanged (`6A4F427F6B8436FF0C06B948197022B3DCEDA99FE6157087175737C5A1161941`).
+
 ## v0.31.0 — Composable Creature Components & Multi-Level Bucket System
 - **Composable Component Engine (`src/config/creature_components.lua`, `src/config/constants.lua`)**:
   - Added canonical component schemas (`body`, `movement` with `mode = "walk" | "fly"`, `equipment`, `natural_attack`, `explosive_core`, `post_regeneration`, `ai_profile`, `boss_aura`).

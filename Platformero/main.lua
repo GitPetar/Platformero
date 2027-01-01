@@ -58,6 +58,11 @@ function love.load(args)
     local runPatchTrain = false
     local patchGens = 25
     local runWatch = false
+    local runTrainComp = false
+    local compLocoGens, compCombatGens, compJointCycles = nil, nil, nil
+    local runEvalComp = false
+    local runWatchComp = false
+    local compFresh = false
     for idx, arg in ipairs(args or {}) do
         if arg == "--test" then runTests = true end
         if arg == "--train" then
@@ -91,6 +96,16 @@ function love.load(args)
             patchGens = math.floor(tonumber(eqPatch) or 25)
         end
         if arg == "--watch" then runWatch = true end
+        if arg == "--train-components" then runTrainComp = true end
+        local eqLoco = type(arg) == "string" and arg:match("^%-%-train%-loco=(%d+)$")
+        if eqLoco then runTrainComp = true; compLocoGens = math.floor(tonumber(eqLoco) or 16) end
+        local eqCombat = type(arg) == "string" and arg:match("^%-%-train%-combat=(%d+)$")
+        if eqCombat then runTrainComp = true; compCombatGens = math.floor(tonumber(eqCombat) or 16) end
+        local eqJoint = type(arg) == "string" and arg:match("^%-%-train%-joint=(%d+)$")
+        if eqJoint then runTrainComp = true; compJointCycles = math.floor(tonumber(eqJoint) or 3) end
+        if arg == "--eval-components" then runEvalComp = true end
+        if arg == "--watch-components" then runWatchComp = true end
+        if arg == "--fresh-components" then compFresh = true end
         if arg == "--neural" then NNTrainer.campaignEnabled = true end
         if arg == "--smoke-render" then smokeState.active = true end
         if arg == "--shot" then smokeState.active = true; smokeState.shotMode = true end
@@ -100,6 +115,33 @@ function love.load(args)
     if runTests then
         SmokeAndTests.runUnitTests()
         love.event.quit(0)
+        return
+    end
+    if runEvalComp then
+        local NNComponentTrainer = require("src.ai.nn_component_trainer")
+        NNComponentTrainer.runEvalReport()
+        love.event.quit(0)
+        return
+    end
+    if runTrainComp then
+        local NNComponentTrainer = require("src.ai.nn_component_trainer")
+        local onlyFlag = (compLocoGens ~= nil or compCombatGens ~= nil or compJointCycles ~= nil)
+        NNComponentTrainer.runFullPipeline({
+            fresh = compFresh,
+            phase1 = (not onlyFlag) or (compLocoGens ~= nil),
+            phase2 = (not onlyFlag) or (compCombatGens ~= nil),
+            phase3 = (not onlyFlag) or (compJointCycles ~= nil),
+            locoGens = compLocoGens,
+            combatGens = compCombatGens,
+            jointCycles = compJointCycles,
+        })
+        love.event.quit(0)
+        return
+    end
+    if runWatchComp then
+        local NNComponentTrainer = require("src.ai.nn_component_trainer")
+        love.graphics.setDefaultFilter("nearest", "nearest")
+        watchLab = NNComponentTrainer.newWatchLab()
         return
     end
     if runPatchTrain then
@@ -172,7 +214,7 @@ end
 function love.keypressed(key)
     if watchLab then
         if key == "escape" then love.event.quit(0); return end
-        NNTrainer.handleWatchKey(watchLab, key)
+        if watchLab.handleKey then watchLab:handleKey(key) else NNTrainer.handleWatchKey(watchLab, key) end
         return
     end
     if not session then return end
@@ -213,12 +255,17 @@ function love.keypressed(key)
     if key == "f8" then
         local ok, meta = NNTrainer.reloadCampaignPolicy()
         if not ok then
-            session:toast("No trained ai_brain_v2.bin yet — run `love . --train` or `--watch`!")
+            session:toast("No trained AI weights yet — run `love . --train-components` or `--watch-components`!")
         else
             NNTrainer.campaignEnabled = not NNTrainer.campaignEnabled
-            local label = NNTrainer.campaignEnabled
-                and string.format("AI Brain: UNIVERSAL v2 (Gen %d, Stage %d)", meta.gen or 0, meta.stage or 1)
-                or "AI Brain: UTILITY (Rule-Based)"
+            local label
+            if not NNTrainer.campaignEnabled then
+                label = "AI Brain: UTILITY (Rule-Based)"
+            elseif NNTrainer.campaignBundle then
+                label = string.format("AI Brain: MODULAR v3 (5 Brains, Phase %d, Cycles %d)", meta.phase or 0, meta.jointCyclesDone or 0)
+            else
+                label = string.format("AI Brain: UNIVERSAL v2 (Gen %d, Stage %d)", meta.gen or 0, meta.stage or 1)
+            end
             session:toast(label)
         end
         return
@@ -351,7 +398,7 @@ end
 
 function love.update(dt)
     if watchLab then
-        NNTrainer.updateWatchLab(watchLab, math.min(dt, 0.05))
+        if watchLab.update then watchLab:update(math.min(dt, 0.05)) else NNTrainer.updateWatchLab(watchLab, math.min(dt, 0.05)) end
         return
     end
     if not session then return end
@@ -425,7 +472,7 @@ end
 -- =============================================================================
 function love.draw()
     if watchLab then
-        NNTrainer.drawWatchLab(watchLab)
+        if watchLab.draw then watchLab:draw() else NNTrainer.drawWatchLab(watchLab) end
         return
     end
     if not session then return end
